@@ -1,0 +1,79 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { api } from "@/lib/apiClient";
+import type { AuthUser } from "@/lib/types";
+
+const NAV_ITEMS = [
+  { href: "/overview", label: "Overview" },
+  { href: "/communications/new", label: "Create" },
+  { href: "/audience", label: "Audience" },
+  { href: "/content", label: "Content" },
+  { href: "/communications", label: "History" },
+  { href: "/analytics", label: "Analytics" },
+  { href: "/templates", label: "Templates" },
+];
+
+export function NavBar() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const [user, setUser] = useState<AuthUser | null>(null);
+
+  useEffect(() => {
+    api
+      .get<{ user: AuthUser }>("/api/auth/me")
+      .then((data) => setUser(data.user))
+      .catch(() => setUser(null));
+  }, []);
+
+  async function logout() {
+    await api.post("/api/auth/logout");
+    router.push("/login");
+  }
+
+  return (
+    <header className="border-b border-ink-150 bg-white">
+      <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-8">
+        <div className="flex items-center gap-8">
+          <Link href="/overview" className="flex items-center gap-2">
+            <span className="flex h-5 w-5 items-center justify-center rounded-[5px] bg-ink-950 text-[10px] font-semibold text-white">
+              N
+            </span>
+            <span className="text-[13px] font-semibold tracking-tight text-ink-950">Niveshaay</span>
+          </Link>
+          <nav className="flex items-center gap-1">
+            {NAV_ITEMS.map((item) => {
+              const active =
+                item.href === "/communications"
+                  ? pathname === "/communications" || /^\/communications\/(?!new$)[^/]+$/.test(pathname ?? "")
+                  : pathname === item.href;
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className={`rounded-md px-3 py-1.5 text-[13px] font-medium transition-colors ${
+                    active ? "bg-ink-100 text-ink-950" : "text-ink-500 hover:text-ink-900"
+                  }`}
+                >
+                  {item.label}
+                </Link>
+              );
+            })}
+          </nav>
+        </div>
+        <div className="flex items-center gap-3 text-xs text-ink-400">
+          {user && (
+            <span>
+              {user.email} <span className="text-ink-300">·</span> {user.role}
+            </span>
+          )}
+          <button onClick={logout} className="btn btn-secondary btn-sm">
+            Log out
+          </button>
+        </div>
+      </div>
+    </header>
+  );
+}

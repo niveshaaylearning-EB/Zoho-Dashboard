@@ -1,0 +1,15 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: crm_zoho
+    ports:
+      - "5432:5432"
+    volumes:
+      - crm_zoho_pgdata:/var/lib/postgresql/data
+
+volumes:
+  crm_zoho_pgdata:

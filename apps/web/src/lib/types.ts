@@ -1,0 +1,88 @@
+import type { Channel, ClientSelection, JobStatus, ValidationResult } from "@crm/shared";
+
+export interface CommunicationJob {
+  id: string;
+  jobCode: string;
+  communicationType: string;
+  portfolioCode: string;
+  communicationDate: string;
+  sendDate: string;
+  sendTime: string;
+  timezone: string;
+  sendNow: boolean;
+  channels: Channel[];
+  emailTemplateCode: string | null;
+  whatsappTemplateCode: string | null;
+  clientSelection: ClientSelection;
+  status: JobStatus;
+  renderedEmailSubject: string | null;
+  renderedEmailHtml: string | null;
+  renderedWhatsappContent: string | null;
+  validationResult: { deterministic?: ValidationResult; ai?: ValidationResult | null } | null;
+  createdBy: string | null;
+  approvedBy: string | null;
+  approvedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CommunicationTemplate {
+  id: string;
+  templateCode: string;
+  channel: Channel;
+  portfolioCode: string | null;
+  folderId: string | null;
+  subject: string | null;
+  content: string;
+  isActive: boolean;
+  whatsappJourneyKey: string | null;
+  whatsappTriggerKey: string | null;
+}
+
+export interface TemplateFolder {
+  id: string;
+  name: string;
+  channel: Channel;
+  templateCount: number;
+}
+
+export interface CommunicationRecipient {
+  id: string;
+  jobId: string;
+  clientId: string;
+  snapshot: { clientCode?: string; firstName?: string; lastName?: string; email?: string; phone?: string };
+  emailStatus: string | null;
+  whatsappStatus: string | null;
+}
+
+export interface AnalyticsReport {
+  totals: { jobs: number; recipients: number; sentJobs: number; failedJobs: number };
+  byStatus: Record<string, number>;
+  byChannel: Record<string, number>;
+  byPortfolio: Array<{ portfolioCode: string; jobCount: number; recipientCount: number }>;
+  volumeByMonth: Array<{ month: string; count: number }>;
+  recipientDelivery: { email: Record<string, number>; whatsapp: Record<string, number> };
+  emailEngagement: Record<string, number>;
+  whatsapp: {
+    totalBatches: number;
+    byStatus: Record<string, number>;
+    triggered: number;
+    alreadyTriggered: number;
+    ignored: number;
+  };
+  recentFailures: Array<{
+    id: string;
+    jobCode: string;
+    communicationType: string;
+    portfolioCode: string;
+    status: string;
+    updatedAt: string;
+  }>;
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+}

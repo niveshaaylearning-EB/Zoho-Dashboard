@@ -1,0 +1,52 @@
+import { createApp } from "./app.js";
+import { env } from "./config/env.js";
+import { startWhatsAppWorker } from "./queue/whatsappWorker.js";
+import { closeRedisConnection } from "./queue/connection.js";
+import { syncEmailTemplatesFromZoho } from "./services/templateSyncService.js";
+
+const app = createApp();
+const server = app.listen(env.PORT, () => {
+  console.log(`CRM API listening on http://localhost:${env.PORT} (ZOHO_MOCK=${env.ZOHO_MOCK})`);
+});
+
+const worker = env.REDIS_URL ? startWhatsAppWorker() : null;
+if (worker) {
+  console.log("WhatsApp batch-send worker started");
+} else {
+  console.log("REDIS_URL not set — WhatsApp send/test-send will fail until it's configured");
+}
+
+// Scheduled Zoho template sync — only succeeds when a logged-in Zoho browser session (see
+// integrations/zohoBrowser/) happens to be open; otherwise logs the informative skip reason
+// and tries again next interval. Never throws unhandled — a failed attempt must not crash the server.
+let syncInterval: ReturnType<typeof setInterval> | null = null;
+if (env.TEMPLATE_SYNC_INTERVAL_MINUTES > 0) {
+  const run = async () => {
+    try {
+      const result = await syncEmailTemplatesFromZoho();
+      if (result.ok) {
+        console.log(
+          `[template-sync] created=${result.created} updated=${result.updated} unchanged=${result.unchanged} ` +
+            `skippedNoContent=${result.skippedNoContent} skippedError=${result.skippedError} (of ${result.total})`,
+        );
+      } else {
+        console.log(`[template-sync] skipped: ${result.reason}`);
+      }
+    } catch (err) {
+      console.error("[template-sync] unexpected error:", err);
+    }
+  };
+  syncInterval = setInterval(run, env.TEMPLATE_SYNC_INTERVAL_MINUTES * 60 * 1000);
+  console.log(`Scheduled Zoho template sync every ${env.TEMPLATE_SYNC_INTERVAL_MINUTES} minute(s)`);
+}
+
+async function shutdown() {
+  server.close();
+  if (worker) await worker.close();
+  if (syncInterval) clearInterval(syncInterval);
+  await closeRedisConnection();
+  process.exit(0);
+}
+
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

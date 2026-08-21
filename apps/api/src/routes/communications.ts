@@ -1,0 +1,948 @@
+import { Router } from "express";
+import { and, desc, eq, inArray } from "drizzle-orm";
+import {
+  db,
+  communicationJobs,
+  communicationRecipients,
+  communicationTemplates,
+  communicationEvents,
+  zohoCampaigns,
+  whatsappSendBatches,
+} from "@crm/db";
+import {
+  createCommunicationJobSchema,
+  updateCommunicationJobSchema,
+  resolveRecipientsSchema,
+  approveJobSchema,
+  scheduleJobSchema,
+  testSendSchema,
+  type ClientSelection,
+  type ValidationResult,
+  type JobStatus,
+} from "@crm/shared";
+import { asyncHandler, HttpError } from "../lib/asyncHandler.js";
+import { requireAuth, requirePermission } from "../middleware/auth.js";
+import { resolveEligibleClients } from "../services/recipientService.js";
+import { syncClientsFromJayList } from "../services/audienceSyncService.js";
+import { importPhoneNumbers } from "../services/phoneImportService.js";
+import { ALLOWED_AUDIENCE_LISTS } from "../config/allowedAudienceLists.js";
+import { renderTemplate } from "../services/templateRenderer.js";
+import { runDeterministicValidation, type RecipientContactCheck } from "../services/validationService.js";
+import { runClaudeContentValidation } from "../ai/claudeValidator.js";
+import { assertTransition, generateJobCode, logAudit } from "../services/jobService.js";
+import { portfolioCodeToName } from "../lib/portfolioNames.js";
+import { formatDateShort, formatDateLong } from "../lib/dateFormat.js";
+import { buildContentUrl, verifyContentToken } from "../lib/signedUrl.js";
+import { createCampaign, scheduleCampaign, deleteCampaign } from "../integrations/zoho/campaignClient.js";
+import { getCampaignRecipientsData, RECIPIENT_ACTIONS } from "../integrations/zoho/reportsClient.js";
+import { getLeads } from "../integrations/zoho/leadsClient.js";
+import { whatsappAdapter } from "../integrations/whatsapp/whatsappAdapter.js";
+import { enqueueWhatsAppBatch } from "../queue/whatsappQueue.js";
+import { env } from "../config/env.js";
+
+export const communicationsRouter = Router();
+
+const FROZEN_STATUSES = ["APPROVED", "SCHEDULED", "SENDING", "SENT", "PARTIALLY_FAILED"];
+// Only jobs still in these statuses can have their core fields (dates, channels, templates,
+// client selection) changed — matches spec Section 8's "freeze after approval" rule.
+const EDITABLE_STATUSES = ["DRAFT", "VALIDATING", "READY_FOR_APPROVAL"];
+// These statuses are only ever reached via a real /send attempt (see JOB_STATUS_TRANSITIONS) —
+// hard-blocked from deletion through the app, no exceptions. Anything here requires direct
+// database intervention, never a code path in this app.
+const NEVER_DELETABLE_STATUSES = ["SENDING", "SENT", "PARTIALLY_FAILED", "FAILED"];
+
+type Job = typeof communicationJobs.$inferSelect;
+
+async function getJobOr404(id: string): Promise<Job> {
+  const [job] = await db.select().from(communicationJobs).where(eq(communicationJobs.id, id)).limit(1);
+  if (!job) throw new HttpError(404, "Communication job not found");
+  return job;
+}
+
+function countBy<T>(items: T[], key: (item: T) => string): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const item of items) {
+    const k = key(item);
+    counts[k] = (counts[k] ?? 0) + 1;
+  }
+  return counts;
+}
+
+async function fetchTemplates(job: Job) {
+  const codes = [job.emailTemplateCode, job.whatsappTemplateCode].filter((c): c is string => Boolean(c));
+  const rows = codes.length
+    ? await db.select().from(communicationTemplates).where(inArray(communicationTemplates.templateCode, codes))
+    : [];
+  return {
+    emailTemplate: rows.find((r) => r.templateCode === job.emailTemplateCode) ?? null,
+    whatsappTemplate: rows.find((r) => r.templateCode === job.whatsappTemplateCode) ?? null,
+  };
+}
+
+async function fetchRecipients(jobId: string) {
+  return db.select().from(communicationRecipients).where(eq(communicationRecipients.jobId, jobId));
+}
+
+function buildVariables(job: Job, sample?: { firstName?: string | null; lastName?: string | null }) {
+  return {
+    first_name: sample?.firstName ?? "Client",
+    last_name: sample?.lastName ?? "",
+    rebalance_date: job.communicationDate,
+    rebalance_date_short: formatDateShort(job.communicationDate),
+    rebalance_date_long: formatDateLong(job.communicationDate),
+    portfolio_name: portfolioCodeToName(job.portfolioCode),
+  };
+}
+
+/** Renders and persists the job's email/WhatsApp content so preview, validate and approve all see the same copy. */
+async function renderAndPersist(job: Job) {
+  const { emailTemplate, whatsappTemplate } = await fetchTemplates(job);
+  const recipients = await fetchRecipients(job.id);
+  const sampleSnapshot = recipients[0]?.snapshot as { firstName?: string; lastName?: string } | undefined;
+  const variables = buildVariables(job, sampleSnapshot);
+
+  const emailRender = emailTemplate ? renderTemplate(emailTemplate.content, variables) : null;
+  const subjectRender = emailTemplate?.subject ? renderTemplate(emailTemplate.subject, variables) : null;
+  const whatsappRender = whatsappTemplate ? renderTemplate(whatsappTemplate.content, variables) : null;
+
+  const [updated] = await db
+    .update(communicationJobs)
+    .set({
+      renderedEmailSubject: subjectRender?.rendered ?? null,
+      renderedEmailHtml: emailRender?.rendered ?? null,
+      renderedWhatsappContent: whatsappRender?.rendered ?? null,
+      updatedAt: new Date(),
+    })
+    .where(eq(communicationJobs.id, job.id))
+    .returning();
+
+  return { job: updated, emailTemplate, whatsappTemplate, recipients };
+}
+
+communicationsRouter.use(requireAuth);
+
+communicationsRouter.get(
+  "/",
+  asyncHandler(async (_req, res) => {
+    const jobs = await db.select().from(communicationJobs).orderBy(desc(communicationJobs.createdAt));
+    res.json({ jobs });
+  }),
+);
+
+// Registered before "/:id" so the literal path wins over the param route.
+communicationsRouter.get(
+  "/allowed-audience-lists",
+  asyncHandler(async (_req, res) => {
+    res.json({ lists: ALLOWED_AUDIENCE_LISTS });
+  }),
+);
+
+// Registered before "/:id" so the literal path wins over the param route.
+communicationsRouter.post(
+  "/import-phone-numbers",
+  requirePermission("edit"),
+  asyncHandler(async (req, res) => {
+    const rawRows: unknown[] = Array.isArray(req.body?.rows) ? req.body.rows : [];
+    const cleaned = rawRows
+      .map((r) => {
+        const row = r as { email?: unknown; phone?: unknown };
+        return {
+          email: typeof row?.email === "string" ? row.email.trim() : "",
+          phone: typeof row?.phone === "string" ? row.phone.trim() : "",
+        };
+      })
+      .filter((r) => r.email && r.phone);
+    const result = await importPhoneNumbers(cleaned);
+    res.json(result);
+  }),
+);
+
+// Registered before "/:id" so the literal path wins over the param route.
+communicationsRouter.get(
+  "/analytics",
+  asyncHandler(async (_req, res) => {
+    const [jobs, recipients, events, batches] = await Promise.all([
+      db.select().from(communicationJobs),
+      db.select().from(communicationRecipients),
+      db.select().from(communicationEvents),
+      db.select().from(whatsappSendBatches),
+    ]);
+
+    const byStatus = countBy(jobs, (j) => j.status);
+    const byChannel: Record<string, number> = {};
+    for (const j of jobs) {
+      for (const c of j.channels as string[]) byChannel[c] = (byChannel[c] ?? 0) + 1;
+    }
+
+    const recipientCountByJob = new Map<string, number>();
+    for (const r of recipients) recipientCountByJob.set(r.jobId, (recipientCountByJob.get(r.jobId) ?? 0) + 1);
+
+    const portfolioMap = new Map<string, { jobCount: number; recipientCount: number }>();
+    for (const j of jobs) {
+      const entry = portfolioMap.get(j.portfolioCode) ?? { jobCount: 0, recipientCount: 0 };
+      entry.jobCount += 1;
+      entry.recipientCount += recipientCountByJob.get(j.id) ?? 0;
+      portfolioMap.set(j.portfolioCode, entry);
+    }
+
+    const volumeByMonth: Record<string, number> = {};
+    for (const j of jobs) {
+      const month = j.sendDate?.slice(0, 7) ?? "unknown";
+      volumeByMonth[month] = (volumeByMonth[month] ?? 0) + 1;
+    }
+
+    // The per-job /report endpoint re-inserts identical event rows on every view — dedupe by
+    // content so repeated report views don't inflate engagement counts here.
+    const seenEvents = new Set<string>();
+    const dedupedEventTypes: string[] = [];
+    for (const e of events) {
+      const key = `${e.jobId}:${e.eventType}:${JSON.stringify(e.rawPayload)}`;
+      if (seenEvents.has(key)) continue;
+      seenEvents.add(key);
+      dedupedEventTypes.push(e.eventType);
+    }
+
+    const whatsappTotals = batches.reduce(
+      (acc, b) => {
+        acc.triggered += (b.triggeredLeads as string[] | null)?.length ?? 0;
+        acc.alreadyTriggered += (b.alreadyTriggered as string[] | null)?.length ?? 0;
+        acc.ignored += (b.ignoredLeads as string[] | null)?.length ?? 0;
+        return acc;
+      },
+      { triggered: 0, alreadyTriggered: 0, ignored: 0 },
+    );
+
+    const recentFailures = jobs
+      .filter((j) => j.status === "FAILED" || j.status === "PARTIALLY_FAILED")
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+      .slice(0, 10)
+      .map((j) => ({
+        id: j.id,
+        jobCode: j.jobCode,
+        communicationType: j.communicationType,
+        portfolioCode: j.portfolioCode,
+        status: j.status,
+        updatedAt: j.updatedAt,
+      }));
+
+    res.json({
+      totals: {
+        jobs: jobs.length,
+        recipients: recipients.length,
+        sentJobs: byStatus.SENT ?? 0,
+        failedJobs: (byStatus.FAILED ?? 0) + (byStatus.PARTIALLY_FAILED ?? 0),
+      },
+      byStatus,
+      byChannel,
+      byPortfolio: Array.from(portfolioMap.entries())
+        .map(([portfolioCode, v]) => ({ portfolioCode, ...v }))
+        .sort((a, b) => b.jobCount - a.jobCount),
+      volumeByMonth: Object.entries(volumeByMonth)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([month, count]) => ({ month, count })),
+      recipientDelivery: {
+        email: countBy(recipients, (r) => r.emailStatus ?? "PENDING"),
+        whatsapp: countBy(recipients, (r) => r.whatsappStatus ?? "PENDING"),
+      },
+      emailEngagement: countBy(
+        dedupedEventTypes.map((t) => ({ t })),
+        (x) => x.t,
+      ),
+      whatsapp: {
+        totalBatches: batches.length,
+        byStatus: countBy(batches, (b) => b.status),
+        ...whatsappTotals,
+      },
+      recentFailures,
+    });
+  }),
+);
+
+communicationsRouter.post(
+  "/",
+  requirePermission("create"),
+  asyncHandler(async (req, res) => {
+    const input = createCommunicationJobSchema.parse(req.body);
+    const [job] = await db
+      .insert(communicationJobs)
+      .values({
+        jobCode: generateJobCode(input.communicationType),
+        communicationType: input.communicationType,
+        portfolioCode: input.portfolioCode,
+        communicationDate: input.communicationDate,
+        sendDate: input.sendDate,
+        sendTime: input.sendTime,
+        timezone: input.timezone,
+        sendNow: input.sendNow,
+        channels: input.channels,
+        emailTemplateCode: input.emailTemplateCode ?? null,
+        whatsappTemplateCode: input.whatsappTemplateCode ?? null,
+        clientSelection: input.clientSelection,
+        status: "DRAFT",
+        createdBy: req.user!.id,
+      })
+      .returning();
+
+    await logAudit({
+      userId: req.user!.id,
+      action: "CREATE_JOB",
+      entityType: "communication_job",
+      entityId: job.id,
+      details: { jobCode: job.jobCode },
+    });
+    res.status(201).json({ job });
+  }),
+);
+
+communicationsRouter.get(
+  "/:id",
+  asyncHandler(async (req, res) => {
+    const job = await getJobOr404(req.params.id);
+    res.json({ job });
+  }),
+);
+
+communicationsRouter.patch(
+  "/:id",
+  requirePermission("edit"),
+  asyncHandler(async (req, res) => {
+    const job = await getJobOr404(req.params.id);
+    if (!EDITABLE_STATUSES.includes(job.status)) {
+      throw new HttpError(
+        409,
+        `This job is ${job.status} and can no longer be edited — its content is frozen once approved (spec Section 8).`,
+      );
+    }
+    const input = updateCommunicationJobSchema.parse(req.body);
+
+    // Editing invalidates any prior validation/rendered content — force re-validation before
+    // this can be approved again, rather than leaving a stale "passed" result visible.
+    const [updated] = await db
+      .update(communicationJobs)
+      .set({
+        ...input,
+        status: "DRAFT",
+        validationResult: null,
+        renderedEmailSubject: null,
+        renderedEmailHtml: null,
+        renderedWhatsappContent: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(communicationJobs.id, job.id))
+      .returning();
+
+    await logAudit({
+      userId: req.user!.id,
+      action: "EDIT_JOB",
+      entityType: "communication_job",
+      entityId: job.id,
+      details: { fieldsChanged: Object.keys(input) },
+    });
+    res.json({ job: updated });
+  }),
+);
+
+communicationsRouter.delete(
+  "/:id",
+  requirePermission("edit"),
+  asyncHandler(async (req, res) => {
+    const job = await getJobOr404(req.params.id);
+
+    if (NEVER_DELETABLE_STATUSES.includes(job.status)) {
+      throw new HttpError(
+        403,
+        `This job is ${job.status} — once a job has been sent (or a send was attempted), it can never be ` +
+          "deleted through the app. Only direct database intervention can remove it.",
+      );
+    }
+    if (job.status === "SCHEDULED") {
+      throw new HttpError(
+        409,
+        "This job is SCHEDULED with a real Zoho campaign — cancel it first (POST /:id/cancel, which also " +
+          "removes the real campaign), then delete it.",
+      );
+    }
+
+    await logAudit({
+      userId: req.user!.id,
+      action: "DELETE_JOB",
+      entityType: "communication_job",
+      entityId: job.id,
+      details: { jobCode: job.jobCode, status: job.status },
+    });
+    // Hard delete — communication_recipients/zoho_campaigns/communication_events/
+    // whatsapp_send_batches all cascade via their FK's onDelete: "cascade".
+    await db.delete(communicationJobs).where(eq(communicationJobs.id, job.id));
+    res.json({ ok: true });
+  }),
+);
+
+communicationsRouter.post(
+  "/:id/sync-jay-audience",
+  requirePermission("edit"),
+  asyncHandler(async (req, res) => {
+    const job = await getJobOr404(req.params.id);
+    if (FROZEN_STATUSES.includes(job.status)) {
+      throw new HttpError(409, "Recipients are frozen once a job is approved");
+    }
+    const listKey = typeof req.body?.listKey === "string" ? req.body.listKey : undefined;
+    if (!listKey) {
+      throw new HttpError(400, "listKey is required");
+    }
+
+    const result = await syncClientsFromJayList(job.portfolioCode, listKey);
+
+    await logAudit({
+      userId: req.user!.id,
+      action: "SYNC_JAY_AUDIENCE",
+      entityType: "communication_job",
+      entityId: job.id,
+      details: result,
+    });
+    res.json(result);
+  }),
+);
+
+communicationsRouter.post(
+  "/:id/recipients",
+  requirePermission("edit"),
+  asyncHandler(async (req, res) => {
+    const job = await getJobOr404(req.params.id);
+    if (FROZEN_STATUSES.includes(job.status)) {
+      throw new HttpError(409, "Recipients are frozen once a job is approved");
+    }
+    const body = resolveRecipientsSchema.parse(req.body ?? {});
+    const selection = (body.clientSelection ?? job.clientSelection) as ClientSelection;
+
+    const eligible = await resolveEligibleClients(job.portfolioCode, selection);
+
+    await db.delete(communicationRecipients).where(eq(communicationRecipients.jobId, job.id));
+    if (eligible.length > 0) {
+      await db.insert(communicationRecipients).values(
+        eligible.map(({ client }) => ({
+          jobId: job.id,
+          clientId: client.id,
+          snapshot: {
+            clientCode: client.clientCode,
+            firstName: client.firstName,
+            lastName: client.lastName,
+            email: client.email,
+            phone: client.phone,
+          },
+        })),
+      );
+    }
+    await db
+      .update(communicationJobs)
+      .set({ clientSelection: selection, updatedAt: new Date() })
+      .where(eq(communicationJobs.id, job.id));
+
+    await logAudit({
+      userId: req.user!.id,
+      action: "RESOLVE_RECIPIENTS",
+      entityType: "communication_job",
+      entityId: job.id,
+      details: { count: eligible.length },
+    });
+    res.json({ recipientCount: eligible.length });
+  }),
+);
+
+communicationsRouter.get(
+  "/:id/recipients",
+  asyncHandler(async (req, res) => {
+    const job = await getJobOr404(req.params.id);
+    const recipients = await fetchRecipients(job.id);
+    res.json({ recipients });
+  }),
+);
+
+communicationsRouter.post(
+  "/:id/preview",
+  asyncHandler(async (req, res) => {
+    const job = await getJobOr404(req.params.id);
+    const { job: rendered, emailTemplate, whatsappTemplate, recipients } = await renderAndPersist(job);
+
+    res.json({
+      recipientCount: recipients.length,
+      communicationDate: rendered.communicationDate,
+      sendDate: rendered.sendDate,
+      sendTime: rendered.sendTime,
+      timezone: rendered.timezone,
+      email: emailTemplate
+        ? { templateCode: emailTemplate.templateCode, subject: rendered.renderedEmailSubject, html: rendered.renderedEmailHtml }
+        : null,
+      whatsapp: whatsappTemplate
+        ? { templateCode: whatsappTemplate.templateCode, content: rendered.renderedWhatsappContent }
+        : null,
+    });
+  }),
+);
+
+communicationsRouter.post(
+  "/:id/validate",
+  requirePermission("edit"),
+  asyncHandler(async (req, res) => {
+    const job = await getJobOr404(req.params.id);
+    const { job: rendered, emailTemplate, whatsappTemplate, recipients } = await renderAndPersist(job);
+
+    const recipientChecks: RecipientContactCheck[] = recipients.map((r) => {
+      const snap = r.snapshot as { clientCode?: string; email?: string | null; phone?: string | null };
+      return { id: r.id, label: snap.clientCode ?? r.clientId, email: snap.email, phone: snap.phone };
+    });
+
+    const deterministic = runDeterministicValidation({
+      job: {
+        portfolioCode: rendered.portfolioCode,
+        communicationDate: rendered.communicationDate,
+        sendDate: rendered.sendDate,
+        channels: rendered.channels as string[],
+      },
+      emailTemplate,
+      whatsappTemplate,
+      renderedEmailHtml: rendered.renderedEmailHtml,
+      renderedWhatsappContent: rendered.renderedWhatsappContent,
+      recipients: recipientChecks,
+    });
+
+    // Claude's supplementary check (Section 14) — advisory only, never gates the state machine.
+    let ai: ValidationResult | null = null;
+    try {
+      ai = await runClaudeContentValidation({
+        communicationType: rendered.communicationType,
+        portfolioName: portfolioCodeToName(rendered.portfolioCode),
+        communicationDate: rendered.communicationDate,
+        emailSubject: rendered.renderedEmailSubject,
+        emailHtml: rendered.renderedEmailHtml,
+        whatsappContent: rendered.renderedWhatsappContent,
+      });
+    } catch (err) {
+      ai = { passed: true, errors: [], warnings: [{ code: "AI_CHECK_UNAVAILABLE", message: (err as Error).message }] };
+    }
+
+    const nextStatus: JobStatus = deterministic.passed ? "READY_FOR_APPROVAL" : "DRAFT";
+    const fromStatus: JobStatus = job.status === "DRAFT" ? "VALIDATING" : job.status;
+    assertTransition(fromStatus, nextStatus);
+
+    const [updated] = await db
+      .update(communicationJobs)
+      .set({ status: nextStatus, validationResult: { deterministic, ai }, updatedAt: new Date() })
+      .where(eq(communicationJobs.id, job.id))
+      .returning();
+
+    await logAudit({
+      userId: req.user!.id,
+      action: "VALIDATE_JOB",
+      entityType: "communication_job",
+      entityId: job.id,
+      details: { passed: deterministic.passed },
+    });
+
+    res.json({ job: updated, deterministic, ai });
+  }),
+);
+
+communicationsRouter.post(
+  "/:id/approve",
+  requirePermission("approve"),
+  asyncHandler(async (req, res) => {
+    const job = await getJobOr404(req.params.id);
+    assertTransition(job.status, "APPROVED");
+
+    const validationResult = job.validationResult as { deterministic?: ValidationResult } | null;
+    if (!validationResult?.deterministic?.passed) {
+      throw new HttpError(409, "Job must pass validation before it can be approved");
+    }
+
+    const body = approveJobSchema.parse(req.body ?? {});
+    const [updated] = await db
+      .update(communicationJobs)
+      .set({ status: "APPROVED", approvedBy: req.user!.id, approvedAt: new Date(), updatedAt: new Date() })
+      .where(eq(communicationJobs.id, job.id))
+      .returning();
+
+    await logAudit({
+      userId: req.user!.id,
+      action: "APPROVE_JOB",
+      entityType: "communication_job",
+      entityId: job.id,
+      details: { note: body.note },
+    });
+    res.json({ job: updated });
+  }),
+);
+
+communicationsRouter.post(
+  "/:id/schedule",
+  requirePermission("schedule"),
+  asyncHandler(async (req, res) => {
+    const job = await getJobOr404(req.params.id);
+    assertTransition(job.status, "SCHEDULED");
+    const body = scheduleJobSchema.parse(req.body ?? {});
+    const channels = body.channels ?? (job.channels as string[]);
+
+    const results: Record<string, unknown> = {};
+
+    if (channels.includes("EMAIL")) {
+      // Idempotency (spec Section 13): reuse an existing campaign key for this job/channel
+      // rather than blindly creating a second Zoho campaign after a retry.
+      const [existing] = await db
+        .select()
+        .from(zohoCampaigns)
+        .where(and(eq(zohoCampaigns.jobId, job.id), eq(zohoCampaigns.channel, "EMAIL")));
+
+      const targetSchedule = new Date(`${job.sendDate}T${job.sendTime}:00`);
+
+      // Confirmed live: re-calling sendcampaign?isschedule=true on an ALREADY-scheduled
+      // campaign with a different time returns an apparently-successful response
+      // ("Campaign status is changed") but does NOT actually move the send time — the
+      // original schedule silently stays in effect. Rather than risk a silent no-op
+      // reschedule, refuse it outright: the only proven-reliable path to change a
+      // schedule is cancel (deletes the real campaign) then schedule again fresh.
+      if (existing?.scheduledAt && existing.scheduledAt.getTime() !== targetSchedule.getTime()) {
+        throw new HttpError(
+          409,
+          "This job already has a campaign scheduled on Zoho for a different time. Zoho does not reliably support rescheduling in place — cancel this job first (which deletes the real campaign), then create/schedule again with the new time.",
+        );
+      }
+
+      let campaignKey = existing?.zohoCampaignKey;
+      if (!campaignKey) {
+        const created = await createCampaign({
+          campaignName: job.jobCode,
+          subject: job.renderedEmailSubject ?? job.communicationType,
+          listKey: env.ZOHO_TEST_LIST_KEY,
+          contentUrl: buildContentUrl(job.id, "email"),
+        });
+        campaignKey = created.campaignKey;
+        await db.insert(zohoCampaigns).values({
+          jobId: job.id,
+          channel: "EMAIL",
+          zohoCampaignKey: campaignKey,
+          status: "CREATED",
+          rawResponse: created.raw,
+        });
+      }
+
+      const scheduled = await scheduleCampaign({
+        campaignKey,
+        sendDate: job.sendDate,
+        sendTime: job.sendTime,
+        timezone: job.timezone,
+      });
+      await db
+        .update(zohoCampaigns)
+        .set({ status: scheduled.status, scheduledAt: targetSchedule, rawResponse: scheduled.raw })
+        .where(and(eq(zohoCampaigns.jobId, job.id), eq(zohoCampaigns.channel, "EMAIL")));
+      results.email = scheduled;
+    }
+
+    if (channels.includes("WHATSAPP")) {
+      // Zoho's Journey trigger API (whatsappAdapter) is synchronous with no schedule-for-later
+      // concept — record intent here; the actual trigger happens at /send time.
+      await db
+        .insert(zohoCampaigns)
+        .values({ jobId: job.id, channel: "WHATSAPP", status: "PENDING_SEND" })
+        .onConflictDoNothing();
+      results.whatsapp = { status: "PENDING_SEND" };
+    }
+
+    const [updated] = await db
+      .update(communicationJobs)
+      .set({ status: "SCHEDULED", updatedAt: new Date() })
+      .where(eq(communicationJobs.id, job.id))
+      .returning();
+
+    await logAudit({
+      userId: req.user!.id,
+      action: "SCHEDULE_JOB",
+      entityType: "communication_job",
+      entityId: job.id,
+      details: results,
+    });
+    res.json({ job: updated, results });
+  }),
+);
+
+communicationsRouter.post(
+  "/:id/send",
+  requirePermission("send"),
+  asyncHandler(async (req, res) => {
+    const job = await getJobOr404(req.params.id);
+    assertTransition(job.status, "SENDING");
+
+    const [sending] = await db
+      .update(communicationJobs)
+      .set({ status: "SENDING", updatedAt: new Date() })
+      .where(eq(communicationJobs.id, job.id))
+      .returning();
+
+    await logAudit({ userId: req.user!.id, action: "SEND_JOB", entityType: "communication_job", entityId: job.id });
+
+    const channels = job.channels as string[];
+    const results: Record<string, unknown> = {};
+
+    // WhatsApp: routed through the batch queue in BOTH mock and real modes (the mock/real
+    // branch lives inside whatsappAdapter.send, called by the worker) — this is a real send,
+    // not a preview, and at real-account scale (tens of thousands of leads) it can't complete
+    // synchronously inside this request. Targets the real Zoho list (env.ZOHO_TEST_LIST_KEY),
+    // matching how the email flow already sends to the whole configured list rather than per
+    // internal-CRM-recipient.
+    if (channels.includes("WHATSAPP")) {
+      const { whatsappTemplate } = await fetchTemplates(job);
+      if (!whatsappTemplate?.whatsappJourneyKey || !whatsappTemplate.whatsappTriggerKey) {
+        throw new HttpError(
+          400,
+          `WhatsApp template ${whatsappTemplate?.templateCode ?? "(none)"} has no Zoho Journey configured — ` +
+            "build one (Open Trigger -> Send WhatsApp action, published) and set whatsappJourneyKey/whatsappTriggerKey.",
+        );
+      }
+      const leads = await getLeads(env.ZOHO_TEST_LIST_KEY);
+      const leadEmails = leads.map((l) => l.email).filter(Boolean);
+      if (leadEmails.length === 0) {
+        throw new HttpError(400, "No leads found on the configured WhatsApp test list — nothing to send to");
+      }
+
+      const batchSize = env.WHATSAPP_BATCH_SIZE;
+      const chunks: string[][] = [];
+      for (let i = 0; i < leadEmails.length; i += batchSize) chunks.push(leadEmails.slice(i, i + batchSize));
+
+      const batchRows = await db
+        .insert(whatsappSendBatches)
+        .values(
+          chunks.map((chunk, index) => ({
+            jobId: job.id,
+            batchIndex: index,
+            journeyKey: whatsappTemplate.whatsappJourneyKey!,
+            triggerKey: whatsappTemplate.whatsappTriggerKey!,
+            listKey: env.ZOHO_TEST_LIST_KEY,
+            leadEmails: chunk,
+          })),
+        )
+        .returning();
+
+      for (const row of batchRows) {
+        await enqueueWhatsAppBatch(row.id);
+      }
+
+      await db
+        .update(zohoCampaigns)
+        .set({ status: "QUEUED" })
+        .where(and(eq(zohoCampaigns.jobId, job.id), eq(zohoCampaigns.channel, "WHATSAPP")));
+
+      results.whatsapp = { batches: batchRows.length, totalLeads: leadEmails.length };
+    }
+
+    // WhatsApp-only jobs: completion is now worker-driven (async), even in mock mode —
+    // poll GET /report rather than assuming done here.
+    if (channels.length === 1 && channels[0] === "WHATSAPP") {
+      return res.json({ job: sending, results, note: "WhatsApp sending queued — check GET /report for progress" });
+    }
+
+    if (!env.ZOHO_MOCK) {
+      // Email: Zoho dispatches at the scheduled time on its own — nothing to trigger here.
+      // Delivery status is pulled in via GET /report rather than assumed complete.
+      return res.json({ job: sending, results, note: "Email send in progress — poll GET /report for delivery status" });
+    }
+
+    // Mock mode, email-inclusive job: simulate completion immediately so the full lifecycle is
+    // demoable end-to-end. (Any WHATSAPP batches were still queued above and will resolve via
+    // the worker shortly after, using the mock adapter branch.)
+    const recipients = await fetchRecipients(job.id);
+    if (recipients.length > 0) {
+      await db
+        .update(communicationRecipients)
+        .set({ emailStatus: "SENT", whatsappStatus: "SENT" })
+        .where(eq(communicationRecipients.jobId, job.id));
+    }
+    const [sent] = await db
+      .update(communicationJobs)
+      .set({ status: "SENT", updatedAt: new Date() })
+      .where(eq(communicationJobs.id, job.id))
+      .returning();
+    res.json({ job: sent, results });
+  }),
+);
+
+communicationsRouter.post(
+  "/:id/test-email",
+  requirePermission("edit"),
+  asyncHandler(async (req, res) => {
+    const job = await getJobOr404(req.params.id);
+    testSendSchema.parse(req.body ?? {});
+    if (!env.ZOHO_TEST_LIST_KEY && !env.ZOHO_MOCK) {
+      throw new HttpError(400, "ZOHO_TEST_LIST_KEY is not configured — create a Zoho test list first");
+    }
+    await renderAndPersist(job);
+    const created = await createCampaign({
+      campaignName: `${job.jobCode}-TEST`,
+      subject: `[TEST] ${job.renderedEmailSubject ?? job.communicationType}`,
+      listKey: env.ZOHO_TEST_LIST_KEY,
+      contentUrl: buildContentUrl(job.id, "email"),
+    });
+    const scheduled = await scheduleCampaign({
+      campaignKey: created.campaignKey,
+      sendDate: job.sendDate,
+      sendTime: job.sendTime,
+      timezone: job.timezone,
+    });
+    res.json({ campaignKey: created.campaignKey, scheduled });
+  }),
+);
+
+communicationsRouter.post(
+  "/:id/test-whatsapp",
+  requirePermission("edit"),
+  asyncHandler(async (req, res) => {
+    const job = await getJobOr404(req.params.id);
+    const body = testSendSchema.parse(req.body ?? {});
+    if (!body.toEmail) {
+      throw new HttpError(
+        400,
+        "toEmail is required for a WhatsApp test send — it must be a lead already on the Zoho test list, " +
+          "since WhatsApp sends work by triggering a Zoho Journey for that lead's email, not by phone number directly.",
+      );
+    }
+    const { whatsappTemplate } = await fetchTemplates(job);
+    if (!whatsappTemplate) {
+      throw new HttpError(400, "No WhatsApp template selected for this job");
+    }
+    if (!whatsappTemplate.whatsappJourneyKey || !whatsappTemplate.whatsappTriggerKey) {
+      throw new HttpError(
+        400,
+        `Template ${whatsappTemplate.templateCode} has no Zoho Journey configured yet — build one ` +
+          "(Open Trigger -> Send WhatsApp action, published) and set whatsappJourneyKey/whatsappTriggerKey on it.",
+      );
+    }
+    const result = await whatsappAdapter.send({
+      journeyKey: whatsappTemplate.whatsappJourneyKey,
+      triggerKey: whatsappTemplate.whatsappTriggerKey,
+      listKey: env.ZOHO_TEST_LIST_KEY,
+      leadEmails: [body.toEmail],
+    });
+    res.json(result);
+  }),
+);
+
+communicationsRouter.post(
+  "/:id/cancel",
+  requirePermission("cancel"),
+  asyncHandler(async (req, res) => {
+    const job = await getJobOr404(req.params.id);
+    assertTransition(job.status, "CANCELLED");
+
+    // Best-effort cleanup: if a real (unsent) Zoho campaign exists for this
+    // job, delete it too. Never let a Zoho-side failure block the local
+    // cancellation — the CRM's status is the source of truth either way.
+    const zohoCampaignRows = await db.select().from(zohoCampaigns).where(eq(zohoCampaigns.jobId, job.id));
+    const deletionResults: Record<string, string> = {};
+    for (const campaign of zohoCampaignRows) {
+      if (!campaign.zohoCampaignKey) continue;
+      try {
+        await deleteCampaign(campaign.zohoCampaignKey);
+        deletionResults[campaign.channel] = "deleted";
+      } catch (err) {
+        deletionResults[campaign.channel] = `delete failed: ${(err as Error).message}`;
+      }
+    }
+
+    const [updated] = await db
+      .update(communicationJobs)
+      .set({ status: "CANCELLED", updatedAt: new Date() })
+      .where(eq(communicationJobs.id, job.id))
+      .returning();
+    await logAudit({
+      userId: req.user!.id,
+      action: "CANCEL_JOB",
+      entityType: "communication_job",
+      entityId: job.id,
+      details: deletionResults,
+    });
+    res.json({ job: updated, zohoCleanup: deletionResults });
+  }),
+);
+
+communicationsRouter.get(
+  "/:id/report",
+  asyncHandler(async (req, res) => {
+    const job = await getJobOr404(req.params.id);
+    const campaigns = await db.select().from(zohoCampaigns).where(eq(zohoCampaigns.jobId, job.id));
+
+    if (!env.ZOHO_MOCK) {
+      for (const campaign of campaigns) {
+        if (campaign.channel !== "EMAIL" || !campaign.zohoCampaignKey) continue;
+        for (const action of RECIPIENT_ACTIONS) {
+          const records = await getCampaignRecipientsData(campaign.zohoCampaignKey, action);
+          if (records.length === 0) continue;
+          await db.insert(communicationEvents).values(
+            records.map((r) => ({
+              jobId: job.id,
+              channel: "EMAIL" as const,
+              eventType: actionToEventType(action),
+              rawPayload: r,
+            })),
+          );
+        }
+      }
+      await db
+        .update(zohoCampaigns)
+        .set({ lastSyncedAt: new Date() })
+        .where(eq(zohoCampaigns.jobId, job.id));
+    }
+
+    const events = await db.select().from(communicationEvents).where(eq(communicationEvents.jobId, job.id));
+    const recipients = await fetchRecipients(job.id);
+    const whatsappBatches = await db
+      .select()
+      .from(whatsappSendBatches)
+      .where(eq(whatsappSendBatches.jobId, job.id));
+
+    res.json({
+      job,
+      campaigns,
+      recipientCount: recipients.length,
+      eventCounts: countByType(events.map((e) => e.eventType)),
+      whatsappBatches: {
+        total: whatsappBatches.length,
+        byStatus: countByType(whatsappBatches.map((b) => b.status)),
+        totalTriggered: whatsappBatches.reduce((sum, b) => sum + ((b.triggeredLeads as string[] | null)?.length ?? 0), 0),
+        totalAlreadyTriggered: whatsappBatches.reduce(
+          (sum, b) => sum + ((b.alreadyTriggered as string[] | null)?.length ?? 0),
+          0,
+        ),
+        totalIgnored: whatsappBatches.reduce((sum, b) => sum + ((b.ignoredLeads as string[] | null)?.length ?? 0), 0),
+      },
+    });
+  }),
+);
+
+function actionToEventType(action: string): "SENT" | "OPENED" | "CLICKED" | "BOUNCED" | "FAILED" {
+  if (action.includes("open")) return "OPENED";
+  if (action.includes("click")) return "CLICKED";
+  if (action.includes("bounce")) return "BOUNCED";
+  if (action === "sentleads") return "SENT";
+  return "FAILED";
+}
+
+function countByType(types: string[]): Record<string, number> {
+  return types.reduce<Record<string, number>>((acc, t) => {
+    acc[t] = (acc[t] ?? 0) + 1;
+    return acc;
+  }, {});
+}
+
+// Unauthenticated (signed-token) content endpoint so Zoho's servers can fetch
+// the rendered email HTML for content_url. Deliberately mounted before the
+// requireAuth middleware above would otherwise apply — see routes/index wiring.
+export const communicationContentRouter = Router();
+communicationContentRouter.get(
+  "/:id/content/email",
+  asyncHandler(async (req, res) => {
+    const token = String(req.query.token ?? "");
+    if (!verifyContentToken(req.params.id, "email", token)) {
+      throw new HttpError(403, "Invalid or expired content token");
+    }
+    const job = await getJobOr404(req.params.id);
+    res.type("html").send(job.renderedEmailHtml ?? "");
+  }),
+);

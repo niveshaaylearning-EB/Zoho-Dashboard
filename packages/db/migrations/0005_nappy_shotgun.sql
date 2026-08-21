@@ -1,0 +1,2 @@
+ALTER TABLE "client_portfolios" ADD CONSTRAINT "client_portfolios_client_id_portfolio_code_key" UNIQUE("client_id","portfolio_code");--> statement-breakpoint
+ALTER TABLE "clients" ADD CONSTRAINT "clients_email_unique" UNIQUE("email");

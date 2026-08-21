@@ -1,0 +1,24 @@
+{
+  "name": "crm-zoho-communication-center",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,web -c blue,green \"npm run dev --workspace apps/api\" \"npm run dev --workspace apps/web\"",
+    "build": "npm run build --workspace packages/shared && npm run build --workspace packages/db && npm run build --workspace apps/api && npm run build --workspace apps/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "db:generate": "npm run generate --workspace packages/db",
+    "db:migrate": "npm run migrate --workspace packages/db",
+    "db:seed": "npm run seed --workspace packages/db"
+  },
+  "devDependencies": {
+    "typescript": "^5.5.4",
+    "concurrently": "^8.2.2"
+  },
+  "engines": {
+    "node": ">=18.18"
+  }
+}

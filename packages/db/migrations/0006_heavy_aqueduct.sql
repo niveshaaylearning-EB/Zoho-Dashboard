@@ -1,0 +1,1 @@
+ALTER TABLE "communication_jobs" ADD COLUMN "send_now" boolean DEFAULT false NOT NULL;

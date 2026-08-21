@@ -1,0 +1,1 @@
+ALTER TABLE "client_portfolios" ADD COLUMN "source_list_key" text;
