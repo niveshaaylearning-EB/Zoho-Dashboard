@@ -43,3 +43,34 @@ export async function getMailingLists(): Promise<MailingList[]> {
   }
   return all;
 }
+
+/**
+ * Creates a brand-new private list seeded with the given emails — used to scope a single
+ * test-send to exactly the people selected, since a Zoho email campaign always sends to an
+ * entire list, not to individually-picked leads within a shared list (confirmed live: scoping
+ * a test-send to "just one person" on a shared list actually emailed everyone on that list).
+ * `emailids` is capped at 10 by addlistandleads; callers with more should chunk.
+ */
+export async function createListWithLeads(listname: string, emails: string[]): Promise<string> {
+  if (env.ZOHO_MOCK) return `MOCK-LIST-${Date.now()}`;
+  if (emails.length === 0 || emails.length > 10) {
+    throw new Error(`createListWithLeads: expected 1-10 emails, got ${emails.length}`);
+  }
+
+  const response = await fetch(
+    `${apiUrl("addlistandleads")}?${new URLSearchParams({
+      resfmt: "JSON",
+      listname,
+      signupform: "private",
+      mode: "newlist",
+      emailids: emails.join(","),
+    })}`,
+    { method: "POST", headers: await zohoAuthHeader() },
+  );
+  const data = (await response.json()) as { status?: string; listkey?: string; message?: string };
+
+  if (!response.ok || data.status !== "success" || !data.listkey) {
+    throw new Error(`Zoho addlistandleads failed: ${data.message ?? response.statusText}`);
+  }
+  return data.listkey;
+}

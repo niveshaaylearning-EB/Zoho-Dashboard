@@ -34,6 +34,7 @@ import { buildContentUrl, verifyContentToken } from "../lib/signedUrl.js";
 import { createCampaign, scheduleCampaign, deleteCampaign } from "../integrations/zoho/campaignClient.js";
 import { getCampaignRecipientsData, RECIPIENT_ACTIONS } from "../integrations/zoho/reportsClient.js";
 import { getLeads } from "../integrations/zoho/leadsClient.js";
+import { createListWithLeads } from "../integrations/zoho/listsClient.js";
 import { whatsappAdapter } from "../integrations/whatsapp/whatsappAdapter.js";
 import { enqueueWhatsAppBatch } from "../queue/whatsappQueue.js";
 import { env } from "../config/env.js";
@@ -744,11 +745,19 @@ communicationsRouter.post(
     const results: Record<string, unknown> = {};
 
     if (channels.includes("EMAIL")) {
+      if (selected.length > 10) {
+        throw new HttpError(400, "Can't test-send email to more than 10 people at once — select fewer test recipients.");
+      }
+      // A Zoho email campaign always sends to an entire list, never to individually-picked
+      // leads within a shared list (confirmed live: scoping to "just one person" on the shared
+      // Test Recipients list actually emailed everyone on it) — so each test-send gets its own
+      // throwaway list containing only the people actually selected.
+      const scopedListKey = await createListWithLeads(`${job.jobCode}-TEST-${Date.now()}`, selected.map((r) => r.email));
       const { date, time } = nowInTimezone(job.timezone, 10);
       const created = await createCampaign({
         campaignName: `${job.jobCode}-TEST-${Date.now()}`,
         subject: `[TEST] ${job.renderedEmailSubject ?? job.communicationType}`,
-        listKey: TEST_RECIPIENTS_ZOHO_LIST_KEY,
+        listKey: scopedListKey,
         contentUrl: buildContentUrl(job.id, "email"),
       });
       const scheduled = await scheduleCampaign({ campaignKey: created.campaignKey, sendDate: date, sendTime: time, timezone: job.timezone });
