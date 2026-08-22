@@ -11,7 +11,7 @@ import type { CommunicationJob, CommunicationRecipient } from "@/lib/types";
 import type { RecipientSelectionMode } from "@crm/shared";
 
 const EDITABLE_STATUSES = ["DRAFT", "VALIDATING", "READY_FOR_APPROVAL"];
-const SELECTION_MODES: RecipientSelectionMode[] = ["ALL_ELIGIBLE", "FILTER", "MANUAL"];
+const SELECTION_MODES: RecipientSelectionMode[] = ["ALL_ELIGIBLE", "FILTER", "MANUAL", "TEST_LIST"];
 
 function AudiencePageInner() {
   const router = useRouter();
@@ -150,6 +150,16 @@ function AudiencePageInner() {
                       onChange={(e) => setManualIds(e.target.value)}
                     />
                   </Field>
+                )}
+                {mode === "TEST_LIST" && (
+                  <p className="text-xs text-ink-400">
+                    Resolves to everyone on your{" "}
+                    <Link href="/test-recipients" className="text-accent-600 hover:underline">
+                      Test Recipients
+                    </Link>{" "}
+                    list, regardless of basket — so you can preview/validate the whole flow with test data before switching back to a real
+                    mode.
+                  </p>
                 )}
               </div>
             </Section>

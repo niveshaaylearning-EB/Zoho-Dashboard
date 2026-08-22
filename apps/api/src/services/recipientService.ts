@@ -1,17 +1,57 @@
 import { and, eq, gte, inArray, lte } from "drizzle-orm";
-import { db, clients, clientPortfolios } from "@crm/db";
+import { db, clients, clientPortfolios, testRecipients } from "@crm/db";
 import type { ClientSelection } from "@crm/shared";
 import { HttpError } from "../lib/asyncHandler.js";
 
 export interface EligibleClient {
   client: typeof clients.$inferSelect;
-  portfolio: typeof clientPortfolios.$inferSelect;
+  portfolio: typeof clientPortfolios.$inferSelect | null;
+}
+
+/**
+ * TEST_LIST resolves to the editable test_recipients table instead of this portfolio's real
+ * audience — deliberately bypasses client_portfolios entirely (no portfolio row created/used)
+ * so it can never collide with, or get wiped by, the real basket-audience replace logic in
+ * audienceFileImportService. Test recipients are mirrored into `clients` only because
+ * communication_recipients.clientId is a required FK — reuses an existing client row by email
+ * if the person (e.g. an already-real subscriber) is already there.
+ */
+async function resolveTestListClients(): Promise<EligibleClient[]> {
+  const rows = await db.select().from(testRecipients);
+  const results: EligibleClient[] = [];
+
+  for (const r of rows) {
+    const existing = await db.select().from(clients).where(eq(clients.email, r.email)).limit(1);
+    let client = existing[0];
+
+    if (!client) {
+      const inserted = await db
+        .insert(clients)
+        .values({
+          clientCode: `TEST-${r.id.slice(0, 8).toUpperCase()}`,
+          firstName: r.name,
+          email: r.email,
+          phone: r.phone,
+        })
+        .onConflictDoNothing({ target: clients.email })
+        .returning();
+      client = inserted[0] ?? (await db.select().from(clients).where(eq(clients.email, r.email)).limit(1))[0];
+    }
+
+    if (client) results.push({ client, portfolio: null });
+  }
+
+  return results;
 }
 
 export async function resolveEligibleClients(
   portfolioCode: string,
   selection: ClientSelection,
 ): Promise<EligibleClient[]> {
+  if (selection.mode === "TEST_LIST") {
+    return resolveTestListClients();
+  }
+
   if (selection.mode === "SEGMENT") {
     // The spec's own suggested schema (Section 11) has no saved-segments
     // table yet. Rather than fabricate one silently, surface this as an

@@ -61,6 +61,7 @@ export const RECIPIENT_SELECTION_MODES = [
   "SEGMENT",
   "FILTER",
   "MANUAL",
+  "TEST_LIST",
 ] as const;
 export type RecipientSelectionMode = (typeof RECIPIENT_SELECTION_MODES)[number];
 
