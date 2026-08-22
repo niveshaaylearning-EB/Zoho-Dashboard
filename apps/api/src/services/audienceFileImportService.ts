@@ -1,32 +1,39 @@
 import * as XLSX from "xlsx";
 import { Worker } from "node:worker_threads";
-import { and, eq, isNotNull } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { db, clients, clientPortfolios } from "@crm/db";
-import { portfolioCodeToName, type PortfolioCode } from "@crm/shared";
+import { PORTFOLIOS, portfolioCodeToName, type PortfolioCode } from "@crm/shared";
 import { SMALLCASE_NAME_TO_PORTFOLIO_CODE, ACTIVE_CYCLE_STATUSES } from "../config/smallcaseNameMap.js";
+import { CANONICAL_ZOHO_LISTS } from "../config/canonicalZohoLists.js";
 import { subscribeLeadToList } from "../integrations/zoho/subscribeClient.js";
 
 export interface ParsedContact {
   email: string;
   firstName: string;
-  lastName?: string;
   phone: string;
+}
+
+/** "ANKUR" / "ankur" / "Ankur" all normalize to "Ankur". */
+function toTitleCase(word: string): string {
+  return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
 }
 
 const REQUIRED_COLUMNS = ["smallcase Name", "Cycle Level Status", "Latest Cycle?", "Email", "Contact", "Name"];
 
 /**
- * Parses the real subscription/billing-cycle export (confirmed structure, 2026-08-17 file):
- * one row per billing cycle per client, so the same person can appear many times. "Active
- * subscriber" = their most recent cycle ("Latest Cycle?" === true) has a status in
- * ACTIVE_CYCLE_STATUSES — confirmed with the user directly (SUBSCRIBED, GRACE PERIOD, and
- * SUBSCRIBED_USER_CANCELLED all count; REQUESTED_ACCESS and UNSUBSCRIBED don't). Rows missing
- * an email or phone are dropped rather than guessed at.
+ * Parses the real subscription/billing-cycle export (confirmed structure, 2026-08-17 file) into
+ * every basket at once — one row per billing cycle per client, so the same person can appear
+ * many times. "Active subscriber" = their most recent cycle ("Latest Cycle?" === true) has a
+ * status in ACTIVE_CYCLE_STATUSES — confirmed with the user directly (SUBSCRIBED, GRACE PERIOD,
+ * and SUBSCRIBED_USER_CANCELLED all count; REQUESTED_ACCESS and UNSUBSCRIBED don't). Rows
+ * missing an email or phone are dropped rather than guessed at. Only the first word of the Name
+ * column is kept (title-cased); a blank name becomes "Investor" rather than being guessed from
+ * the email — both confirmed with the user directly.
  */
-export function parseActiveSubscribersFromWorkbook(
-  buffer: Buffer,
-  portfolioCode: PortfolioCode,
-): { contacts: ParsedContact[]; totalRowsInFile: number } {
+export function parseAllActiveSubscribersFromWorkbook(buffer: Buffer): {
+  contactsByPortfolio: Record<PortfolioCode, ParsedContact[]>;
+  totalRowsInFile: number;
+} {
   const wb = XLSX.read(buffer, { type: "buffer" });
   const sheet = wb.Sheets["FlatFee"] ?? wb.Sheets[wb.SheetNames[0]];
   const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" }) as unknown[][];
@@ -45,53 +52,62 @@ export function parseActiveSubscribersFromWorkbook(
   const iContact = idx("Contact");
   const iName = idx("Name");
 
-  const targetNames = Object.entries(SMALLCASE_NAME_TO_PORTFOLIO_CODE)
-    .filter(([, code]) => code === portfolioCode)
-    .map(([name]) => name);
+  const byPortfolioByEmail: Record<string, Map<string, ParsedContact>> = {};
+  for (const p of PORTFOLIOS) byPortfolioByEmail[p.code] = new Map();
 
-  const byEmail = new Map<string, ParsedContact>();
   for (let i = 1; i < rows.length; i++) {
     const r = rows[i];
     if (r[iLatestCycle] !== true) continue;
-    if (!targetNames.includes(String(r[iSmallcase]))) continue;
     if (!ACTIVE_CYCLE_STATUSES.has(String(r[iCycleStatus]))) continue;
+
+    const portfolioCode = SMALLCASE_NAME_TO_PORTFOLIO_CODE[String(r[iSmallcase])];
+    if (!portfolioCode) continue;
 
     const email = String(r[iEmail] ?? "").trim();
     const phone = String(r[iContact] ?? "").trim();
     if (!email || !phone) continue;
 
     const fullName = String(r[iName] ?? "").trim();
-    const [firstName, ...rest] = fullName.split(/\s+/).filter(Boolean);
-    byEmail.set(email, {
+    const [firstWord] = fullName.split(/\s+/).filter(Boolean);
+    byPortfolioByEmail[portfolioCode].set(email, {
       email,
-      firstName: firstName || email.split("@")[0],
-      lastName: rest.length ? rest.join(" ") : undefined,
+      firstName: firstWord ? toTitleCase(firstWord) : "Investor",
       phone,
     });
   }
 
-  return { contacts: [...byEmail.values()], totalRowsInFile: Math.max(rows.length - 1, 0) };
+  const contactsByPortfolio = Object.fromEntries(
+    Object.entries(byPortfolioByEmail).map(([code, m]) => [code, [...m.values()]]),
+  ) as Record<PortfolioCode, ParsedContact[]>;
+
+  return { contactsByPortfolio, totalRowsInFile: Math.max(rows.length - 1, 0) };
 }
 
 /**
- * Same as parseActiveSubscribersFromWorkbook, but run in a worker thread so this CPU-bound
+ * Same as parseAllActiveSubscribersFromWorkbook, but run in a worker thread so this CPU-bound
  * parse (~44s for the real ~227k-row export) doesn't freeze the whole API for every other
  * user while it runs — confirmed via a direct test that even /health stops responding
  * without this.
  */
-export function parseActiveSubscribersInWorker(
+export function parseAllActiveSubscribersInWorker(
   buffer: Buffer,
-  portfolioCode: PortfolioCode,
-): Promise<{ contacts: ParsedContact[]; totalRowsInFile: number }> {
+): Promise<{ contactsByPortfolio: Record<PortfolioCode, ParsedContact[]>; totalRowsInFile: number }> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL("../workers/audienceFileParseWorker.js", import.meta.url), {
-      workerData: { buffer, portfolioCode },
+      workerData: { buffer },
     });
-    worker.once("message", (msg: { ok: true; result: { contacts: ParsedContact[]; totalRowsInFile: number } } | { ok: false; error: string }) => {
-      worker.terminate();
-      if (msg.ok) resolve(msg.result);
-      else reject(new Error(msg.error));
-    });
+    worker.once(
+      "message",
+      (
+        msg:
+          | { ok: true; result: { contactsByPortfolio: Record<PortfolioCode, ParsedContact[]>; totalRowsInFile: number } }
+          | { ok: false; error: string },
+      ) => {
+        worker.terminate();
+        if (msg.ok) resolve(msg.result);
+        else reject(new Error(msg.error));
+      },
+    );
     worker.once("error", (err) => {
       worker.terminate();
       reject(err);
@@ -99,16 +115,28 @@ export function parseActiveSubscribersInWorker(
   });
 }
 
-export interface ApplyResult {
+/** Current file-imported audience size per portfolio, for the "old vs new" confirmation summary. */
+export async function getCurrentFileImportCounts(): Promise<Record<string, number>> {
+  const rows = await db
+    .select({ portfolioCode: clientPortfolios.portfolioCode, count: sql<number>`count(*)::int` })
+    .from(clientPortfolios)
+    .where(isNotNull(clientPortfolios.sourceListKey))
+    .groupBy(clientPortfolios.portfolioCode);
+
+  const counts: Record<string, number> = {};
+  for (const r of rows) counts[r.portfolioCode] = r.count;
+  return counts;
+}
+
+export interface ReplaceResult {
   clientsCreated: number;
   clientsUpdated: number;
   portfolioLinksCreated: number;
   portfolioLinksRemoved: number;
-  zoho: { attempted: number; pushed: number; failed: number; errors: string[] } | null;
 }
 
-/** Replaces this portfolio's file-imported audience in our own DB — always runs, no Zoho involved. */
-export async function replacePortfolioAudience(portfolioCode: PortfolioCode, contacts: ParsedContact[]): Promise<Omit<ApplyResult, "zoho">> {
+/** Replaces one portfolio's file-imported audience in our own DB. */
+export async function replacePortfolioAudience(portfolioCode: PortfolioCode, contacts: ParsedContact[]): Promise<ReplaceResult> {
   const portfolioName = portfolioCodeToName(portfolioCode);
 
   const removed = await db
@@ -130,7 +158,6 @@ export async function replacePortfolioAudience(portfolioCode: PortfolioCode, con
         .values({
           clientCode: `CL-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
           firstName: c.firstName,
-          lastName: c.lastName,
           email: c.email,
           phone: c.phone,
         })
@@ -140,7 +167,7 @@ export async function replacePortfolioAudience(portfolioCode: PortfolioCode, con
       if (client) clientsCreated++;
       else client = (await db.select().from(clients).where(eq(clients.email, c.email)).limit(1))[0];
     } else {
-      await db.update(clients).set({ firstName: c.firstName, lastName: c.lastName, phone: c.phone }).where(eq(clients.id, client.id));
+      await db.update(clients).set({ firstName: c.firstName, phone: c.phone }).where(eq(clients.id, client.id));
       clientsUpdated++;
     }
     if (!client) continue;
@@ -156,33 +183,63 @@ export async function replacePortfolioAudience(portfolioCode: PortfolioCode, con
   return { clientsCreated, clientsUpdated, portfolioLinksCreated, portfolioLinksRemoved: removed.length };
 }
 
+/** Replaces every portfolio's file-imported audience in one go, one basket after another. */
+export async function replaceAllPortfolioAudiences(
+  contactsByPortfolio: Record<string, ParsedContact[]>,
+): Promise<Record<string, ReplaceResult>> {
+  const results: Record<string, ReplaceResult> = {};
+  for (const p of PORTFOLIOS) {
+    results[p.code] = await replacePortfolioAudience(p.code, contactsByPortfolio[p.code] ?? []);
+  }
+  return results;
+}
+
 /**
- * Pushes contacts into a real Zoho list with limited concurrency — deliberately conservative
- * (5 at a time) since Zoho's write-API rate limits for this account are unconfirmed; callers
- * should test with a small `contacts` slice before running a full multi-thousand-row batch.
+ * Pushes one basket's contacts into its canonical Zoho list, 5 at a time. This account's real
+ * rate limit for listsubscribe is unconfirmed, so at ~21,000 contacts total across every
+ * basket this can genuinely take a long time — the caller (pushAllBasketsToZohoInBackground)
+ * runs it without blocking the HTTP response, per the user's explicit "just run it, however
+ * long it takes" instruction.
  */
-export async function pushContactsToZohoList(
-  zohoListKey: string,
-  contacts: ParsedContact[],
-): Promise<{ attempted: number; pushed: number; failed: number; errors: string[] }> {
+async function pushBasketToZoho(zohoListKey: string, contacts: ParsedContact[]): Promise<{ pushed: number; failed: number }> {
   const CONCURRENCY = 5;
   let pushed = 0;
   let failed = 0;
-  const errors: string[] = [];
 
   for (let i = 0; i < contacts.length; i += CONCURRENCY) {
     const batch = contacts.slice(i, i + CONCURRENCY);
-    const results = await Promise.allSettled(
-      batch.map((c) => subscribeLeadToList(zohoListKey, { email: c.email, firstName: c.firstName, lastName: c.lastName, mobile: c.phone })),
-    );
+    const results = await Promise.allSettled(batch.map((c) => subscribeLeadToList(zohoListKey, c)));
     for (const r of results) {
       if (r.status === "fulfilled") pushed++;
-      else {
-        failed++;
-        if (errors.length < 20) errors.push(r.reason instanceof Error ? r.reason.message : String(r.reason));
-      }
+      else failed++;
     }
   }
 
-  return { attempted: contacts.length, pushed, failed, errors };
+  return { pushed, failed };
+}
+
+/**
+ * Fire-and-forget: pushes every basket's contacts into its canonical Zoho list, logging
+ * progress to the server console rather than blocking whoever triggered the update. Never
+ * throws — a failed basket is logged and the rest continue.
+ */
+export function pushAllBasketsToZohoInBackground(contactsByPortfolio: Record<string, ParsedContact[]>): void {
+  void (async () => {
+    console.log("[audience-file] starting background Zoho push for all baskets...");
+    for (const p of PORTFOLIOS) {
+      const contacts = contactsByPortfolio[p.code] ?? [];
+      const listKey = CANONICAL_ZOHO_LISTS[p.code];
+      if (contacts.length === 0) continue;
+      const start = Date.now();
+      try {
+        const { pushed, failed } = await pushBasketToZoho(listKey, contacts);
+        console.log(
+          `[audience-file] ${p.name}: pushed ${pushed}/${contacts.length} to Zoho (${failed} failed) in ${Math.round((Date.now() - start) / 1000)}s`,
+        );
+      } catch (err) {
+        console.error(`[audience-file] ${p.name}: Zoho push failed entirely:`, err);
+      }
+    }
+    console.log("[audience-file] background Zoho push for all baskets finished.");
+  })();
 }

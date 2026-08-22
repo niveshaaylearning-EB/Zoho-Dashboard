@@ -14,6 +14,13 @@ const EDITABLE_STATUSES = ["DRAFT", "VALIDATING", "READY_FOR_APPROVAL"];
 const NEVER_DELETABLE_STATUSES = ["SENDING", "SENT", "PARTIALLY_FAILED", "FAILED"];
 const CHANNEL_OPTIONS: Channel[] = ["EMAIL", "WHATSAPP"];
 
+interface TestRecipient {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+}
+
 interface ReportResponse {
   job: CommunicationJob;
   campaigns: Array<{ channel: string; zohoCampaignKey: string | null; status: string | null }>;
@@ -54,6 +61,10 @@ export default function CommunicationDetailPage() {
   const [editing, setEditing] = useState(false);
   const [editForm, setEditForm] = useState<EditForm | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [testRecipients, setTestRecipients] = useState<TestRecipient[]>([]);
+  const [selectedTestIds, setSelectedTestIds] = useState<string[]>([]);
+  const [testSendResult, setTestSendResult] = useState<string | null>(null);
+  const [realSendPassword, setRealSendPassword] = useState("");
 
   const loadJob = useCallback(async () => {
     try {
@@ -73,6 +84,33 @@ export default function CommunicationDetailPage() {
   useEffect(() => {
     loadJob();
   }, [loadJob]);
+
+  useEffect(() => {
+    api
+      .get<{ recipients: TestRecipient[] }>("/api/test-recipients")
+      .then((data) => setTestRecipients(data.recipients))
+      .catch(() => setTestRecipients([]));
+  }, []);
+
+  function toggleTestRecipient(id: string) {
+    setSelectedTestIds((ids) => (ids.includes(id) ? ids.filter((i) => i !== id) : [...ids, id]));
+  }
+
+  async function sendTest() {
+    if (!job || selectedTestIds.length === 0) return;
+    setBusy("send-test");
+    setError(null);
+    setTestSendResult(null);
+    try {
+      await api.post(`/api/communications/${job.id}/send-test`, { recipientIds: selectedTestIds });
+      const names = testRecipients.filter((r) => selectedTestIds.includes(r.id)).map((r) => r.name);
+      setTestSendResult(`Test sent to: ${names.join(", ")}. Check their inbox/WhatsApp, then send to real clients once confirmed.`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to send test");
+    } finally {
+      setBusy(null);
+    }
+  }
 
   function startEdit() {
     if (!job) return;
@@ -293,8 +331,32 @@ export default function CommunicationDetailPage() {
           {!validation && <EmptyState>Not validated yet.</EmptyState>}
         </Section>
 
+        <Section title="Send a test first">
+          <p className="mb-3 text-xs text-ink-400">
+            Sends the real content, but only to the people checked below — nothing goes to real clients from here.
+          </p>
+          {testRecipients.length === 0 ? (
+            <EmptyState>No test recipients yet — add some on the Test Recipients page.</EmptyState>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex flex-wrap gap-3">
+                {testRecipients.map((r) => (
+                  <label key={r.id} className="flex items-center gap-2 rounded-md border border-ink-150 px-3 py-1.5 text-sm">
+                    <input type="checkbox" checked={selectedTestIds.includes(r.id)} onChange={() => toggleTestRecipient(r.id)} />
+                    {r.name} <span className="text-xs text-ink-400">({r.email})</span>
+                  </label>
+                ))}
+              </div>
+              <Button busy={busy === "send-test"} disabled={selectedTestIds.length === 0} onClick={sendTest}>
+                Send test to selected
+              </Button>
+              {testSendResult && <p className="text-sm text-emerald-600">{testSendResult}</p>}
+            </div>
+          )}
+        </Section>
+
         <Section title="Approval & scheduling">
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-end gap-2">
             <Button
               busy={busy === "approve"}
               disabled={job.status !== "READY_FOR_APPROVAL"}
@@ -306,7 +368,7 @@ export default function CommunicationDetailPage() {
               job.status === "SCHEDULED" ? (
                 <Button
                   busy={busy === "send"}
-                  onClick={() => runAction("send", () => api.post(`/api/communications/${job.id}/send`))}
+                  onClick={() => runAction("send", () => api.post(`/api/communications/${job.id}/send`, { password: realSendPassword }))}
                 >
                   Retry send
                 </Button>
@@ -316,12 +378,12 @@ export default function CommunicationDetailPage() {
                   disabled={job.status !== "APPROVED"}
                   onClick={() =>
                     runAction("sendNow", async () => {
-                      await api.post(`/api/communications/${job.id}/schedule`);
-                      await api.post(`/api/communications/${job.id}/send`);
+                      await api.post(`/api/communications/${job.id}/schedule`, { password: realSendPassword });
+                      await api.post(`/api/communications/${job.id}/send`, { password: realSendPassword });
                     })
                   }
                 >
-                  Send now
+                  Send now to all real clients
                 </Button>
               )
             ) : (
@@ -329,14 +391,14 @@ export default function CommunicationDetailPage() {
                 <Button
                   busy={busy === "schedule"}
                   disabled={job.status !== "APPROVED"}
-                  onClick={() => runAction("schedule", () => api.post(`/api/communications/${job.id}/schedule`))}
+                  onClick={() => runAction("schedule", () => api.post(`/api/communications/${job.id}/schedule`, { password: realSendPassword }))}
                 >
-                  Schedule with Zoho
+                  Schedule with Zoho (all real clients)
                 </Button>
                 <Button
                   busy={busy === "send"}
                   disabled={job.status !== "SCHEDULED"}
-                  onClick={() => runAction("send", () => api.post(`/api/communications/${job.id}/send`))}
+                  onClick={() => runAction("send", () => api.post(`/api/communications/${job.id}/send`, { password: realSendPassword }))}
                 >
                   Send now
                 </Button>
@@ -349,6 +411,15 @@ export default function CommunicationDetailPage() {
             >
               Cancel
             </Button>
+            <Field label="Password (required to send to all real clients)">
+              <input
+                type="password"
+                className="field-input"
+                value={realSendPassword}
+                onChange={(e) => setRealSendPassword(e.target.value)}
+                placeholder="Only needed for the buttons above marked 'all real clients'"
+              />
+            </Field>
           </div>
         </Section>
 

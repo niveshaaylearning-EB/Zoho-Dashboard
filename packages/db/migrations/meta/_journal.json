@@ -57,6 +57,13 @@
       "when": 1787288918625,
       "tag": "0007_puzzling_darkstar",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1787315900181,
+      "tag": "0008_oval_miss_america",
+      "breakpoints": true
     }
   ]
 }

@@ -1,13 +1,13 @@
 import { Router } from "express";
 import multer from "multer";
-import { PORTFOLIOS, type PortfolioCode } from "@crm/shared";
+import { PORTFOLIOS, portfolioCodeToName } from "@crm/shared";
 import { asyncHandler, HttpError } from "../lib/asyncHandler.js";
 import { requireAuth, requirePermission } from "../middleware/auth.js";
-import { getMailingLists } from "../integrations/zoho/listsClient.js";
 import {
-  parseActiveSubscribersInWorker,
-  replacePortfolioAudience,
-  pushContactsToZohoList,
+  parseAllActiveSubscribersInWorker,
+  getCurrentFileImportCounts,
+  replaceAllPortfolioAudiences,
+  pushAllBasketsToZohoInBackground,
   type ParsedContact,
 } from "../services/audienceFileImportService.js";
 
@@ -16,46 +16,39 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100
 export const audienceFileRouter = Router();
 audienceFileRouter.use(requireAuth);
 
-function isPortfolioCode(value: unknown): value is PortfolioCode {
-  return typeof value === "string" && PORTFOLIOS.some((p) => p.code === value);
-}
-
-audienceFileRouter.get(
-  "/zoho-lists",
-  asyncHandler(async (_req, res) => {
-    const lists = await getMailingLists();
-    res.json({ lists: lists.map((l) => ({ key: l.listkey, name: l.listname })) });
-  }),
-);
-
+/**
+ * One upload updates every basket's active-subscriber list at once — deliberately no
+ * per-basket picking, confirmed with the user directly ("update the list for all baskets at
+ * once, no need to ask for each basket individually").
+ */
 audienceFileRouter.post(
   "/parse",
   requirePermission("edit"),
   upload.single("file"),
   asyncHandler(async (req, res) => {
     if (!req.file) throw new HttpError(400, "No file uploaded");
-    if (!isPortfolioCode(req.body?.portfolioCode)) throw new HttpError(400, "portfolioCode is required and must be a known portfolio");
 
     let result;
     try {
-      result = await parseActiveSubscribersInWorker(req.file.buffer, req.body.portfolioCode);
+      result = await parseAllActiveSubscribersInWorker(req.file.buffer);
     } catch (err) {
       throw new HttpError(400, err instanceof Error ? err.message : "Failed to parse file");
     }
 
-    res.json({
-      contacts: result.contacts,
-      matchedCount: result.contacts.length,
-      totalRowsInFile: result.totalRowsInFile,
-    });
+    const oldCounts = await getCurrentFileImportCounts();
+    const baskets = PORTFOLIOS.map((p) => ({
+      portfolioCode: p.code,
+      portfolioName: portfolioCodeToName(p.code),
+      oldCount: oldCounts[p.code] ?? 0,
+      newCount: result.contactsByPortfolio[p.code]?.length ?? 0,
+    }));
+
+    res.json({ baskets, contactsByPortfolio: result.contactsByPortfolio, totalRowsInFile: result.totalRowsInFile });
   }),
 );
 
 interface ApplyBody {
-  portfolioCode?: unknown;
-  contacts?: unknown;
-  zohoListKey?: unknown;
-  zohoPushLimit?: unknown;
+  contactsByPortfolio?: unknown;
 }
 
 audienceFileRouter.post(
@@ -63,29 +56,28 @@ audienceFileRouter.post(
   requirePermission("edit"),
   asyncHandler(async (req, res) => {
     const body = req.body as ApplyBody;
-    if (!isPortfolioCode(body.portfolioCode)) throw new HttpError(400, "portfolioCode is required and must be a known portfolio");
-    if (!Array.isArray(body.contacts)) throw new HttpError(400, "contacts must be an array");
+    if (typeof body.contactsByPortfolio !== "object" || body.contactsByPortfolio === null) {
+      throw new HttpError(400, "contactsByPortfolio is required");
+    }
+    const raw = body.contactsByPortfolio as Record<string, unknown>;
 
-    const contacts: ParsedContact[] = body.contacts
-      .map((c) => {
-        const row = c as Partial<ParsedContact>;
-        return {
-          email: typeof row.email === "string" ? row.email.trim() : "",
-          firstName: typeof row.firstName === "string" ? row.firstName.trim() : "",
-          lastName: typeof row.lastName === "string" && row.lastName.trim() ? row.lastName.trim() : undefined,
-          phone: typeof row.phone === "string" ? row.phone.trim() : "",
-        };
-      })
-      .filter((c) => c.email && c.firstName && c.phone);
-
-    const dbResult = await replacePortfolioAudience(body.portfolioCode, contacts);
-
-    let zoho: { attempted: number; pushed: number; failed: number; errors: string[] } | null = null;
-    if (typeof body.zohoListKey === "string" && body.zohoListKey) {
-      const limit = typeof body.zohoPushLimit === "number" && body.zohoPushLimit > 0 ? body.zohoPushLimit : contacts.length;
-      zoho = await pushContactsToZohoList(body.zohoListKey, contacts.slice(0, limit));
+    const contactsByPortfolio: Record<string, ParsedContact[]> = {};
+    for (const p of PORTFOLIOS) {
+      const rows = Array.isArray(raw[p.code]) ? (raw[p.code] as unknown[]) : [];
+      contactsByPortfolio[p.code] = rows
+        .map((c) => {
+          const row = c as Partial<ParsedContact>;
+          return {
+            email: typeof row.email === "string" ? row.email.trim() : "",
+            firstName: typeof row.firstName === "string" ? row.firstName.trim() : "",
+            phone: typeof row.phone === "string" ? row.phone.trim() : "",
+          };
+        })
+        .filter((c) => c.email && c.firstName && c.phone);
     }
 
-    res.json({ ...dbResult, zoho });
+    const results = await replaceAllPortfolioAudiences(contactsByPortfolio);
+    pushAllBasketsToZohoInBackground(contactsByPortfolio);
+    res.json({ results, zohoSyncStarted: true });
   }),
 );

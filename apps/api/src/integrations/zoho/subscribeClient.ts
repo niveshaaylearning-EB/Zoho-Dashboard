@@ -43,3 +43,25 @@ export async function subscribeLeadToList(listKey: string, lead: SubscribeLead):
 
   return { status: data.status ?? "unknown", message: data.message ?? "" };
 }
+
+/** Removes a lead from a list — used when a test recipient is deleted from our own list. */
+export async function unsubscribeLeadFromList(listKey: string, email: string): Promise<{ status: string; message: string }> {
+  if (env.ZOHO_MOCK) {
+    return { status: "success", message: "mocked" };
+  }
+
+  const url = `https://${env.ZOHO_API_DOMAIN}/api/v1/json/listunsubscribe?${new URLSearchParams({
+    listkey: listKey,
+    resfmt: "JSON",
+    leadinfo: JSON.stringify({ "Lead Email": email }),
+  })}`;
+
+  const response = await fetch(url, { method: "POST", headers: await zohoAuthHeader() });
+  const data = (await response.json()) as { status?: string; message?: string };
+
+  if (!response.ok || data.status === "error") {
+    throw new Error(`Zoho listunsubscribe failed for ${email}: ${data.message ?? response.statusText}`);
+  }
+
+  return { status: data.status ?? "unknown", message: data.message ?? "" };
+}

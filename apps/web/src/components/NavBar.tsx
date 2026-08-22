@@ -10,6 +10,8 @@ const NAV_ITEMS = [
   { href: "/overview", label: "Overview" },
   { href: "/communications/new", label: "Create" },
   { href: "/audience", label: "Audience" },
+  { href: "/update-clients", label: "Update Clients" },
+  { href: "/test-recipients", label: "Test Recipients" },
   { href: "/content", label: "Content" },
   { href: "/communications", label: "History" },
   { href: "/analytics", label: "Analytics" },

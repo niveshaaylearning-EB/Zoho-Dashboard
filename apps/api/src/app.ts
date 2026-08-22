@@ -7,6 +7,7 @@ import { communicationsRouter, communicationContentRouter } from "./routes/commu
 import { zohoRouter } from "./routes/zoho.js";
 import { templatesRouter } from "./routes/templates.js";
 import { audienceFileRouter } from "./routes/audienceFile.js";
+import { testRecipientsRouter } from "./routes/testRecipients.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 
 export function createApp() {
@@ -28,6 +29,7 @@ export function createApp() {
   app.use("/api/zoho", zohoRouter);
   app.use("/api/templates", templatesRouter);
   app.use("/api/audience-file", audienceFileRouter);
+  app.use("/api/test-recipients", testRecipientsRouter);
 
   app.use(errorHandler);
 

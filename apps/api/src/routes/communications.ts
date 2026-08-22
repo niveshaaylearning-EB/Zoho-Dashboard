@@ -8,6 +8,7 @@ import {
   communicationEvents,
   zohoCampaigns,
   whatsappSendBatches,
+  testRecipients,
 } from "@crm/db";
 import {
   createCommunicationJobSchema,
@@ -15,23 +16,20 @@ import {
   resolveRecipientsSchema,
   approveJobSchema,
   scheduleJobSchema,
-  testSendSchema,
   type ClientSelection,
   type ValidationResult,
   type JobStatus,
+  type PortfolioCode,
 } from "@crm/shared";
 import { asyncHandler, HttpError } from "../lib/asyncHandler.js";
 import { requireAuth, requirePermission } from "../middleware/auth.js";
 import { resolveEligibleClients } from "../services/recipientService.js";
-import { syncClientsFromJayList } from "../services/audienceSyncService.js";
-import { importPhoneNumbers } from "../services/phoneImportService.js";
-import { ALLOWED_AUDIENCE_LISTS } from "../config/allowedAudienceLists.js";
 import { renderTemplate } from "../services/templateRenderer.js";
 import { runDeterministicValidation, type RecipientContactCheck } from "../services/validationService.js";
 import { runClaudeContentValidation } from "../ai/claudeValidator.js";
 import { assertTransition, generateJobCode, logAudit } from "../services/jobService.js";
 import { portfolioCodeToName } from "../lib/portfolioNames.js";
-import { formatDateShort, formatDateLong } from "../lib/dateFormat.js";
+import { formatDateShort, formatDateLong, nowInTimezone } from "../lib/dateFormat.js";
 import { buildContentUrl, verifyContentToken } from "../lib/signedUrl.js";
 import { createCampaign, scheduleCampaign, deleteCampaign } from "../integrations/zoho/campaignClient.js";
 import { getCampaignRecipientsData, RECIPIENT_ACTIONS } from "../integrations/zoho/reportsClient.js";
@@ -39,6 +37,11 @@ import { getLeads } from "../integrations/zoho/leadsClient.js";
 import { whatsappAdapter } from "../integrations/whatsapp/whatsappAdapter.js";
 import { enqueueWhatsAppBatch } from "../queue/whatsappQueue.js";
 import { env } from "../config/env.js";
+import { CANONICAL_ZOHO_LISTS, TEST_RECIPIENTS_ZOHO_LIST_KEY } from "../config/canonicalZohoLists.js";
+
+// Hardcoded deliberately, per explicit instruction — gates only the REAL send-to-every-real-
+// client action (schedule/send), never the test-recipients send. Not configurable via env/UI.
+const REAL_SEND_PASSWORD = "Markets@*1";
 
 export const communicationsRouter = Router();
 
@@ -126,34 +129,6 @@ communicationsRouter.get(
   asyncHandler(async (_req, res) => {
     const jobs = await db.select().from(communicationJobs).orderBy(desc(communicationJobs.createdAt));
     res.json({ jobs });
-  }),
-);
-
-// Registered before "/:id" so the literal path wins over the param route.
-communicationsRouter.get(
-  "/allowed-audience-lists",
-  asyncHandler(async (_req, res) => {
-    res.json({ lists: ALLOWED_AUDIENCE_LISTS });
-  }),
-);
-
-// Registered before "/:id" so the literal path wins over the param route.
-communicationsRouter.post(
-  "/import-phone-numbers",
-  requirePermission("edit"),
-  asyncHandler(async (req, res) => {
-    const rawRows: unknown[] = Array.isArray(req.body?.rows) ? req.body.rows : [];
-    const cleaned = rawRows
-      .map((r) => {
-        const row = r as { email?: unknown; phone?: unknown };
-        return {
-          email: typeof row?.email === "string" ? row.email.trim() : "",
-          phone: typeof row?.phone === "string" ? row.phone.trim() : "",
-        };
-      })
-      .filter((r) => r.email && r.phone);
-    const result = await importPhoneNumbers(cleaned);
-    res.json(result);
   }),
 );
 
@@ -378,32 +353,6 @@ communicationsRouter.delete(
 );
 
 communicationsRouter.post(
-  "/:id/sync-jay-audience",
-  requirePermission("edit"),
-  asyncHandler(async (req, res) => {
-    const job = await getJobOr404(req.params.id);
-    if (FROZEN_STATUSES.includes(job.status)) {
-      throw new HttpError(409, "Recipients are frozen once a job is approved");
-    }
-    const listKey = typeof req.body?.listKey === "string" ? req.body.listKey : undefined;
-    if (!listKey) {
-      throw new HttpError(400, "listKey is required");
-    }
-
-    const result = await syncClientsFromJayList(job.portfolioCode, listKey);
-
-    await logAudit({
-      userId: req.user!.id,
-      action: "SYNC_JAY_AUDIENCE",
-      entityType: "communication_job",
-      entityId: job.id,
-      details: result,
-    });
-    res.json(result);
-  }),
-);
-
-communicationsRouter.post(
   "/:id/recipients",
   requirePermission("edit"),
   asyncHandler(async (req, res) => {
@@ -576,10 +525,17 @@ communicationsRouter.post(
   "/:id/schedule",
   requirePermission("schedule"),
   asyncHandler(async (req, res) => {
+    if (req.body?.password !== REAL_SEND_PASSWORD) {
+      throw new HttpError(403, "Incorrect password — sending to all real clients requires the password.");
+    }
     const job = await getJobOr404(req.params.id);
     assertTransition(job.status, "SCHEDULED");
     const body = scheduleJobSchema.parse(req.body ?? {});
     const channels = body.channels ?? (job.channels as string[]);
+    const basketListKey = CANONICAL_ZOHO_LISTS[job.portfolioCode as PortfolioCode];
+    if (channels.includes("EMAIL") && !basketListKey) {
+      throw new HttpError(400, `No canonical Zoho list configured for portfolio ${job.portfolioCode}`);
+    }
 
     const results: Record<string, unknown> = {};
 
@@ -611,7 +567,7 @@ communicationsRouter.post(
         const created = await createCampaign({
           campaignName: job.jobCode,
           subject: job.renderedEmailSubject ?? job.communicationType,
-          listKey: env.ZOHO_TEST_LIST_KEY,
+          listKey: basketListKey,
           contentUrl: buildContentUrl(job.id, "email"),
         });
         campaignKey = created.campaignKey;
@@ -668,6 +624,9 @@ communicationsRouter.post(
   "/:id/send",
   requirePermission("send"),
   asyncHandler(async (req, res) => {
+    if (req.body?.password !== REAL_SEND_PASSWORD) {
+      throw new HttpError(403, "Incorrect password — sending to all real clients requires the password.");
+    }
     const job = await getJobOr404(req.params.id);
     assertTransition(job.status, "SENDING");
 
@@ -685,9 +644,7 @@ communicationsRouter.post(
     // WhatsApp: routed through the batch queue in BOTH mock and real modes (the mock/real
     // branch lives inside whatsappAdapter.send, called by the worker) — this is a real send,
     // not a preview, and at real-account scale (tens of thousands of leads) it can't complete
-    // synchronously inside this request. Targets the real Zoho list (env.ZOHO_TEST_LIST_KEY),
-    // matching how the email flow already sends to the whole configured list rather than per
-    // internal-CRM-recipient.
+    // synchronously inside this request. Targets this job's own basket's canonical Zoho list.
     if (channels.includes("WHATSAPP")) {
       const { whatsappTemplate } = await fetchTemplates(job);
       if (!whatsappTemplate?.whatsappJourneyKey || !whatsappTemplate.whatsappTriggerKey) {
@@ -697,10 +654,14 @@ communicationsRouter.post(
             "build one (Open Trigger -> Send WhatsApp action, published) and set whatsappJourneyKey/whatsappTriggerKey.",
         );
       }
-      const leads = await getLeads(env.ZOHO_TEST_LIST_KEY);
+      const basketListKey = CANONICAL_ZOHO_LISTS[job.portfolioCode as PortfolioCode];
+      if (!basketListKey) {
+        throw new HttpError(400, `No canonical Zoho list configured for portfolio ${job.portfolioCode}`);
+      }
+      const leads = await getLeads(basketListKey);
       const leadEmails = leads.map((l) => l.email).filter(Boolean);
       if (leadEmails.length === 0) {
-        throw new HttpError(400, "No leads found on the configured WhatsApp test list — nothing to send to");
+        throw new HttpError(400, "No leads found on this basket's Zoho list — nothing to send to");
       }
 
       const batchSize = env.WHATSAPP_BATCH_SIZE;
@@ -715,7 +676,7 @@ communicationsRouter.post(
             batchIndex: index,
             journeyKey: whatsappTemplate.whatsappJourneyKey!,
             triggerKey: whatsappTemplate.whatsappTriggerKey!,
-            listKey: env.ZOHO_TEST_LIST_KEY,
+            listKey: basketListKey,
             leadEmails: chunk,
           })),
         )
@@ -765,62 +726,61 @@ communicationsRouter.post(
 );
 
 communicationsRouter.post(
-  "/:id/test-email",
+  "/:id/send-test",
   requirePermission("edit"),
   asyncHandler(async (req, res) => {
     const job = await getJobOr404(req.params.id);
-    testSendSchema.parse(req.body ?? {});
-    if (!env.ZOHO_TEST_LIST_KEY && !env.ZOHO_MOCK) {
-      throw new HttpError(400, "ZOHO_TEST_LIST_KEY is not configured — create a Zoho test list first");
+    const recipientIds: unknown = req.body?.recipientIds;
+    if (!Array.isArray(recipientIds) || recipientIds.length === 0) {
+      throw new HttpError(400, "recipientIds (non-empty array) is required");
     }
-    await renderAndPersist(job);
-    const created = await createCampaign({
-      campaignName: `${job.jobCode}-TEST`,
-      subject: `[TEST] ${job.renderedEmailSubject ?? job.communicationType}`,
-      listKey: env.ZOHO_TEST_LIST_KEY,
-      contentUrl: buildContentUrl(job.id, "email"),
-    });
-    const scheduled = await scheduleCampaign({
-      campaignKey: created.campaignKey,
-      sendDate: job.sendDate,
-      sendTime: job.sendTime,
-      timezone: job.timezone,
-    });
-    res.json({ campaignKey: created.campaignKey, scheduled });
-  }),
-);
+    const selected = await db.select().from(testRecipients).where(inArray(testRecipients.id, recipientIds as string[]));
+    if (selected.length === 0) {
+      throw new HttpError(400, "None of the given recipientIds matched a known test recipient");
+    }
 
-communicationsRouter.post(
-  "/:id/test-whatsapp",
-  requirePermission("edit"),
-  asyncHandler(async (req, res) => {
-    const job = await getJobOr404(req.params.id);
-    const body = testSendSchema.parse(req.body ?? {});
-    if (!body.toEmail) {
-      throw new HttpError(
-        400,
-        "toEmail is required for a WhatsApp test send — it must be a lead already on the Zoho test list, " +
-          "since WhatsApp sends work by triggering a Zoho Journey for that lead's email, not by phone number directly.",
-      );
+    await renderAndPersist(job);
+    const channels = job.channels as string[];
+    const results: Record<string, unknown> = {};
+
+    if (channels.includes("EMAIL")) {
+      const { date, time } = nowInTimezone(job.timezone, 10);
+      const created = await createCampaign({
+        campaignName: `${job.jobCode}-TEST-${Date.now()}`,
+        subject: `[TEST] ${job.renderedEmailSubject ?? job.communicationType}`,
+        listKey: TEST_RECIPIENTS_ZOHO_LIST_KEY,
+        contentUrl: buildContentUrl(job.id, "email"),
+      });
+      const scheduled = await scheduleCampaign({ campaignKey: created.campaignKey, sendDate: date, sendTime: time, timezone: job.timezone });
+      results.email = { campaignKey: created.campaignKey, scheduled, sentTo: selected.map((r) => r.email) };
     }
-    const { whatsappTemplate } = await fetchTemplates(job);
-    if (!whatsappTemplate) {
-      throw new HttpError(400, "No WhatsApp template selected for this job");
+
+    if (channels.includes("WHATSAPP")) {
+      const { whatsappTemplate } = await fetchTemplates(job);
+      if (!whatsappTemplate?.whatsappJourneyKey || !whatsappTemplate.whatsappTriggerKey) {
+        throw new HttpError(
+          400,
+          `WhatsApp template ${whatsappTemplate?.templateCode ?? "(none)"} has no Zoho Journey configured — ` +
+            "build one (Open Trigger -> Send WhatsApp action, published) and set whatsappJourneyKey/whatsappTriggerKey.",
+        );
+      }
+      const result = await whatsappAdapter.send({
+        journeyKey: whatsappTemplate.whatsappJourneyKey,
+        triggerKey: whatsappTemplate.whatsappTriggerKey,
+        listKey: TEST_RECIPIENTS_ZOHO_LIST_KEY,
+        leadEmails: selected.map((r) => r.email),
+      });
+      results.whatsapp = result;
     }
-    if (!whatsappTemplate.whatsappJourneyKey || !whatsappTemplate.whatsappTriggerKey) {
-      throw new HttpError(
-        400,
-        `Template ${whatsappTemplate.templateCode} has no Zoho Journey configured yet — build one ` +
-          "(Open Trigger -> Send WhatsApp action, published) and set whatsappJourneyKey/whatsappTriggerKey on it.",
-      );
-    }
-    const result = await whatsappAdapter.send({
-      journeyKey: whatsappTemplate.whatsappJourneyKey,
-      triggerKey: whatsappTemplate.whatsappTriggerKey,
-      listKey: env.ZOHO_TEST_LIST_KEY,
-      leadEmails: [body.toEmail],
+
+    await logAudit({
+      userId: req.user!.id,
+      action: "SEND_TEST",
+      entityType: "communication_job",
+      entityId: job.id,
+      details: { recipientIds, results },
     });
-    res.json(result);
+    res.json({ results, sentTo: selected });
   }),
 );
 
