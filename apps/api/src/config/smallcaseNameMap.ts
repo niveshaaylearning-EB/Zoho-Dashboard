@@ -20,5 +20,10 @@ export const SMALLCASE_NAME_TO_PORTFOLIO_CODE: Record<string, PortfolioCode> = {
  * directly by the user against the real file's filter dropdown: GRACE PERIOD and
  * SUBSCRIBED_USER_CANCELLED both still count as active (a cancelled user keeps access through
  * their current paid cycle), while REQUESTED_ACCESS and UNSUBSCRIBED do not.
+ *
+ * "ACTIVE" itself is included too — the legacy placeholder every client_portfolios row was
+ * hardcoded to before real per-row statuses were persisted. Every row that already carries it
+ * genuinely was an active subscriber at import time (that's the only kind of row the importer
+ * ever wrote before this), so it must keep counting as active for existing data.
  */
-export const ACTIVE_CYCLE_STATUSES = new Set(["SUBSCRIBED", "GRACE PERIOD", "SUBSCRIBED_USER_CANCELLED"]);
+export const ACTIVE_CYCLE_STATUSES = new Set(["SUBSCRIBED", "GRACE PERIOD", "SUBSCRIBED_USER_CANCELLED", "ACTIVE"]);

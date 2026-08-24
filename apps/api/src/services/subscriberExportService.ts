@@ -26,30 +26,35 @@ export async function buildSubscriberExportWorkbook(
 
   const rows = await db
     .select({
-      portfolioName: clientPortfolios.portfolioName,
-      status: clientPortfolios.subscriptionStatus,
       firstName: clients.firstName,
-      lastName: clients.lastName,
       email: clients.email,
       phone: clients.phone,
     })
     .from(clientPortfolios)
     .innerJoin(clients, eq(clients.id, clientPortfolios.clientId))
     .where(and(...conditions))
-    .orderBy(clientPortfolios.portfolioName, clients.firstName);
+    .orderBy(clients.firstName);
 
-  const sheetRows = rows.map((r) => ({
-    Basket: r.portfolioName,
-    Status: r.status,
-    "First Name": r.firstName,
-    "Last Name": r.lastName ?? "",
-    Email: r.email ?? "",
-    Phone: r.phone ?? "",
-  }));
+  // Dedupe by email — with multiple baskets selected and no per-basket column in the export,
+  // the same person appearing in two selected baskets would otherwise show up as an identical
+  // duplicate row.
+  const seen = new Set<string>();
+  const sheetRows = rows
+    .filter((r) => {
+      const key = r.email ?? "";
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .map((r) => ({
+      "First Name": r.firstName,
+      Email: r.email ?? "",
+      Phone: r.phone ?? "",
+    }));
 
   const workbook = XLSX.utils.book_new();
   const worksheet = XLSX.utils.json_to_sheet(sheetRows, {
-    header: ["Basket", "Status", "First Name", "Last Name", "Email", "Phone"],
+    header: ["First Name", "Email", "Phone"],
   });
   XLSX.utils.book_append_sheet(workbook, worksheet, "Subscribers");
 
