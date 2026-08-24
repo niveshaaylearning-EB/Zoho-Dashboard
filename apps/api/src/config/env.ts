@@ -8,6 +8,10 @@ const envSchema = z.object({
   // Publicly reachable base URL for this API. Required (non-mock) so Zoho's
   // servers can fetch rendered content via the signed content_url.
   PUBLIC_BASE_URL: z.string().default("http://localhost:4000"),
+  // When true (default), the API spawns and manages its own Cloudflare quick tunnel and uses
+  // its live URL instead of the static PUBLIC_BASE_URL above — see lib/tunnelManager.ts. Set
+  // to false once a real permanent public URL (named tunnel / real hosting) is in place.
+  AUTO_TUNNEL: z.coerce.boolean().default(true),
   WEB_ORIGIN: z.string().default("http://localhost:3000"),
 
   ZOHO_MOCK: z

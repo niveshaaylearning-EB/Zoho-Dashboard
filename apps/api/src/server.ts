@@ -3,11 +3,16 @@ import { env } from "./config/env.js";
 import { startWhatsAppWorker } from "./queue/whatsappWorker.js";
 import { closeRedisConnection } from "./queue/connection.js";
 import { syncEmailTemplatesFromZoho } from "./services/templateSyncService.js";
+import { startTunnelManager, stopTunnelManager } from "./lib/tunnelManager.js";
 
 const app = createApp();
 const server = app.listen(env.PORT, () => {
   console.log(`CRM API listening on http://localhost:${env.PORT} (ZOHO_MOCK=${env.ZOHO_MOCK})`);
 });
+
+// Self-manages a Cloudflare quick tunnel (spawn, capture URL, auto-restart on death) so email
+// content stays reachable by Zoho without anyone having to notice it died and fix it by hand.
+void startTunnelManager();
 
 const worker = env.REDIS_URL ? startWhatsAppWorker() : null;
 if (worker) {
@@ -42,6 +47,7 @@ if (env.TEMPLATE_SYNC_INTERVAL_MINUTES > 0) {
 
 async function shutdown() {
   server.close();
+  stopTunnelManager();
   if (worker) await worker.close();
   if (syncInterval) clearInterval(syncInterval);
   await closeRedisConnection();

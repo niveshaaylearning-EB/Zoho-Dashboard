@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { env } from "../config/env.js";
+import { getPublicBaseUrl } from "./tunnelManager.js";
 
 const TTL_MS = 30 * 60 * 1000;
 
@@ -26,5 +27,5 @@ export function verifyContentToken(jobId: string, channel: "email", token: strin
 
 export function buildContentUrl(jobId: string, channel: "email"): string {
   const token = createContentToken(jobId, channel);
-  return `${env.PUBLIC_BASE_URL}/api/communications/${jobId}/content/${channel}?token=${token}`;
+  return `${getPublicBaseUrl()}/api/communications/${jobId}/content/${channel}?token=${token}`;
 }
