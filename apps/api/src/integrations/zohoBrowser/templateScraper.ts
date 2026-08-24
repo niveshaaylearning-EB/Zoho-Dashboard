@@ -55,6 +55,18 @@ export async function listFoldersAndTemplates(
     await page.reload({ waitUntil: "networkidle" });
     await page.waitForTimeout(3000);
 
+    // The folder filter is a UI preference that persists across reloads/sessions (confirmed
+    // live: it stayed stuck on whatever folder was last browsed, silently limiting every sync
+    // to that one folder's templates) — force it back to "All Folders" before scraping.
+    const maFrame = page.frames().find((f) => f.url().startsWith("https://crmplus.zoho.in/ma/newui/")) ?? page.mainFrame();
+    const folderFilterTrigger = maFrame.locator(".mh-folder-filter").first();
+    if (await folderFilterTrigger.count() > 0) {
+      await folderFilterTrigger.click();
+      await page.waitForTimeout(500);
+      await maFrame.locator("text=All Folders").first().click();
+      await page.waitForTimeout(1500);
+    }
+
     await page.mouse.move(700, 500);
     for (let i = 0; i < 6; i++) {
       await page.mouse.wheel(0, 1500);
@@ -104,11 +116,17 @@ export async function listFoldersAndTemplates(
  * templates that report "No content has been configured for this template" (the account's
  * `content_type: "html_template_editor"` templates all hit this — separate mechanism, not
  * handled here) or on any load failure.
+ *
+ * Uses the crmplus.zoho.in domain, not ma.zoho.in — confirmed live: since Zoho folded
+ * Marketing Automation into CRM Plus, the parent page is served from crmplus.zoho.in, and an
+ * iframe pointed at the old ma.zoho.in domain is now genuinely cross-origin, so the browser
+ * blocks contentDocument access entirely (same-origin policy) even though the iframe itself
+ * loads fine. The same legacy action exists under crmplus.zoho.in, keeping this same-origin.
  */
 export async function extractTemplateContent(page: Page, tmplId: string): Promise<string | null> {
   const html = await page.evaluate(
     async ({ tmplId, orgId }) => {
-      const url = `https://ma.zoho.in/ma/org${orgId}/TemplatePreviewAction.do?mode=TmplPreview&tmplType=ST&strTmplId=${tmplId}&isLoadFromAPI=true`;
+      const url = `https://crmplus.zoho.in/ma/org${orgId}/TemplatePreviewAction.do?mode=TmplPreview&tmplType=ST&strTmplId=${tmplId}&isLoadFromAPI=true`;
       const iframe = document.createElement("iframe");
       iframe.style.cssText = "position:fixed;top:-9999px;left:-9999px;width:800px;height:600px;";
       iframe.src = url;
