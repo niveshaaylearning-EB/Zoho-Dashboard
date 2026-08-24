@@ -31,6 +31,7 @@ import { assertTransition, generateJobCode, logAudit } from "../services/jobServ
 import { portfolioCodeToName } from "../lib/portfolioNames.js";
 import { formatDateShort, formatDateLong, nowInTimezone } from "../lib/dateFormat.js";
 import { buildContentUrl, verifyContentToken } from "../lib/signedUrl.js";
+import { guardEmailAddressesFromObfuscation } from "../lib/htmlSafety.js";
 import { createCampaign, scheduleCampaign, deleteCampaign } from "../integrations/zoho/campaignClient.js";
 import { getCampaignRecipientsData, RECIPIENT_ACTIONS } from "../integrations/zoho/reportsClient.js";
 import { getLeads } from "../integrations/zoho/leadsClient.js";
@@ -742,44 +743,54 @@ communicationsRouter.post(
 
     await renderAndPersist(job);
     const channels = job.channels as string[];
-    const results: Record<string, unknown> = {};
+    // Each channel is attempted and reported independently — a WhatsApp failure (e.g. an
+    // inactive Zoho Journey) must never hide that the email half already succeeded, or vice
+    // versa. This endpoint always returns 200; per-channel ok/error is in the body.
+    const results: Record<string, { ok: true; data: unknown } | { ok: false; error: string }> = {};
 
     if (channels.includes("EMAIL")) {
-      if (selected.length > 10) {
-        throw new HttpError(400, "Can't test-send email to more than 10 people at once — select fewer test recipients.");
+      try {
+        if (selected.length > 10) {
+          throw new Error("Can't test-send email to more than 10 people at once — select fewer test recipients.");
+        }
+        // A Zoho email campaign always sends to an entire list, never to individually-picked
+        // leads within a shared list (confirmed live: scoping to "just one person" on the
+        // shared Test Recipients list actually emailed everyone on it) — so each test-send
+        // gets its own throwaway list containing only the people actually selected.
+        const scopedListKey = await createListWithLeads(`${job.jobCode}-TEST-${Date.now()}`, selected.map((r) => r.email));
+        const { date, time } = nowInTimezone(job.timezone, 10);
+        const created = await createCampaign({
+          campaignName: `${job.jobCode}-TEST-${Date.now()}`,
+          subject: `[TEST] ${job.renderedEmailSubject ?? job.communicationType}`,
+          listKey: scopedListKey,
+          contentUrl: buildContentUrl(job.id, "email"),
+        });
+        const scheduled = await scheduleCampaign({ campaignKey: created.campaignKey, sendDate: date, sendTime: time, timezone: job.timezone });
+        results.email = { ok: true, data: { campaignKey: created.campaignKey, scheduled, sentTo: selected.map((r) => r.email) } };
+      } catch (err) {
+        results.email = { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
-      // A Zoho email campaign always sends to an entire list, never to individually-picked
-      // leads within a shared list (confirmed live: scoping to "just one person" on the shared
-      // Test Recipients list actually emailed everyone on it) — so each test-send gets its own
-      // throwaway list containing only the people actually selected.
-      const scopedListKey = await createListWithLeads(`${job.jobCode}-TEST-${Date.now()}`, selected.map((r) => r.email));
-      const { date, time } = nowInTimezone(job.timezone, 10);
-      const created = await createCampaign({
-        campaignName: `${job.jobCode}-TEST-${Date.now()}`,
-        subject: `[TEST] ${job.renderedEmailSubject ?? job.communicationType}`,
-        listKey: scopedListKey,
-        contentUrl: buildContentUrl(job.id, "email"),
-      });
-      const scheduled = await scheduleCampaign({ campaignKey: created.campaignKey, sendDate: date, sendTime: time, timezone: job.timezone });
-      results.email = { campaignKey: created.campaignKey, scheduled, sentTo: selected.map((r) => r.email) };
     }
 
     if (channels.includes("WHATSAPP")) {
-      const { whatsappTemplate } = await fetchTemplates(job);
-      if (!whatsappTemplate?.whatsappJourneyKey || !whatsappTemplate.whatsappTriggerKey) {
-        throw new HttpError(
-          400,
-          `WhatsApp template ${whatsappTemplate?.templateCode ?? "(none)"} has no Zoho Journey configured — ` +
-            "build one (Open Trigger -> Send WhatsApp action, published) and set whatsappJourneyKey/whatsappTriggerKey.",
-        );
+      try {
+        const { whatsappTemplate } = await fetchTemplates(job);
+        if (!whatsappTemplate?.whatsappJourneyKey || !whatsappTemplate.whatsappTriggerKey) {
+          throw new Error(
+            `WhatsApp template ${whatsappTemplate?.templateCode ?? "(none)"} has no Zoho Journey configured — ` +
+              "build one (Open Trigger -> Send WhatsApp action, published) and set whatsappJourneyKey/whatsappTriggerKey.",
+          );
+        }
+        const result = await whatsappAdapter.send({
+          journeyKey: whatsappTemplate.whatsappJourneyKey,
+          triggerKey: whatsappTemplate.whatsappTriggerKey,
+          listKey: TEST_RECIPIENTS_ZOHO_LIST_KEY,
+          leadEmails: selected.map((r) => r.email),
+        });
+        results.whatsapp = { ok: true, data: result };
+      } catch (err) {
+        results.whatsapp = { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
-      const result = await whatsappAdapter.send({
-        journeyKey: whatsappTemplate.whatsappJourneyKey,
-        triggerKey: whatsappTemplate.whatsappTriggerKey,
-        listKey: TEST_RECIPIENTS_ZOHO_LIST_KEY,
-        leadEmails: selected.map((r) => r.email),
-      });
-      results.whatsapp = result;
     }
 
     await logAudit({
@@ -912,6 +923,6 @@ communicationContentRouter.get(
       throw new HttpError(403, "Invalid or expired content token");
     }
     const job = await getJobOr404(req.params.id);
-    res.type("html").send(job.renderedEmailHtml ?? "");
+    res.type("html").send(guardEmailAddressesFromObfuscation(job.renderedEmailHtml ?? ""));
   }),
 );

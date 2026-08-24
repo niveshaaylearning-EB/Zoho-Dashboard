@@ -63,7 +63,10 @@ export default function CommunicationDetailPage() {
   const [deleting, setDeleting] = useState(false);
   const [testRecipients, setTestRecipients] = useState<TestRecipient[]>([]);
   const [selectedTestIds, setSelectedTestIds] = useState<string[]>([]);
-  const [testSendResult, setTestSendResult] = useState<string | null>(null);
+  const [testSendResult, setTestSendResult] = useState<{
+    names: string[];
+    channels: { channel: string; ok: boolean; error?: string }[];
+  } | null>(null);
   const [realSendPassword, setRealSendPassword] = useState("");
 
   const loadJob = useCallback(async () => {
@@ -102,9 +105,13 @@ export default function CommunicationDetailPage() {
     setError(null);
     setTestSendResult(null);
     try {
-      await api.post(`/api/communications/${job.id}/send-test`, { recipientIds: selectedTestIds });
+      const data = await api.post<{ results: Record<string, { ok: boolean; error?: string }> }>(
+        `/api/communications/${job.id}/send-test`,
+        { recipientIds: selectedTestIds },
+      );
       const names = testRecipients.filter((r) => selectedTestIds.includes(r.id)).map((r) => r.name);
-      setTestSendResult(`Test sent to: ${names.join(", ")}. Check their inbox/WhatsApp, then send to real clients once confirmed.`);
+      const channelResults = Object.entries(data.results).map(([channel, r]) => ({ channel, ok: r.ok, error: r.error }));
+      setTestSendResult({ names, channels: channelResults });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to send test");
     } finally {
@@ -350,7 +357,18 @@ export default function CommunicationDetailPage() {
               <Button busy={busy === "send-test"} disabled={selectedTestIds.length === 0} onClick={sendTest}>
                 Send test to selected
               </Button>
-              {testSendResult && <p className="text-sm text-emerald-600">{testSendResult}</p>}
+              {testSendResult && (
+                <div className="rounded-md border border-ink-150 p-3 text-sm">
+                  <p className="text-ink-700">To: {testSendResult.names.join(", ")}</p>
+                  <div className="mt-1.5 space-y-0.5">
+                    {testSendResult.channels.map((c) => (
+                      <p key={c.channel} className={c.ok ? "text-emerald-600" : "text-red-600"}>
+                        {c.channel}: {c.ok ? "sent ✓" : `FAILED — ${c.error}`}
+                      </p>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </Section>
