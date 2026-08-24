@@ -1,0 +1,31 @@
+import { Router } from "express";
+import { z } from "zod";
+import { PORTFOLIOS, type PortfolioCode } from "@crm/shared";
+import { asyncHandler, HttpError } from "../lib/asyncHandler.js";
+import { requireAuth } from "../middleware/auth.js";
+import { buildSubscriberExportWorkbook, SUBSCRIBER_STATUS_FILTERS } from "../services/subscriberExportService.js";
+
+const bodySchema = z.object({
+  portfolioCodes: z.array(z.string()).min(1, "Select at least one basket"),
+  statusFilter: z.enum(SUBSCRIBER_STATUS_FILTERS),
+});
+
+export const subscriberExportRouter = Router();
+subscriberExportRouter.use(requireAuth);
+
+subscriberExportRouter.post(
+  "/",
+  asyncHandler(async (req, res) => {
+    const body = bodySchema.parse(req.body);
+    const validCodes = new Set(PORTFOLIOS.map((p) => p.code));
+    const portfolioCodes = body.portfolioCodes.filter((c): c is PortfolioCode => validCodes.has(c as PortfolioCode));
+    if (portfolioCodes.length === 0) {
+      throw new HttpError(400, "None of the given baskets are recognized");
+    }
+
+    const buffer = await buildSubscriberExportWorkbook(portfolioCodes, body.statusFilter);
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", `attachment; filename="subscribers-export.xlsx"`);
+    res.send(buffer);
+  }),
+);

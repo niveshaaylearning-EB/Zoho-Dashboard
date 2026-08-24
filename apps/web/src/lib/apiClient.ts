@@ -38,4 +38,19 @@ export const api = {
     if (!response.ok) throw new ApiError(response.status, data?.error ?? response.statusText, data?.details);
     return data as T;
   },
+  // For endpoints that return a binary file (e.g. an .xlsx export) rather than JSON — an error
+  // response is still JSON, so that path is parsed normally for a real error message.
+  postBlob: async (path: string, body: unknown): Promise<Blob> => {
+    const response = await fetch(`${API_URL}${path}`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new ApiError(response.status, data?.error ?? response.statusText, data?.details);
+    }
+    return response.blob();
+  },
 };

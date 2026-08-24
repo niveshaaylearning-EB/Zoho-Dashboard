@@ -11,6 +11,8 @@ export interface ParsedContact {
   email: string;
   firstName: string;
   phone: string;
+  /** Raw "Cycle Level Status" value from the file (SUBSCRIBED, GRACE PERIOD, UNSUBSCRIBED, etc.) */
+  cycleStatus: string;
 }
 
 /** "ANKUR" / "ankur" / "Ankur" all normalize to "Ankur". */
@@ -23,12 +25,14 @@ const REQUIRED_COLUMNS = ["smallcase Name", "Cycle Level Status", "Latest Cycle?
 /**
  * Parses the real subscription/billing-cycle export (confirmed structure, 2026-08-17 file) into
  * every basket at once — one row per billing cycle per client, so the same person can appear
- * many times. "Active subscriber" = their most recent cycle ("Latest Cycle?" === true) has a
- * status in ACTIVE_CYCLE_STATUSES — confirmed with the user directly (SUBSCRIBED, GRACE PERIOD,
- * and SUBSCRIBED_USER_CANCELLED all count; REQUESTED_ACCESS and UNSUBSCRIBED don't). Rows
- * missing an email or phone are dropped rather than guessed at. Only the first word of the Name
- * column is kept (title-cased); a blank name becomes "Investor" rather than being guessed from
- * the email — both confirmed with the user directly.
+ * many times; only each client's most recent cycle ("Latest Cycle?" === true) is kept. Every
+ * status is kept (not just "active" ones) along with the raw status string, so downstream
+ * consumers can decide who counts as active (ACTIVE_CYCLE_STATUSES: SUBSCRIBED, GRACE PERIOD,
+ * SUBSCRIBED_USER_CANCELLED — confirmed with the user directly) versus who's kept only for the
+ * subscriber-status export (REQUESTED_ACCESS, UNSUBSCRIBED, or anything else). Rows missing an
+ * email or phone are dropped rather than guessed at. Only the first word of the Name column is
+ * kept (title-cased); a blank name becomes "Investor" rather than being guessed from the email —
+ * both confirmed with the user directly.
  */
 export function parseAllActiveSubscribersFromWorkbook(buffer: Buffer): {
   contactsByPortfolio: Record<PortfolioCode, ParsedContact[]>;
@@ -58,7 +62,6 @@ export function parseAllActiveSubscribersFromWorkbook(buffer: Buffer): {
   for (let i = 1; i < rows.length; i++) {
     const r = rows[i];
     if (r[iLatestCycle] !== true) continue;
-    if (!ACTIVE_CYCLE_STATUSES.has(String(r[iCycleStatus]))) continue;
 
     const portfolioCode = SMALLCASE_NAME_TO_PORTFOLIO_CODE[String(r[iSmallcase])];
     if (!portfolioCode) continue;
@@ -73,6 +76,7 @@ export function parseAllActiveSubscribersFromWorkbook(buffer: Buffer): {
       email,
       firstName: firstWord ? toTitleCase(firstWord) : "Investor",
       phone,
+      cycleStatus: String(r[iCycleStatus] ?? "").trim(),
     });
   }
 
@@ -115,12 +119,24 @@ export function parseAllActiveSubscribersInWorker(
   });
 }
 
-/** Current file-imported audience size per portfolio, for the "old vs new" confirmation summary. */
+/**
+ * Current file-imported ACTIVE audience size per portfolio, for the "old vs new" confirmation
+ * summary — matches what actually gets pushed to Zoho, not the full stored set (which now also
+ * includes non-active statuses kept only for the subscriber-status export).
+ */
 export async function getCurrentFileImportCounts(): Promise<Record<string, number>> {
   const rows = await db
     .select({ portfolioCode: clientPortfolios.portfolioCode, count: sql<number>`count(*)::int` })
     .from(clientPortfolios)
-    .where(isNotNull(clientPortfolios.sourceListKey))
+    .where(
+      and(
+        isNotNull(clientPortfolios.sourceListKey),
+        sql`${clientPortfolios.subscriptionStatus} in (${sql.join(
+          [...ACTIVE_CYCLE_STATUSES].map((s) => sql`${s}`),
+          sql`, `,
+        )})`,
+      ),
+    )
     .groupBy(clientPortfolios.portfolioCode);
 
   const counts: Record<string, number> = {};
@@ -174,7 +190,13 @@ export async function replacePortfolioAudience(portfolioCode: PortfolioCode, con
 
     const linked = await db
       .insert(clientPortfolios)
-      .values({ clientId: client.id, portfolioCode, portfolioName, sourceListKey: "file-import" })
+      .values({
+        clientId: client.id,
+        portfolioCode,
+        portfolioName,
+        sourceListKey: "file-import",
+        subscriptionStatus: c.cycleStatus || "ACTIVE",
+      })
       .onConflictDoNothing({ target: [clientPortfolios.clientId, clientPortfolios.portfolioCode] })
       .returning();
     if (linked[0]) portfolioLinksCreated++;
@@ -227,7 +249,10 @@ export function pushAllBasketsToZohoInBackground(contactsByPortfolio: Record<str
   void (async () => {
     console.log("[audience-file] starting background Zoho push for all baskets...");
     for (const p of PORTFOLIOS) {
-      const contacts = contactsByPortfolio[p.code] ?? [];
+      // Only active subscribers get pushed to Zoho for real communications — non-active
+      // statuses are stored (see replacePortfolioAudience) purely for the subscriber-status
+      // export, never sent to.
+      const contacts = (contactsByPortfolio[p.code] ?? []).filter((c) => ACTIVE_CYCLE_STATUSES.has(c.cycleStatus));
       const listKey = CANONICAL_ZOHO_LISTS[p.code];
       if (contacts.length === 0) continue;
       const start = Date.now();

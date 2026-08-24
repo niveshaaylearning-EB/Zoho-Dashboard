@@ -10,6 +10,7 @@ import {
   pushAllBasketsToZohoInBackground,
   type ParsedContact,
 } from "../services/audienceFileImportService.js";
+import { ACTIVE_CYCLE_STATUSES } from "../config/smallcaseNameMap.js";
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024 } });
 
@@ -36,11 +37,14 @@ audienceFileRouter.post(
     }
 
     const oldCounts = await getCurrentFileImportCounts();
+    // "New count" here means the active audience about to be pushed to Zoho — matches
+    // oldCount's meaning (see getCurrentFileImportCounts) — even though the full parsed set
+    // (all statuses) is what actually gets stored, for the subscriber-status export.
     const baskets = PORTFOLIOS.map((p) => ({
       portfolioCode: p.code,
       portfolioName: portfolioCodeToName(p.code),
       oldCount: oldCounts[p.code] ?? 0,
-      newCount: result.contactsByPortfolio[p.code]?.length ?? 0,
+      newCount: (result.contactsByPortfolio[p.code] ?? []).filter((c) => ACTIVE_CYCLE_STATUSES.has(c.cycleStatus)).length,
     }));
 
     res.json({ baskets, contactsByPortfolio: result.contactsByPortfolio, totalRowsInFile: result.totalRowsInFile });
@@ -71,6 +75,7 @@ audienceFileRouter.post(
             email: typeof row.email === "string" ? row.email.trim() : "",
             firstName: typeof row.firstName === "string" ? row.firstName.trim() : "",
             phone: typeof row.phone === "string" ? row.phone.trim() : "",
+            cycleStatus: typeof row.cycleStatus === "string" ? row.cycleStatus.trim() : "",
           };
         })
         .filter((c) => c.email && c.firstName && c.phone);
