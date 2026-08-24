@@ -1,16 +1,5 @@
 import { env } from "../../config/env.js";
 import { triggerJourney } from "../zoho/journeysClient.js";
-import { subscribeLeadToList } from "../zoho/subscribeClient.js";
-
-/**
- * Green Energy's WhatsApp journey ("green rebalance 09082026" and its clone) is built as
- * "Added to List" rather than an Open Trigger like every other basket's journey — confirmed
- * live in Zoho's Journey Builder. There's no public trigger-by-key API for that journey type;
- * it only fires when a contact is actually added to its bound Zoho list. A template row using
- * this sentinel as its whatsappJourneyKey signals the adapter to add leads to a list (stored in
- * the row's whatsappTriggerKey field) instead of calling the Journey trigger API.
- */
-export const LIST_TRIGGER_JOURNEY_SENTINEL = "LIST_TRIGGER";
 
 /**
  * WhatsApp Adapter (spec Section 10 / Phase 2 in Section 17).
@@ -47,15 +36,6 @@ export interface WhatsAppAdapter {
 
 class ZohoJourneyWhatsAppAdapter implements WhatsAppAdapter {
   async send(params: WhatsAppSendParams): Promise<WhatsAppSendResult> {
-    if (params.journeyKey === LIST_TRIGGER_JOURNEY_SENTINEL) {
-      const triggeredLeads: string[] = [];
-      for (const email of params.leadEmails) {
-        await subscribeLeadToList(params.triggerKey, { email });
-        triggeredLeads.push(email);
-      }
-      return { triggeredLeads, alreadyTriggered: [], ignoredLeads: [] };
-    }
-
     const result = await triggerJourney(params);
     return {
       triggeredLeads: result.triggeredLeads,
