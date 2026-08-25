@@ -10,6 +10,12 @@ import { env } from "../config/env.js";
  * URL, restarts it if the process dies, and periodically self-checks that the URL is actually
  * still reachable (catches silent DNS-level death even if the child process looks alive).
  *
+ * Tunnels env.CONTENT_PORT — the separate, minimal content-only app (see contentApp.ts) — not
+ * the main app's port. Confirmed live this session: this used to tunnel the main app's port,
+ * which meant every authenticated route (login, client PII, real-send actions) was reachable
+ * from the public *.trycloudflare.com URL, protected only by the app's own auth. Only the
+ * content route needs to be public.
+ *
  * Set AUTO_TUNNEL=false once a real permanent solution (a named tunnel on your own domain, or
  * actual hosting) is in place — this backs off and just uses the static PUBLIC_BASE_URL.
  */
@@ -32,8 +38,8 @@ function log(msg: string): void {
 
 function spawnTunnel(): Promise<void> {
   return new Promise((resolve) => {
-    log(`starting cloudflared tunnel -> http://localhost:${env.PORT}`);
-    const proc = spawn("cloudflared", ["tunnel", "--url", `http://localhost:${env.PORT}`]);
+    log(`starting cloudflared tunnel -> http://localhost:${env.CONTENT_PORT}`);
+    const proc = spawn("cloudflared", ["tunnel", "--url", `http://localhost:${env.CONTENT_PORT}`]);
     child = proc;
     let resolved = false;
     let buffer = "";

@@ -31,7 +31,8 @@ points at `/api/templates`.
 1. Copy `.env.example` to `.env` in the repo root, and also symlink/copy it (or its values) into
    `apps/api/.env` and `packages/db/.env` — each package loads its own `.env` via `dotenv`.
    The important ones to start:
-   - `DATABASE_URL`, `JWT_SECRET`
+   - `DATABASE_URL`, `JWT_SECRET`, `REAL_SEND_CONFIRMATION_PASSWORD` (required — pick your own
+     strong value, see `.env.example`)
    - `ZOHO_MOCK=true` (keep this while developing — see below)
 
 2. Start Postgres:
@@ -56,8 +57,12 @@ points at `/api/templates`.
    ```
    npm run dev
    ```
-   API on http://localhost:4000, web app on http://localhost:3000. The API log should show
-   "WhatsApp batch-send worker started" once `REDIS_URL` is configured.
+   API on http://localhost:4000, web app on http://localhost:3000, and a separate minimal
+   content-only app on http://localhost:4001 (`CONTENT_PORT`) — this is the *only* one of the
+   three the Cloudflare tunnel ever exposes publicly (see `apps/api/src/lib/tunnelManager.ts`
+   and `apps/api/src/contentApp.ts`); the main API (auth, client PII, real-send actions) is
+   never tunneled. The API log should show "WhatsApp batch-send worker started" once
+   `REDIS_URL` is configured.
 
 ## Going live against real Zoho
 

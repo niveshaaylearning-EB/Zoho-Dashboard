@@ -3,8 +3,18 @@ import { z } from "zod";
 
 const envSchema = z.object({
   PORT: z.coerce.number().default(4000),
+  // The email-content route (fetched by Zoho's servers, unauthenticated but signed-token-gated)
+  // runs as its own small app on this separate port — only THIS port is ever tunneled to the
+  // public internet (see lib/tunnelManager.ts), so the main app (auth, PII, real-send actions)
+  // is never reachable from outside this machine's own network.
+  CONTENT_PORT: z.coerce.number().default(4001),
   DATABASE_URL: z.string().min(1),
   JWT_SECRET: z.string().min(1),
+  // Confirmation password gating any REAL send-to-every-client action (schedule/send) — never
+  // the test-recipients send. Deliberately not configurable anywhere in the app's UI/API, only
+  // here — matches the explicit "not from here, not from anywhere" requirement. Required (no
+  // default) so the app refuses to boot rather than silently running with an empty/guessable one.
+  REAL_SEND_CONFIRMATION_PASSWORD: z.string().min(1),
   // Publicly reachable base URL for this API. Required (non-mock) so Zoho's
   // servers can fetch rendered content via the signed content_url.
   PUBLIC_BASE_URL: z.string().default("http://localhost:4000"),

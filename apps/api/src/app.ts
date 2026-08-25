@@ -3,7 +3,7 @@ import cors from "cors";
 import cookieParser from "cookie-parser";
 import { env } from "./config/env.js";
 import { authRouter } from "./routes/auth.js";
-import { communicationsRouter, communicationContentRouter } from "./routes/communications.js";
+import { communicationsRouter } from "./routes/communications.js";
 import { zohoRouter } from "./routes/zoho.js";
 import { templatesRouter } from "./routes/templates.js";
 import { audienceFileRouter } from "./routes/audienceFile.js";
@@ -21,10 +21,9 @@ export function createApp() {
 
   app.get("/health", (_req, res) => res.json({ ok: true }));
 
-  // Unauthenticated, signed-token content endpoint — must be mounted before
-  // communicationsRouter's own requireAuth-gated routes at the same base path.
-  app.use("/api/communications", communicationContentRouter);
-
+  // The unauthenticated, signed-token content endpoint lives in its own app now (see
+  // contentApp.ts) — it's the only thing the public tunnel ever exposes; this main app (auth,
+  // client PII, real-send actions) is never tunneled.
   app.use("/api/auth", authRouter);
   app.use("/api/communications", communicationsRouter);
   app.use("/api/zoho", zohoRouter);

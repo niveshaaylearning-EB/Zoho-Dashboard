@@ -1,4 +1,5 @@
 import { createApp } from "./app.js";
+import { createContentApp } from "./contentApp.js";
 import { env } from "./config/env.js";
 import { startWhatsAppWorker } from "./queue/whatsappWorker.js";
 import { closeRedisConnection } from "./queue/connection.js";
@@ -10,8 +11,17 @@ const server = app.listen(env.PORT, () => {
   console.log(`CRM API listening on http://localhost:${env.PORT} (ZOHO_MOCK=${env.ZOHO_MOCK})`);
 });
 
+// Separate, minimal app for just the public email-content route — the only thing the tunnel
+// below ever exposes. Never reachable from outside this machine unless CONTENT_PORT itself is
+// deliberately exposed some other way.
+const contentApp = createContentApp();
+const contentServer = contentApp.listen(env.CONTENT_PORT, () => {
+  console.log(`CRM content app listening on http://localhost:${env.CONTENT_PORT}`);
+});
+
 // Self-manages a Cloudflare quick tunnel (spawn, capture URL, auto-restart on death) so email
 // content stays reachable by Zoho without anyone having to notice it died and fix it by hand.
+// Tunnels CONTENT_PORT only — see lib/tunnelManager.ts.
 void startTunnelManager();
 
 const worker = env.REDIS_URL ? startWhatsAppWorker() : null;
@@ -47,6 +57,7 @@ if (env.TEMPLATE_SYNC_INTERVAL_MINUTES > 0) {
 
 async function shutdown() {
   server.close();
+  contentServer.close();
   stopTunnelManager();
   if (worker) await worker.close();
   if (syncInterval) clearInterval(syncInterval);

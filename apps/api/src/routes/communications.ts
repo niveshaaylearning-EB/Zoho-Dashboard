@@ -41,9 +41,10 @@ import { enqueueWhatsAppBatch } from "../queue/whatsappQueue.js";
 import { env } from "../config/env.js";
 import { CANONICAL_ZOHO_LISTS, TEST_RECIPIENTS_ZOHO_LIST_KEY } from "../config/canonicalZohoLists.js";
 
-// Hardcoded deliberately, per explicit instruction — gates only the REAL send-to-every-real-
-// client action (schedule/send), never the test-recipients send. Not configurable via env/UI.
-const REAL_SEND_PASSWORD = "Markets@*1";
+// Read from env (see config/env.ts) rather than hardcoded in source — the actual value is
+// never committed to git. Still deliberately not configurable via any in-app UI/API; gates only
+// the REAL send-to-every-real-client action (schedule/send), never the test-recipients send.
+const REAL_SEND_PASSWORD = env.REAL_SEND_CONFIRMATION_PASSWORD;
 
 export const communicationsRouter = Router();
 
