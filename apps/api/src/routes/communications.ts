@@ -746,8 +746,8 @@ communicationsRouter.post(
     const channels = job.channels as string[];
     // Each channel is attempted and reported independently — a WhatsApp failure (e.g. an
     // inactive Zoho Journey) must never hide that the email half already succeeded, or vice
-    // versa. This endpoint always returns 200; per-channel ok/error is in the body.
-    const results: Record<string, { ok: true; data: unknown } | { ok: false; error: string }> = {};
+    // versa. This endpoint always returns 200; per-channel ok/error/note is in the body.
+    const results: Record<string, { ok: true; data: unknown; note?: string } | { ok: false; error: string }> = {};
 
     if (channels.includes("EMAIL")) {
       try {
@@ -767,7 +767,15 @@ communicationsRouter.post(
           contentUrl: buildContentUrl(job.id, "email"),
         });
         const scheduled = await scheduleCampaign({ campaignKey: created.campaignKey, sendDate: date, sendTime: time, timezone: job.timezone });
-        results.email = { ok: true, data: { campaignKey: created.campaignKey, scheduled, sentTo: selected.map((r) => r.email) } };
+        // Zoho always requires a few minutes' buffer — this is never instant, even for a test.
+        // Surfacing the real scheduled time here rather than just "sent" so no one goes looking
+        // for an email that Zoho hasn't actually delivered yet.
+        const scheduledFor = (scheduled.raw as { scheduled_date_string?: string } | undefined)?.scheduled_date_string;
+        results.email = {
+          ok: true,
+          data: { campaignKey: created.campaignKey, scheduled, sentTo: selected.map((r) => r.email) },
+          note: scheduledFor ? `Scheduled for ${scheduledFor} (${job.timezone}) — not instant` : undefined,
+        };
       } catch (err) {
         results.email = { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
@@ -788,6 +796,23 @@ communicationsRouter.post(
           listKey: TEST_RECIPIENTS_ZOHO_LIST_KEY,
           leadEmails: selected.map((r) => r.email),
         });
+        // Zoho reports success even when nothing was actually (re-)sent — e.g. a contact who
+        // already triggered this journey before and the journey doesn't allow re-entry. Only
+        // report "sent" when at least one lead was genuinely newly triggered; otherwise this is
+        // a real non-delivery and must say so, not a silent false positive.
+        if (result.triggeredLeads.length === 0) {
+          const reasons: string[] = [];
+          if (result.alreadyTriggered.length > 0) {
+            reasons.push(
+              `${result.alreadyTriggered.length} already triggered this journey before — enable "A contact can ` +
+                'receive this WhatsApp message multiple times" on its Send WhatsApp step to allow re-testing',
+            );
+          }
+          if (result.ignoredLeads.length > 0) {
+            reasons.push(`${result.ignoredLeads.length} ignored by Zoho`);
+          }
+          throw new Error(`Nothing was actually sent — ${reasons.join("; ") || "no leads were triggered"}`);
+        }
         results.whatsapp = { ok: true, data: result };
       } catch (err) {
         results.whatsapp = { ok: false, error: err instanceof Error ? err.message : String(err) };

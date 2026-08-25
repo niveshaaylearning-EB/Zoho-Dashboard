@@ -65,7 +65,7 @@ export default function CommunicationDetailPage() {
   const [selectedTestIds, setSelectedTestIds] = useState<string[]>([]);
   const [testSendResult, setTestSendResult] = useState<{
     names: string[];
-    channels: { channel: string; ok: boolean; error?: string }[];
+    channels: { channel: string; ok: boolean; error?: string; note?: string }[];
   } | null>(null);
   const [realSendPassword, setRealSendPassword] = useState("");
 
@@ -105,12 +105,12 @@ export default function CommunicationDetailPage() {
     setError(null);
     setTestSendResult(null);
     try {
-      const data = await api.post<{ results: Record<string, { ok: boolean; error?: string }> }>(
+      const data = await api.post<{ results: Record<string, { ok: boolean; error?: string; note?: string }> }>(
         `/api/communications/${job.id}/send-test`,
         { recipientIds: selectedTestIds },
       );
       const names = testRecipients.filter((r) => selectedTestIds.includes(r.id)).map((r) => r.name);
-      const channelResults = Object.entries(data.results).map(([channel, r]) => ({ channel, ok: r.ok, error: r.error }));
+      const channelResults = Object.entries(data.results).map(([channel, r]) => ({ channel, ok: r.ok, error: r.error, note: r.note }));
       setTestSendResult({ names, channels: channelResults });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to send test");
@@ -362,9 +362,12 @@ export default function CommunicationDetailPage() {
                   <p className="text-ink-700">To: {testSendResult.names.join(", ")}</p>
                   <div className="mt-1.5 space-y-0.5">
                     {testSendResult.channels.map((c) => (
-                      <p key={c.channel} className={c.ok ? "text-emerald-600" : "text-red-600"}>
-                        {c.channel}: {c.ok ? "sent ✓" : `FAILED — ${c.error}`}
-                      </p>
+                      <div key={c.channel}>
+                        <p className={c.ok ? "text-emerald-600" : "text-red-600"}>
+                          {c.channel}: {c.ok ? "sent ✓" : `FAILED — ${c.error}`}
+                        </p>
+                        {c.note && <p className="text-xs text-ink-400">{c.note}</p>}
+                      </div>
                     ))}
                   </div>
                 </div>
