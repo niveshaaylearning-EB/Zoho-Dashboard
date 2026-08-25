@@ -796,24 +796,20 @@ communicationsRouter.post(
           listKey: TEST_RECIPIENTS_ZOHO_LIST_KEY,
           leadEmails: selected.map((r) => r.email),
         });
-        // Zoho reports success even when nothing was actually (re-)sent — e.g. a contact who
-        // already triggered this journey before and the journey doesn't allow re-entry. Only
-        // report "sent" when at least one lead was genuinely newly triggered; otherwise this is
-        // a real non-delivery and must say so, not a silent false positive.
-        if (result.triggeredLeads.length === 0) {
-          const reasons: string[] = [];
-          if (result.alreadyTriggered.length > 0) {
-            reasons.push(
-              `${result.alreadyTriggered.length} already triggered this journey before — enable "A contact can ` +
-                'receive this WhatsApp message multiple times" on its Send WhatsApp step to allow re-testing',
-            );
-          }
-          if (result.ignoredLeads.length > 0) {
-            reasons.push(`${result.ignoredLeads.length} ignored by Zoho`);
-          }
-          throw new Error(`Nothing was actually sent — ${reasons.join("; ") || "no leads were triggered"}`);
-        }
-        results.whatsapp = { ok: true, data: result };
+        // Confirmed live (2026-08-25): once a journey has both "allow re-entry" AND the Send
+        // WhatsApp step's "receive multiple times" enabled, Zoho still reports repeat contacts
+        // under alreadyTriggered (never triggeredLeads) even though it DOES re-send the message
+        // — verified by real WhatsApp deliveries arriving at the exact same timestamp as
+        // alreadyTriggered-only responses. So triggeredLeads/alreadyTriggered alone can't
+        // reliably distinguish "sent" from "not sent" once re-entry is configured — don't treat
+        // an alreadyTriggered-only result as a failure, just be transparent about the ambiguity.
+        const note =
+          result.triggeredLeads.length === 0 && result.alreadyTriggered.length > 0
+            ? `Zoho reported ${result.alreadyTriggered.length} as already having entered this journey before — ` +
+              "if the journey allows re-entry this still delivers (confirmed live), otherwise check the journey's " +
+              "Contacts tab to be sure."
+            : undefined;
+        results.whatsapp = { ok: true, data: result, note };
       } catch (err) {
         results.whatsapp = { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
