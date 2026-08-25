@@ -45,7 +45,7 @@ points at `/api/templates`.
    npm install
    npm run db:generate   # generates SQL migrations from packages/db/src/schema.ts
    npm run db:migrate
-   npm run db:seed       # admin@niveshaay.com / ChangeMe123! (change this immediately)
+   npm run db:seed       # jay.chaudhari@niveshaay.com / Markets@*123 — change this from /profile once logged in
    ```
 
 4. WhatsApp sending needs Redis (BullMQ queue) — set `REDIS_URL` in `.env` to a free

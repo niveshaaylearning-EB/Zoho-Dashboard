@@ -16,9 +16,9 @@ async function main() {
   const [admin] = await db
     .insert(users)
     .values({
-      email: "admin@niveshaay.com",
-      passwordHash: await bcrypt.hash("ChangeMe123!", 10),
-      name: "Admin User",
+      email: "jay.chaudhari@niveshaay.com",
+      passwordHash: await bcrypt.hash("Markets@*123", 10),
+      name: "Jay Chaudhari",
       role: "ADMIN",
     })
     .onConflictDoNothing({ target: users.email })
