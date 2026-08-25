@@ -68,9 +68,9 @@ export function NavBar() {
         </div>
         <div className="flex items-center gap-3 text-xs text-ink-400">
           {user && (
-            <span>
+            <Link href="/profile" className="hover:text-ink-700">
               {user.email} <span className="text-ink-300">·</span> {user.role}
-            </span>
+            </Link>
           )}
           <button onClick={logout} className="btn btn-secondary btn-sm">
             Log out

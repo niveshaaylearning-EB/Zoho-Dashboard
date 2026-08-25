@@ -402,6 +402,7 @@ communicationsRouter.post(
 
 communicationsRouter.get(
   "/:id/recipients",
+  requirePermission("view"),
   asyncHandler(async (req, res) => {
     const job = await getJobOr404(req.params.id);
     const recipients = await fetchRecipients(job.id);

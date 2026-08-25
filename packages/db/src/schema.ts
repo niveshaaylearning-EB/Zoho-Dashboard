@@ -36,6 +36,18 @@ export const users = pgTable("users", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+// Backs real session revocation — the JWT alone can't be invalidated early (it's just a signed
+// blob nobody can take back), so login creates a row here and every authenticated request checks
+// it too. Logout (or a future "log this user out everywhere") marks it revoked, taking effect
+// immediately instead of the token silently staying valid for its full lifetime regardless.
+export const sessions = pgTable("sessions", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+});
+
 export const clients = pgTable("clients", {
   id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
   clientCode: text("client_code").notNull().unique(),

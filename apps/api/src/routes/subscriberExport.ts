@@ -2,7 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { PORTFOLIOS, type PortfolioCode } from "@crm/shared";
 import { asyncHandler, HttpError } from "../lib/asyncHandler.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuth, requirePermission } from "../middleware/auth.js";
 import { buildSubscriberExportWorkbook, SUBSCRIBER_STATUS_FILTERS } from "../services/subscriberExportService.js";
 
 const bodySchema = z.object({
@@ -15,6 +15,7 @@ subscriberExportRouter.use(requireAuth);
 
 subscriberExportRouter.post(
   "/",
+  requirePermission("view"),
   asyncHandler(async (req, res) => {
     const body = bodySchema.parse(req.body);
     const validCodes = new Set(PORTFOLIOS.map((p) => p.code));

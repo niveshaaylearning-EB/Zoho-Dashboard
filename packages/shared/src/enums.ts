@@ -93,12 +93,15 @@ export const WHATSAPP_BATCH_STATUSES = ["PENDING", "PROCESSING", "DONE", "FAILED
 export type WhatsAppBatchStatus = (typeof WHATSAPP_BATCH_STATUSES)[number];
 
 // Section 11: permissions for create, edit, approve, schedule and send.
-export type Permission = "create" | "edit" | "approve" | "schedule" | "send" | "cancel";
+// "view" covers real client PII (recipient lists, subscriber export) — every operator role has
+// it, but VIEWER (by design, zero permissions) does not, so a report-only account can never pull
+// client names/emails/phones just by being logged in.
+export type Permission = "create" | "edit" | "approve" | "schedule" | "send" | "cancel" | "view";
 
 export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
-  ADMIN: ["create", "edit", "approve", "schedule", "send", "cancel"],
-  CREATOR: ["create", "edit"],
-  APPROVER: ["approve", "schedule", "send", "cancel"],
+  ADMIN: ["create", "edit", "approve", "schedule", "send", "cancel", "view"],
+  CREATOR: ["create", "edit", "view"],
+  APPROVER: ["approve", "schedule", "send", "cancel", "view"],
   VIEWER: [],
 };
 
