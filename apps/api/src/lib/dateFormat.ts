@@ -40,6 +40,12 @@ export function formatDateLong(isoDate: string): string {
   return `${ordinal(d)} ${MONTHS_LONG[m - 1]} ${y}`;
 }
 
+/** "2026-08-14" -> "14082026" (DDMMYYYY) — used in generated names like Zoho campaign names. */
+export function formatDateCompact(isoDate: string): string {
+  const [y, m, d] = isoDate.split("-");
+  return `${d}${m}${y}`;
+}
+
 /**
  * Current date/time in the given IANA timezone, formatted for scheduleCampaign's params.
  * `bufferMinutes` pushes the result forward — confirmed live that Zoho rejects

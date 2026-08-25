@@ -29,7 +29,7 @@ import { runDeterministicValidation, type RecipientContactCheck } from "../servi
 import { runClaudeContentValidation } from "../ai/claudeValidator.js";
 import { assertTransition, generateJobCode, logAudit } from "../services/jobService.js";
 import { portfolioCodeToName } from "../lib/portfolioNames.js";
-import { formatDateShort, formatDateLong, nowInTimezone } from "../lib/dateFormat.js";
+import { formatDateShort, formatDateLong, formatDateCompact, nowInTimezone } from "../lib/dateFormat.js";
 import { buildContentUrl, verifyContentToken } from "../lib/signedUrl.js";
 import { guardEmailAddressesFromObfuscation } from "../lib/htmlSafety.js";
 import { createCampaign, scheduleCampaign, deleteCampaign } from "../integrations/zoho/campaignClient.js";
@@ -63,6 +63,23 @@ async function getJobOr404(id: string): Promise<Job> {
   const [job] = await db.select().from(communicationJobs).where(eq(communicationJobs.id, id)).limit(1);
   if (!job) throw new HttpError(404, "Communication job not found");
   return job;
+}
+
+/**
+ * Readable Zoho campaign name — e.g. "green_energy_rebalance_25082026" — instead of the raw
+ * jobCode. Basket name + communication type + the job's send date (DDMMYYYY), all lowercased and
+ * underscore-joined.
+ */
+function buildCampaignName(job: Job, suffix?: string): string {
+  const slug = (s: string) =>
+    s
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+  const parts = [slug(portfolioCodeToName(job.portfolioCode)), slug(job.communicationType), formatDateCompact(job.sendDate)];
+  if (suffix) parts.push(slug(suffix));
+  return parts.join("_");
 }
 
 function countBy<T>(items: T[], key: (item: T) => string): Record<string, number> {
@@ -569,7 +586,7 @@ communicationsRouter.post(
       let campaignKey = existing?.zohoCampaignKey;
       if (!campaignKey) {
         const created = await createCampaign({
-          campaignName: job.jobCode,
+          campaignName: buildCampaignName(job),
           subject: job.renderedEmailSubject ?? job.communicationType,
           listKey: basketListKey,
           contentUrl: buildContentUrl(job.id, "email"),
@@ -759,10 +776,11 @@ communicationsRouter.post(
         // leads within a shared list (confirmed live: scoping to "just one person" on the
         // shared Test Recipients list actually emailed everyone on it) — so each test-send
         // gets its own throwaway list containing only the people actually selected.
-        const scopedListKey = await createListWithLeads(`${job.jobCode}-TEST-${Date.now()}`, selected.map((r) => r.email));
+        const testCampaignName = buildCampaignName(job, `test_${Date.now()}`);
+        const scopedListKey = await createListWithLeads(testCampaignName, selected.map((r) => r.email));
         const { date, time } = nowInTimezone(job.timezone, 10);
         const created = await createCampaign({
-          campaignName: `${job.jobCode}-TEST-${Date.now()}`,
+          campaignName: testCampaignName,
           subject: `[TEST] ${job.renderedEmailSubject ?? job.communicationType}`,
           listKey: scopedListKey,
           contentUrl: buildContentUrl(job.id, "email"),
