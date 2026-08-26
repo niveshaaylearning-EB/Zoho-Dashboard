@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, not } from "drizzle-orm";
 import {
   db,
   communicationJobs,
@@ -80,6 +80,28 @@ function buildCampaignName(job: Job, suffix?: string): string {
   const parts = [slug(portfolioCodeToName(job.portfolioCode)), slug(job.communicationType), formatDateCompact(job.sendDate)];
   if (suffix) parts.push(slug(suffix));
   return parts.join("_");
+}
+
+/**
+ * Same base name as buildCampaignName, but numbered (_2, _3, ...) if another job for the same
+ * basket/type/date already has a real campaign in Zoho — the first one stays unnumbered.
+ */
+async function uniqueCampaignName(job: Job): Promise<string> {
+  const base = buildCampaignName(job);
+  const priorJobs = await db
+    .select({ id: communicationJobs.id })
+    .from(communicationJobs)
+    .innerJoin(zohoCampaigns, and(eq(zohoCampaigns.jobId, communicationJobs.id), eq(zohoCampaigns.channel, "EMAIL")))
+    .where(
+      and(
+        eq(communicationJobs.portfolioCode, job.portfolioCode),
+        eq(communicationJobs.communicationType, job.communicationType),
+        eq(communicationJobs.sendDate, job.sendDate),
+        not(eq(communicationJobs.id, job.id)),
+      ),
+    );
+  const count = priorJobs.length;
+  return count === 0 ? base : `${base}_${count + 1}`;
 }
 
 function countBy<T>(items: T[], key: (item: T) => string): Record<string, number> {
@@ -586,7 +608,7 @@ communicationsRouter.post(
       let campaignKey = existing?.zohoCampaignKey;
       if (!campaignKey) {
         const created = await createCampaign({
-          campaignName: buildCampaignName(job),
+          campaignName: await uniqueCampaignName(job),
           subject: job.renderedEmailSubject ?? job.communicationType,
           listKey: basketListKey,
           contentUrl: buildContentUrl(job.id, "email"),
