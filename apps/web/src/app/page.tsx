@@ -12,6 +12,11 @@ const COMMUNICATION_OPTIONS = [
     description: "Portfolio rebalance notifications — the existing Communication Control Center.",
     href: "/overview",
   },
+  {
+    label: "Day 2 Rebalance",
+    description: "\"New additions\" nudge for not-yet-invested subscribers — new stock cards and portfolio report each time.",
+    href: "/communications/new?type=Day%202%20Rebalance&portfolioCode=MAKE_IN_INDIA",
+  },
 ];
 
 export default function HomePage() {

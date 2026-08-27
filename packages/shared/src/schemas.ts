@@ -32,6 +32,10 @@ export const createCommunicationJobSchema = z.object({
   channels: z.array(z.enum(CHANNELS)).min(1),
   emailTemplateCode: z.string().optional(),
   whatsappTemplateCode: z.string().optional(),
+  // Per-send template variables beyond the standard set (first_name, portfolio_name, etc.) —
+  // e.g. { stock_cards_html, portfolio_report_url } for a Day 2 Rebalance job. See extraContent
+  // on communication_jobs in packages/db/src/schema.ts.
+  extraContent: z.record(z.string()).optional(),
   clientSelection: clientSelectionSchema,
 });
 export type CreateCommunicationJobInput = z.infer<typeof createCommunicationJobSchema>;

@@ -1,0 +1,1 @@
+ALTER TABLE "communication_jobs" ADD COLUMN "extra_content" jsonb DEFAULT '{}'::jsonb NOT NULL;

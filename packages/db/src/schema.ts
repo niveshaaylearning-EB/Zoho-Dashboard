@@ -146,6 +146,12 @@ export const communicationJobs = pgTable("communication_jobs", {
   channels: jsonb("channels").notNull(),
   emailTemplateCode: text("email_template_code"),
   whatsappTemplateCode: text("whatsapp_template_code"),
+  // Per-send content that isn't fixed per basket and isn't per-recipient either — e.g. a
+  // rebalance's "new additions" stock cards or that day's portfolio-report link, which change
+  // every time this communication type is sent. Keys are referenced as {{key}} placeholders in
+  // the template, merged into the same variables map as first_name/portfolio_name/etc. at
+  // render time. Generic (not type-specific columns) so any future communication type can use it.
+  extraContent: jsonb("extra_content").notNull().default({}),
   clientSelection: jsonb("client_selection").notNull(),
   status: jobStatusEnum("status").notNull().default("DRAFT"),
   renderedEmailSubject: text("rendered_email_subject"),

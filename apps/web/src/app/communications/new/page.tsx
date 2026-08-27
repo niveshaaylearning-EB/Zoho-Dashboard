@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { api, ApiError } from "@/lib/apiClient";
 import { NavBar } from "@/components/NavBar";
 import { Banner, Button, Field, PageHeader, Section, StepBar } from "@/components/ui";
@@ -12,12 +12,16 @@ const CHANNEL_OPTIONS: Channel[] = ["EMAIL", "WHATSAPP"];
 
 export default function NewCommunicationPage() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  // Homepage tiles for each communication type link here with these pre-filled, e.g.
+  // /communications/new?type=Day%202%20Rebalance&portfolioCode=MAKE_IN_INDIA — saves retyping
+  // the type by hand (and the typos that come with it) every time.
   const [form, setForm] = useState({
-    communicationType: "Rebalance",
-    portfolioCode: "GREEN_ENERGY",
+    communicationType: searchParams.get("type") ?? "Rebalance",
+    portfolioCode: searchParams.get("portfolioCode") ?? "GREEN_ENERGY",
     communicationDate: "",
     sendDate: "",
     sendTime: "09:00",

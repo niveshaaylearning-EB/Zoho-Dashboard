@@ -136,6 +136,9 @@ function buildVariables(job: Job, sample?: { firstName?: string | null; lastName
     rebalance_date_short: formatDateShort(job.communicationDate),
     rebalance_date_long: formatDateLong(job.communicationDate),
     portfolio_name: portfolioCodeToName(job.portfolioCode),
+    // Per-send extras (e.g. stock_cards_html, portfolio_report_url) override/extend the base set
+    // above — see extraContent on communication_jobs in schema.ts.
+    ...((job.extraContent as Record<string, string>) ?? {}),
   };
 }
 
@@ -294,6 +297,7 @@ communicationsRouter.post(
         channels: input.channels,
         emailTemplateCode: input.emailTemplateCode ?? null,
         whatsappTemplateCode: input.whatsappTemplateCode ?? null,
+        extraContent: input.extraContent ?? {},
         clientSelection: input.clientSelection,
         status: "DRAFT",
         createdBy: req.user!.id,
