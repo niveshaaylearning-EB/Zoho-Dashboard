@@ -7,7 +7,7 @@ import { Banner, Button, Field } from "@/components/ui";
 
 export default function LoginPage() {
   const router = useRouter();
-  const [email, setEmail] = useState("admin@niveshaay.com");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -18,7 +18,7 @@ export default function LoginPage() {
     setError(null);
     try {
       await api.post("/api/auth/login", { email, password });
-      router.push("/overview");
+      router.push("/");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Login failed");
     } finally {

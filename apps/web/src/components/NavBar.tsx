@@ -40,7 +40,7 @@ export function NavBar() {
     <header className="border-b border-ink-150 bg-white">
       <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-8">
         <div className="flex items-center gap-8">
-          <Link href="/overview" className="flex items-center gap-2">
+          <Link href="/" className="flex items-center gap-2">
             <span className="flex h-5 w-5 items-center justify-center rounded-[5px] bg-ink-950 text-[10px] font-semibold text-white">
               N
             </span>
