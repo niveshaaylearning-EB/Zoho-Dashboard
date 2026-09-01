@@ -71,7 +71,9 @@ function ContentPageInner() {
     setExtraContent(job.extraContent ?? {});
     setPreview(null);
     api
-      .get<{ templates: CommunicationTemplate[] }>(`/api/templates?portfolioCode=${job.portfolioCode}`)
+      .get<{ templates: CommunicationTemplate[] }>(
+        `/api/templates?portfolioCode=${job.portfolioCode}&communicationType=${encodeURIComponent(job.communicationType)}`,
+      )
       .then((data) => {
         setTemplates(data.templates);
         // Auto-select the template for this portfolio when it's the only match on a channel.

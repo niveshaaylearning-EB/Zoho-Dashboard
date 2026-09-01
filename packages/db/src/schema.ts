@@ -112,6 +112,14 @@ export const communicationTemplates = pgTable("communication_templates", {
   templateCode: text("template_code").notNull().unique(),
   channel: channelEnum("channel").notNull(),
   portfolioCode: text("portfolio_code"),
+  // Which communication type this template is for (e.g. "Rebalance", "Day 2 Rebalance") — null
+  // for the account's pre-existing templates, which predate this field and were all built for
+  // the original Rebalance flow. Null is treated as "Rebalance-compatible" for matching/auto-
+  // select purposes (see routes/templates.ts), but any OTHER type must match explicitly — a
+  // basket with no template tagged for a given type shows no match rather than silently falling
+  // back to an unrelated one (confirmed live: this was picking Green Energy's plain Rebalance
+  // template for a Day 2 Rebalance job before this field existed).
+  communicationType: text("communication_type"),
   folderId: uuid("folder_id").references(() => templateFolders.id, { onDelete: "set null" }),
   version: integer("version").notNull().default(1),
   subject: text("subject"),

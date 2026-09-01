@@ -1,0 +1,1 @@
+ALTER TABLE "communication_templates" ADD COLUMN "communication_type" text;

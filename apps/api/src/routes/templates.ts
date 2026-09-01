@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { db, communicationTemplates, templateFolders } from "@crm/db";
 import { createTemplateFolderSchema, renameTemplateFolderSchema, createTemplateSchema, updateTemplateSchema } from "@crm/shared";
 import { asyncHandler, HttpError } from "../lib/asyncHandler.js";
@@ -84,6 +84,7 @@ templatesRouter.get(
     const channel = typeof req.query.channel === "string" ? req.query.channel : undefined;
     const portfolioCode = typeof req.query.portfolioCode === "string" ? req.query.portfolioCode : undefined;
     const folderId = typeof req.query.folderId === "string" ? req.query.folderId : undefined;
+    const communicationType = typeof req.query.communicationType === "string" ? req.query.communicationType : undefined;
     const includeInactive = req.query.includeInactive === "true";
 
     const conditions = [];
@@ -91,6 +92,18 @@ templatesRouter.get(
     if (portfolioCode) conditions.push(eq(communicationTemplates.portfolioCode, portfolioCode));
     if (folderId) conditions.push(eq(communicationTemplates.folderId, folderId));
     if (!includeInactive) conditions.push(eq(communicationTemplates.isActive, true));
+    // Templates from before this field existed (communicationType is null) predate every type
+    // except the original Rebalance flow, so they're treated as Rebalance-compatible. Any other
+    // type must match explicitly -- a basket with nothing tagged for that type should show no
+    // match, not silently fall back to an unrelated template (confirmed live: this is exactly
+    // what broke Green Energy's Day 2 Rebalance auto-select before this filter existed).
+    if (communicationType) {
+      conditions.push(
+        communicationType === "Rebalance"
+          ? or(eq(communicationTemplates.communicationType, communicationType), isNull(communicationTemplates.communicationType))
+          : eq(communicationTemplates.communicationType, communicationType),
+      );
+    }
 
     const rows = await db
       .select()
