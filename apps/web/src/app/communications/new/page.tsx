@@ -30,6 +30,12 @@ export default function NewCommunicationPage() {
     channels: ["EMAIL"] as Channel[],
   });
 
+  // Only the original Rebalance template actually uses {{rebalance_date}}/_short/_long -- Day 2
+  // Rebalance (and any future type that doesn't need a rebalance-effective-date) has no use for
+  // this field. Asking for it anyway, with a hint claiming it drives the email, was actively
+  // misleading. Hide it and just mirror sendDate into the still-required DB column instead.
+  const usesRebalanceDate = form.communicationType === "Rebalance";
+
   function toggleChannel(channel: Channel) {
     setForm((f) => ({
       ...f,
@@ -46,7 +52,7 @@ export default function NewCommunicationPage() {
       const { job } = await api.post<{ job: { id: string } }>("/api/communications", {
         communicationType: form.communicationType,
         portfolioCode: form.portfolioCode,
-        communicationDate: form.communicationDate,
+        communicationDate: usesRebalanceDate ? form.communicationDate : nowDate,
         sendDate: nowDate,
         sendTime: nowTime,
         timezone: form.timezone,
@@ -97,18 +103,20 @@ export default function NewCommunicationPage() {
                   ))}
                 </select>
               </Field>
-              <Field
-                label="Communication date"
-                hint="This is the rebalance date — it auto-fills both date formats in the email template."
-              >
-                <input
-                  type="date"
-                  className="field-input"
-                  value={form.communicationDate}
-                  onChange={(e) => setForm((f) => ({ ...f, communicationDate: e.target.value }))}
-                  required
-                />
-              </Field>
+              {usesRebalanceDate && (
+                <Field
+                  label="Communication date"
+                  hint="This is the rebalance date — it auto-fills both date formats in the email template."
+                >
+                  <input
+                    type="date"
+                    className="field-input"
+                    value={form.communicationDate}
+                    onChange={(e) => setForm((f) => ({ ...f, communicationDate: e.target.value }))}
+                    required
+                  />
+                </Field>
+              )}
               <Field label="Send date">
                 <input
                   type="date"
