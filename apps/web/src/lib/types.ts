@@ -13,6 +13,9 @@ export interface CommunicationJob {
   channels: Channel[];
   emailTemplateCode: string | null;
   whatsappTemplateCode: string | null;
+  // Per-send template variables beyond the standard set (first_name, portfolio_name, etc.) —
+  // e.g. { stock_cards_html, portfolio_report_url } for a Day 2 Rebalance job.
+  extraContent: Record<string, string>;
   clientSelection: ClientSelection;
   status: JobStatus;
   renderedEmailSubject: string | null;
@@ -34,6 +37,7 @@ export interface CommunicationTemplate {
   folderId: string | null;
   subject: string | null;
   content: string;
+  variables: string[];
   isActive: boolean;
   whatsappJourneyKey: string | null;
   whatsappTriggerKey: string | null;

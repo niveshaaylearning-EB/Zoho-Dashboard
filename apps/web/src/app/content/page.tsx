@@ -10,6 +10,18 @@ import type { CommunicationJob, CommunicationTemplate } from "@/lib/types";
 import { portfolioCodeToName } from "@crm/shared";
 
 const EDITABLE_STATUSES = ["DRAFT", "VALIDATING", "READY_FOR_APPROVAL"];
+// Variables every template can already rely on without the user typing anything (recipient
+// personalization + the Rebalance type's date fields). Anything else a template declares is
+// per-send content someone has to actually fill in — e.g. stock_cards_html/portfolio_report_url
+// for Day 2 Rebalance.
+const STANDARD_VARIABLES = new Set([
+  "first_name",
+  "last_name",
+  "portfolio_name",
+  "rebalance_date",
+  "rebalance_date_short",
+  "rebalance_date_long",
+]);
 
 interface PreviewResponse {
   recipientCount: number;
@@ -26,6 +38,7 @@ function ContentPageInner() {
   const [templates, setTemplates] = useState<CommunicationTemplate[]>([]);
   const [emailTemplateCode, setEmailTemplateCode] = useState("");
   const [whatsappTemplateCode, setWhatsappTemplateCode] = useState("");
+  const [extraContent, setExtraContent] = useState<Record<string, string>>({});
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -55,6 +68,7 @@ function ContentPageInner() {
     const savedWhatsapp = job.whatsappTemplateCode ?? "";
     setEmailTemplateCode(savedEmail);
     setWhatsappTemplateCode(savedWhatsapp);
+    setExtraContent(job.extraContent ?? {});
     setPreview(null);
     api
       .get<{ templates: CommunicationTemplate[] }>(`/api/templates?portfolioCode=${job.portfolioCode}`)
@@ -76,6 +90,15 @@ function ContentPageInner() {
   const emailTemplates = templates.filter((t) => t.channel === "EMAIL");
   const whatsappTemplates = templates.filter((t) => t.channel === "WHATSAPP");
 
+  // Per-send variables the selected template(s) need beyond the standard set — these have no
+  // sensible default, so someone has to fill them in before this job can be sent.
+  const extraVariables = useMemo(() => {
+    const selected = templates.filter((t) => t.templateCode === emailTemplateCode || t.templateCode === whatsappTemplateCode);
+    const names = new Set<string>();
+    for (const t of selected) for (const v of t.variables ?? []) if (!STANDARD_VARIABLES.has(v)) names.add(v);
+    return [...names];
+  }, [templates, emailTemplateCode, whatsappTemplateCode]);
+
   async function saveTemplates() {
     if (!job) return;
     setBusy("save");
@@ -84,6 +107,7 @@ function ContentPageInner() {
       await api.patch(`/api/communications/${job.id}`, {
         emailTemplateCode: job.channels.includes("EMAIL") ? emailTemplateCode || undefined : undefined,
         whatsappTemplateCode: job.channels.includes("WHATSAPP") ? whatsappTemplateCode || undefined : undefined,
+        extraContent,
       });
       await loadJobs();
     } catch (err) {
@@ -105,6 +129,7 @@ function ContentPageInner() {
       await api.patch(`/api/communications/${job.id}`, {
         emailTemplateCode: job.channels.includes("EMAIL") ? emailTemplateCode || undefined : undefined,
         whatsappTemplateCode: job.channels.includes("WHATSAPP") ? whatsappTemplateCode || undefined : undefined,
+        extraContent,
       });
       const data = await api.post<PreviewResponse>(`/api/communications/${job.id}/preview`);
       setPreview(data);
@@ -188,6 +213,47 @@ function ContentPageInner() {
                 )}
               </div>
             </Section>
+
+            {extraVariables.length > 0 && (
+              <Section
+                title="Additional content"
+                action={
+                  <Button busy={busy === "save"} disabled={!editable} onClick={saveTemplates}>
+                    Save
+                  </Button>
+                }
+              >
+                <p className="mb-4 text-xs text-ink-400">
+                  This template needs this filled in for every send — it isn't recipient-specific, it's the same for
+                  everyone this job goes to.
+                </p>
+                <div className="flex flex-col gap-5">
+                  {extraVariables.map((name) => {
+                    const label = name.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+                    const isHtml = name.toLowerCase().includes("html");
+                    return (
+                      <Field key={name} label={label}>
+                        {isHtml ? (
+                          <textarea
+                            className="field-input min-h-32 font-mono text-xs"
+                            value={extraContent[name] ?? ""}
+                            disabled={!editable}
+                            onChange={(e) => setExtraContent((c) => ({ ...c, [name]: e.target.value }))}
+                          />
+                        ) : (
+                          <input
+                            className="field-input"
+                            value={extraContent[name] ?? ""}
+                            disabled={!editable}
+                            onChange={(e) => setExtraContent((c) => ({ ...c, [name]: e.target.value }))}
+                          />
+                        )}
+                      </Field>
+                    );
+                  })}
+                </div>
+              </Section>
+            )}
 
             <Section
               title="Preview"
