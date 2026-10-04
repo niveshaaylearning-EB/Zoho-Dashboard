@@ -31,7 +31,9 @@ import { assertTransition, generateJobCode, logAudit } from "../services/jobServ
 import { portfolioCodeToName } from "../lib/portfolioNames.js";
 import { formatDateShort, formatDateLong, formatDateCompact, nowInTimezone } from "../lib/dateFormat.js";
 import { buildContentUrl, verifyContentToken } from "../lib/signedUrl.js";
-import { guardEmailAddressesFromObfuscation } from "../lib/htmlSafety.js";
+import { guardEmailAddressesFromObfuscation, escapeHtml } from "../lib/htmlSafety.js";
+import { extractStockCardsFromPdfUrl } from "../services/stockCardExtractor.js";
+import type { StockCard } from "@crm/shared";
 import { createCampaign, scheduleCampaign, deleteCampaign } from "../integrations/zoho/campaignClient.js";
 import { getCampaignRecipientsData, RECIPIENT_ACTIONS } from "../integrations/zoho/reportsClient.js";
 import { getLeads } from "../integrations/zoho/leadsClient.js";
@@ -128,7 +130,58 @@ async function fetchRecipients(jobId: string) {
   return db.select().from(communicationRecipients).where(eq(communicationRecipients.jobId, jobId));
 }
 
+// Renders the "New Additions" cards typed into the structured form on the Content page into the
+// exact HTML fragment the email templates expect at {{stock_cards_html}} — nobody has to author
+// this markup by hand, which is also what kept re-breaking (an unbalanced tag in hand-written HTML
+// took down every Day 2 Rebalance template's layout earlier). Every field is escaped since it's
+// free text typed by whoever is running a live send, not content this codebase controls.
+function renderStockCardsHtml(cards: StockCard[]): string {
+  return cards
+    .map(
+      ({ badge, title, description }) => `
+<tr>
+ <td style="padding:16px 24px 0;" class="px">
+   <table width="100%" role="presentation" cellspacing="0" cellpadding="0">
+     <tbody><tr>
+       <td style="padding:20px 22px; border:1px solid #E7E2D9; border-left:4px solid #6A5A9C; border-radius:10px;" class="stock-card" bgcolor="#FFFFFF">
+         <span style="display:inline-block; font-family:'Poppins', Helvetica, Arial, sans-serif; font-size:10.5px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; padding:3px 10px; border-radius:100px; background-color:#EFEAF6; color:#6A5A9C;" class="stock-badge">${escapeHtml(badge)}</span>
+         <p style="margin:12px 0 6px; font-family:'Poppins', Helvetica, Arial, sans-serif; font-size:16px; line-height:22px; color:#1A1A1A; font-weight:700;" class="stock-title">${escapeHtml(title)}</p>
+         <p style="margin:0; font-family:'Poppins', 'Noto Sans', Helvetica, Arial, sans-serif; font-size:14px; line-height:21px; color:#4A4A4A;" class="stock-body">${escapeHtml(description)}</p>
+       </td>
+     </tr>
+   </tbody></table>
+ </td>
+</tr>`,
+    )
+    .join("");
+}
+
+// The whole "Removals" block — heading, intro line and the same cards as New Additions — rendered
+// server-side into {{removal_cards_html}} (placed right after {{stock_cards_html}} in every Day 2
+// template), so a rebalance with no removals drops the section entirely instead of leaving an
+// orphan heading. Heading/intro markup mirrors the templates' own "New Additions" heading.
+function renderRemovalsSectionHtml(cards: StockCard[]): string {
+  if (cards.length === 0) return "<!-- no removals in this rebalance -->";
+  return `
+<tr>
+ <td class="px h1" style="padding: 28px 24px 4px">
+   <p style="margin: 0; font-family: 'Poppins', Helvetica, Arial, sans-serif; font-size: 18px; line-height: 26px; color: rgb(15, 28, 15); font-weight: 700">Removals in Our Latest Rebalance</p>
+ </td>
+</tr>
+<tr>
+ <td class="px" style="padding: 0 24px 8px">
+   <p style="margin: 0; font-family: 'Poppins', 'Noto Sans', Helvetica, Arial, sans-serif; font-size: 14px; line-height: 21px; color: rgb(58, 58, 58)">As part of the latest portfolio rebalance, we have exited:</p>
+ </td>
+</tr>${renderStockCardsHtml(cards)}`;
+}
+
 function buildVariables(job: Job, sample?: { firstName?: string | null; lastName?: string | null }) {
+  const extra = (job.extraContent as Record<string, string | StockCard[]>) ?? {};
+  const { stock_cards, removal_cards, ...plainExtra } = extra as {
+    stock_cards?: StockCard[];
+    removal_cards?: StockCard[];
+  } & Record<string, string>;
+
   return {
     first_name: sample?.firstName ?? "Client",
     last_name: sample?.lastName ?? "",
@@ -136,9 +189,15 @@ function buildVariables(job: Job, sample?: { firstName?: string | null; lastName
     rebalance_date_short: formatDateShort(job.communicationDate),
     rebalance_date_long: formatDateLong(job.communicationDate),
     portfolio_name: portfolioCodeToName(job.portfolioCode),
-    // Per-send extras (e.g. stock_cards_html, portfolio_report_url) override/extend the base set
-    // above — see extraContent on communication_jobs in schema.ts.
-    ...((job.extraContent as Record<string, string>) ?? {}),
+    // The structured card list (see stockCardSchema in @crm/shared) renders into the HTML the
+    // template actually substitutes — computed here, never authored directly.
+    ...(stock_cards && stock_cards.length > 0 ? { stock_cards_html: renderStockCardsHtml(stock_cards) } : {}),
+    // Always set — no removals is a normal rebalance, so it renders an HTML comment rather than
+    // leaving {{removal_cards_html}} unresolved (which validation would rightly block).
+    removal_cards_html: renderRemovalsSectionHtml(removal_cards ?? []),
+    // Remaining per-send extras (e.g. portfolio_report_url) override/extend the base set above —
+    // see extraContent on communication_jobs in schema.ts.
+    ...plainExtra,
   };
 }
 
@@ -472,6 +531,55 @@ communicationsRouter.post(
         ? { templateCode: whatsappTemplate.templateCode, content: rendered.renderedWhatsappContent }
         : null,
     });
+  }),
+);
+
+communicationsRouter.post(
+  "/:id/extract-stock-cards",
+  requirePermission("edit"),
+  asyncHandler(async (req, res) => {
+    const job = await getJobOr404(req.params.id);
+    if (!EDITABLE_STATUSES.includes(job.status)) {
+      throw new HttpError(409, `This job is ${job.status} and can no longer be edited — its content is frozen once approved.`);
+    }
+    const extra = (job.extraContent as Record<string, unknown>) ?? {};
+    const portfolioReportUrl = extra.portfolio_report_url;
+    if (typeof portfolioReportUrl !== "string" || !portfolioReportUrl) {
+      throw new HttpError(400, "This job has no portfolio_report_url to read yet — paste the Drive link first.");
+    }
+
+    // No human reads the PDF here — Gemini reads the screenshotted pages directly and returns
+    // SEBI-compliant, anonymized cards. The result still lands in the editable structured form
+    // (never sent unreviewed): the deterministic validator and Claude's own separate content
+    // check both still run before approval, same as every other job.
+    let extracted;
+    try {
+      extracted = await extractStockCardsFromPdfUrl(portfolioReportUrl);
+    } catch (err) {
+      // Surface the real reason (e.g. no GEMINI_API_KEY configured, or the Drive link
+      // couldn't be opened) instead of letting it fall through to a generic 500 — this is the
+      // one place ops staff would actually see it, since nobody reads server logs live.
+      throw new HttpError(502, err instanceof Error ? err.message : "Failed to read the PDF automatically.");
+    }
+
+    const [updated] = await db
+      .update(communicationJobs)
+      .set({
+        extraContent: { ...extra, stock_cards: extracted.additions, removal_cards: extracted.removals },
+        updatedAt: new Date(),
+      })
+      .where(eq(communicationJobs.id, job.id))
+      .returning();
+
+    await logAudit({
+      userId: req.user!.id,
+      action: "EXTRACT_STOCK_CARDS",
+      entityType: "communication_job",
+      entityId: job.id,
+      details: { cardCount: extracted.additions.length, removalCount: extracted.removals.length },
+    });
+
+    res.json({ job: updated, cardCount: extracted.additions.length, removalCount: extracted.removals.length });
   }),
 );
 

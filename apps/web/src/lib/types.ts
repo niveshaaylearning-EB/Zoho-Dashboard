@@ -1,4 +1,6 @@
-import type { Channel, ClientSelection, JobStatus, ValidationResult } from "@crm/shared";
+import type { Channel, ClientSelection, JobStatus, StockCard, ValidationResult } from "@crm/shared";
+
+export type { StockCard };
 
 export interface CommunicationJob {
   id: string;
@@ -13,9 +15,12 @@ export interface CommunicationJob {
   channels: Channel[];
   emailTemplateCode: string | null;
   whatsappTemplateCode: string | null;
-  // Per-send template variables beyond the standard set (first_name, portfolio_name, etc.) —
-  // e.g. { stock_cards_html, portfolio_report_url } for a Day 2 Rebalance job.
-  extraContent: Record<string, string>;
+  // Per-send template variables beyond the standard set (first_name, portfolio_name, etc.) — e.g.
+  // portfolio_report_url for a Day 2 Rebalance job. The reserved "stock_cards" / "removal_cards"
+  // keys hold the structured "New Additions" / "Removals" card lists instead (filled in via a form,
+  // not raw HTML) — the server renders them to stock_cards_html / removal_cards_html at
+  // send/preview time.
+  extraContent: Record<string, string | StockCard[]>;
   clientSelection: ClientSelection;
   status: JobStatus;
   renderedEmailSubject: string | null;

@@ -40,6 +40,7 @@ const envSchema = z.object({
   ZOHO_DEFAULT_TOPIC_ID: z.string().default(""),
 
   ANTHROPIC_API_KEY: z.string().default(""),
+  GEMINI_API_KEY: z.string().default(""),
 
   // WhatsApp batch-sending queue (BullMQ). Optional so the app still boots
   // without Redis configured — only WhatsApp send/test-send needs it.

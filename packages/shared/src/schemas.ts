@@ -21,6 +21,16 @@ export const clientSelectionSchema = z.object({
 });
 export type ClientSelection = z.infer<typeof clientSelectionSchema>;
 
+// One "New Additions" card in a Day 2 Rebalance email — filled in by hand via a structured form
+// (not raw HTML) so anyone operating the live app can do this without writing markup. badge/title
+// must never name the actual company (SEBI) — describe the sector/positioning instead.
+export const stockCardSchema = z.object({
+  badge: z.string(),
+  title: z.string(),
+  description: z.string(),
+});
+export type StockCard = z.infer<typeof stockCardSchema>;
+
 export const createCommunicationJobSchema = z.object({
   communicationType: z.string().min(1),
   portfolioCode: z.string().min(1),
@@ -32,10 +42,12 @@ export const createCommunicationJobSchema = z.object({
   channels: z.array(z.enum(CHANNELS)).min(1),
   emailTemplateCode: z.string().optional(),
   whatsappTemplateCode: z.string().optional(),
-  // Per-send template variables beyond the standard set (first_name, portfolio_name, etc.) —
-  // e.g. { stock_cards_html, portfolio_report_url } for a Day 2 Rebalance job. See extraContent
-  // on communication_jobs in packages/db/src/schema.ts.
-  extraContent: z.record(z.string()).optional(),
+  // Per-send template variables beyond the standard set (first_name, portfolio_name, etc.) — e.g.
+  // portfolio_report_url for a Day 2 Rebalance job. Plain string values render straight into the
+  // template; the reserved "stock_cards" / "removal_cards" keys hold the structured card lists
+  // instead (rendered to stock_cards_html / removal_cards_html server-side — see buildVariables in routes/communications.ts) so nobody has
+  // to hand-author HTML. See extraContent on communication_jobs in packages/db/src/schema.ts.
+  extraContent: z.record(z.union([z.string(), z.array(stockCardSchema)])).optional(),
   clientSelection: clientSelectionSchema,
 });
 export type CreateCommunicationJobInput = z.infer<typeof createCommunicationJobSchema>;

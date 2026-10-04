@@ -1,5 +1,23 @@
 const EMAIL_PATTERN = /([a-zA-Z0-9._%+-]+)@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g;
 
+const HTML_ESCAPES: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
+
+/**
+ * Escapes free-text typed into a structured form field (e.g. a stock card's badge/title/
+ * description) before it's spliced into an email's HTML — someone typing a stray "<" or "&" would
+ * otherwise silently break the surrounding markup, exactly the kind of unbalanced-tag bug that
+ * broke every Day 2 Rebalance template's layout earlier (see buildCards in routes/communications.ts).
+ */
+export function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (char) => HTML_ESCAPES[char]);
+}
+
 /**
  * Confirmed live: our email content endpoint is fetched by Zoho through a Cloudflare tunnel,
  * and Cloudflare's edge auto-rewrites plain-text email addresses in HTML responses into its

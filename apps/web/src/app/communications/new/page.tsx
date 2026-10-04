@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { api, ApiError } from "@/lib/apiClient";
 import { NavBar } from "@/components/NavBar";
@@ -10,7 +10,18 @@ import { nowInTimezone } from "@/lib/time";
 
 const CHANNEL_OPTIONS: Channel[] = ["EMAIL", "WHATSAPP"];
 
+// useSearchParams() opts the page into client-side rendering unless wrapped in Suspense — required
+// for `next build` to prerender this route at all (dev mode doesn't enforce this, which is why it
+// only ever surfaced as a build failure, never in day-to-day dev use).
 export default function NewCommunicationPage() {
+  return (
+    <Suspense fallback={null}>
+      <NewCommunicationForm />
+    </Suspense>
+  );
+}
+
+function NewCommunicationForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [error, setError] = useState<string | null>(null);
