@@ -7,7 +7,11 @@ html {
 }
 
 body {
-  @apply bg-ink-50 font-sans text-[13px] text-ink-900 antialiased;
+  @apply bg-cream-50 font-sans text-[13px] text-ink-900 antialiased;
+}
+
+.heading-display {
+  @apply font-display font-medium tracking-tight;
 }
 
 @layer components {
@@ -41,7 +45,7 @@ body {
   }
 
   .btn-primary {
-    @apply bg-ink-950 text-white hover:bg-ink-800;
+    @apply bg-accent-500 text-white hover:bg-accent-600;
   }
 
   .btn-secondary {

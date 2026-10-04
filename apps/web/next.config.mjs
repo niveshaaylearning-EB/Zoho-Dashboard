@@ -2,6 +2,16 @@
 const nextConfig = {
   reactStrictMode: true,
   transpilePackages: ["@crm/shared"],
+  // Dev-mode-only: Next's on-demand-entries evicts compiled pages from memory after
+  // ~60s of inactivity (default maxInactiveAge); recompiling one on the next request has been
+  // racing with the built-in error-page compile on this project, permanently stalling ALL
+  // routes on "missing required error components" (findPageComponents(/_error) failing) until
+  // a full server restart. Keeping every page warm indefinitely removes the eviction/recompile
+  // race entirely. Dev-only setting, has no effect on production builds.
+  onDemandEntries: {
+    maxInactiveAge: 1000 * 60 * 60 * 24,
+    pagesBufferLength: 20,
+  },
   // Dev-mode-only: webpack's persistent filesystem cache (.next/cache/webpack) has repeatedly
   // gone stale/corrupted this project, serving 404s for CSS/JS chunks that were just compiled.
   // Documented Next.js workaround — disable it in dev so every recompile builds fresh in

@@ -41,7 +41,7 @@ export function PageHeader({
   return (
     <div className="mb-8 flex items-start justify-between gap-6">
       <div>
-        <h1 className="text-[1.375rem] font-semibold tracking-tight text-ink-950">{title}</h1>
+        <h1 className="heading-display text-2xl text-ink-950">{title}</h1>
         {description && <p className="mt-1 text-sm text-ink-500">{description}</p>}
       </div>
       {actions && <div className="flex shrink-0 items-center gap-2 pt-0.5">{actions}</div>}

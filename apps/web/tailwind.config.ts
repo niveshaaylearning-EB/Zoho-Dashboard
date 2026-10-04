@@ -19,14 +19,39 @@ const config: Config = {
           100: "#F0F0F3",
           50: "#F9F9FB",
         },
+        // Brand palette (brandbook.pdf, Aug 2026) — terracotta as the primary accent, with
+        // cream page backgrounds and olive/gold/navy as secondary accents for status/chart
+        // variety. `ink` stays grayscale for body text/borders — dense data tables need that
+        // neutral contrast more than they need brand color on every line.
         accent: {
-          600: "#2A3EB1",
-          500: "#3548D4",
-          100: "#E9EBFB",
+          600: "#8A3B2D",
+          500: "#AC4B3B",
+          100: "#F5E1DC",
+        },
+        cream: {
+          200: "#F0E2BA",
+          100: "#F7EDD2",
+          50: "#FCF6E7",
+        },
+        olive: {
+          600: "#374F29",
+          500: "#446132",
+          100: "#E4EBDC",
+        },
+        gold: {
+          600: "#C99A2E",
+          500: "#F0C156",
+          100: "#FBF0D9",
+        },
+        navy: {
+          600: "#0F2A52",
+          500: "#133667",
+          100: "#DEE7F2",
         },
       },
       fontFamily: {
-        sans: ["var(--font-inter)", "-apple-system", "BlinkMacSystemFont", "sans-serif"],
+        sans: ["var(--font-sans)", "-apple-system", "BlinkMacSystemFont", "sans-serif"],
+        display: ["var(--font-display)", "Georgia", "serif"],
       },
       fontSize: {
         xs: ["0.75rem", { lineHeight: "1.1rem" }],

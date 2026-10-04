@@ -1,11 +1,13 @@
+// Brand palette for status variety (terracotta/gold/navy/olive) — red stays reserved for
+// failure states since that convention is worth more than brand consistency there.
 const STATUS_STYLES: Record<string, { text: string; dot: string }> = {
   DRAFT: { text: "text-ink-500", dot: "bg-ink-400" },
-  VALIDATING: { text: "text-amber-700", dot: "bg-amber-500" },
-  READY_FOR_APPROVAL: { text: "text-blue-700", dot: "bg-blue-500" },
+  VALIDATING: { text: "text-gold-600", dot: "bg-gold-500" },
+  READY_FOR_APPROVAL: { text: "text-navy-600", dot: "bg-navy-500" },
   APPROVED: { text: "text-accent-600", dot: "bg-accent-500" },
-  SCHEDULED: { text: "text-violet-700", dot: "bg-violet-500" },
-  SENDING: { text: "text-amber-700", dot: "bg-amber-500" },
-  SENT: { text: "text-emerald-700", dot: "bg-emerald-500" },
+  SCHEDULED: { text: "text-navy-600", dot: "bg-navy-500" },
+  SENDING: { text: "text-gold-600", dot: "bg-gold-500" },
+  SENT: { text: "text-olive-600", dot: "bg-olive-500" },
   PARTIALLY_FAILED: { text: "text-orange-700", dot: "bg-orange-500" },
   FAILED: { text: "text-red-700", dot: "bg-red-500" },
   CANCELLED: { text: "text-ink-400", dot: "bg-ink-300" },

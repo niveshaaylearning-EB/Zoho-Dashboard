@@ -38,15 +38,15 @@ export function NavBar() {
 
   return (
     <header className="border-b border-ink-150 bg-white">
-      <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-8">
-        <div className="flex items-center gap-8">
+      <div className="mx-auto flex min-h-14 max-w-7xl flex-wrap items-center justify-between gap-y-1.5 px-8 py-2">
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5">
           <Link href="/" className="flex items-center gap-2">
-            <span className="flex h-5 w-5 items-center justify-center rounded-[5px] bg-ink-950 text-[10px] font-semibold text-white">
+            <span className="flex h-5 w-5 items-center justify-center rounded-[5px] bg-accent-500 text-[10px] font-semibold text-white">
               N
             </span>
-            <span className="text-[13px] font-semibold tracking-tight text-ink-950">Niveshaay</span>
+            <span className="heading-display whitespace-nowrap text-sm text-ink-950">Niveshaay</span>
           </Link>
-          <nav className="flex items-center gap-1">
+          <nav className="flex flex-wrap items-center gap-0.5">
             {NAV_ITEMS.map((item) => {
               const active =
                 item.href === "/communications"
@@ -56,7 +56,7 @@ export function NavBar() {
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={`rounded-md px-3 py-1.5 text-[13px] font-medium transition-colors ${
+                  className={`whitespace-nowrap rounded-md px-2.5 py-1.5 text-[12.5px] font-medium transition-colors ${
                     active ? "bg-ink-100 text-ink-950" : "text-ink-500 hover:text-ink-900"
                   }`}
                 >
