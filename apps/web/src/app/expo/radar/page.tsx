@@ -53,7 +53,7 @@ export default function RadarPage() {
               <ul className="divide-y divide-ink-100">
                 {data.alerts.map((a) => (
                   <li key={a.id} className={`flex gap-3 py-2.5 text-[13px] ${a.readAt ? "text-ink-500" : "text-ink-900"}`}>
-                    <span className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${a.readAt ? "bg-transparent" : "bg-accent-500"}`} />
+                    <span className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${a.readAt ? "bg-transparent" : "bg-terra-500"}`} />
                     <div className="min-w-0 flex-1">
                       <p className="font-medium">
                         {a.eventId ? (

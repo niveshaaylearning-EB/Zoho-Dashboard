@@ -10,6 +10,14 @@ import type { AuthUser } from "@/lib/types";
 
 // Main home page — one block per section the signed-in user has been given (Access requests).
 // Hiding a block is only for tidiness: each section's server routes refuse anyone without it.
+// Each section block gets its own brand colour, as the website alternates its feature blocks.
+const BLOCK_TONES = [
+  { box: "bg-block text-on-block hover:bg-block-hover", btn: "group-hover:bg-on-block group-hover:text-block" },
+  { box: "bg-terra-500 text-on-terra hover:bg-terra-600", btn: "group-hover:bg-on-terra group-hover:text-terra-600" },
+  { box: "bg-sand text-on-sand hover:bg-gold-500", btn: "group-hover:bg-on-sand group-hover:text-sand" },
+  { box: "bg-chip text-on-chip hover:opacity-95", btn: "group-hover:bg-on-chip group-hover:text-chip" },
+];
+
 const SECTION_HREF: Record<string, string> = {
   COMMUNICATION: "/communication",
   EMAIL_TRACKER: "/email-tracker",
@@ -42,7 +50,7 @@ export default function HomePage() {
       <NavBar />
       <main className="mx-auto max-w-6xl px-8 py-14">
         {/* Headline in the website's style: light OV Soge with a gold-highlighted phrase. */}
-        <h1 className="heading-display text-[3rem] leading-[1.05] text-accent-600">
+        <h1 className="heading-display text-[3rem] leading-[1.05] text-accent-500">
           {greeting()}
           {firstName ? `, ${firstName}` : ""}.
           <br />
@@ -61,7 +69,7 @@ export default function HomePage() {
               <Link
                 key={section.key}
                 href={SECTION_HREF[section.key]}
-                className="group relative flex min-h-[15rem] flex-col justify-between overflow-hidden bg-block px-8 py-8 text-on-block transition-colors hover:bg-block-hover"
+                className={`group relative flex min-h-[15rem] flex-col justify-between overflow-hidden px-8 py-8 transition-colors ${BLOCK_TONES[i % BLOCK_TONES.length].box}`}
               >
                 <div>
                   <p className="font-display text-[11px] font-semibold uppercase tracking-[0.16em] opacity-80">{String(i + 1).padStart(2, "0")}</p>
@@ -69,7 +77,7 @@ export default function HomePage() {
                 </div>
                 <div className="mt-6 flex items-end justify-between gap-6">
                   <p className="max-w-sm text-[14px] leading-relaxed opacity-90">{section.description}</p>
-                  <span className="shrink-0 border border-current px-3 py-1.5 font-display text-[13px] transition-colors group-hover:bg-on-block group-hover:text-block">
+                  <span className={`shrink-0 border border-current px-3 py-1.5 font-display text-[13px] transition-colors ${BLOCK_TONES[i % BLOCK_TONES.length].btn}`}>
                     Open →
                   </span>
                 </div>

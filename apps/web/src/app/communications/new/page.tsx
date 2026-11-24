@@ -181,7 +181,7 @@ function NewCommunicationForm() {
                 <label
                   key={c}
                   className={`flex cursor-pointer items-center gap-2 rounded-md border px-3.5 py-2 text-sm transition-colors ${
-                    form.channels.includes(c) ? "border-accent-500 bg-accent-500 text-on-accent" : "border-ink-200 text-ink-600 hover:border-ink-300"
+                    form.channels.includes(c) ? "border-terra-500 bg-terra-500 text-on-terra" : "border-ink-300 text-ink-600 hover:border-terra-500"
                   }`}
                   onClick={(e) => {
                     e.preventDefault();

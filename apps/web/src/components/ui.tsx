@@ -41,7 +41,7 @@ export function PageHeader({
   return (
     <div className="mb-9 flex flex-wrap items-end justify-between gap-6">
       <div className="max-w-3xl">
-        <h1 className="heading-display text-[2.15rem] leading-[1.1] text-accent-600">{title}</h1>
+        <h1 className="heading-display text-[2.15rem] leading-[1.1] text-ink-950">{title}</h1>
         {description && <p className="mt-2 text-[15px] leading-relaxed text-ink-600">{description}</p>}
       </div>
       {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
@@ -125,14 +125,14 @@ export function Banner({ tone = "error", children }: { tone?: "error" | "success
 export function StatTile({ label, value, tone }: { label: string; value: number | string; tone?: string }) {
   const alert = tone?.includes("red");
   return (
-    <div className={`px-5 py-4 ${alert ? "bg-red-600 text-surface" : "bg-block text-on-block"}`}>
+    <div className={`px-5 py-4 ${alert ? "bg-terra-500 text-on-terra" : "bg-block text-on-block"}`}>
       <p className="font-display text-[2rem] leading-none tracking-[-0.02em]">{value}</p>
       <p className="mt-2 text-[13px] opacity-90">{label}</p>
     </div>
   );
 }
 
-export function BarRow({ label, value, max, tone = "bg-accent-500" }: { label: string; value: number; max: number; tone?: string }) {
+export function BarRow({ label, value, max, tone = "bg-cobalt-500" }: { label: string; value: number; max: number; tone?: string }) {
   const pct = max > 0 ? Math.max((value / max) * 100, value > 0 ? 2 : 0) : 0;
   return (
     <div className="flex items-center gap-3 py-1.5 text-[13px]">

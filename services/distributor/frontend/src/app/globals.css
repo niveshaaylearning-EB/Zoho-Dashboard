@@ -56,40 +56,40 @@
 /* Look of niveshaay.com: cream page, light-cream panels, green primary with sand type, square
    corners. Dark = the website's deep-green sections with sand/gold type. */
 :root {
-  --background: #F3EAD1;
+  --background: #F2E5BF;
   --foreground: #2C2E2B;
   --card: #FCF7EA;
   --card-foreground: #2C2E2B;
   --popover: #FCF7EA;
   --popover-foreground: #2C2E2B;
-  --primary: #456233;
-  --primary-foreground: #F0D88E;
-  --secondary: #F2E5BF;
+  --primary: #AC4D3B;
+  --primary-foreground: #FCF7EA;
+  --secondary: #F0D88E;
   --secondary-foreground: #2C2E2B;
   --muted: #ECE4CB;
-  --muted-foreground: #676859;
+  --muted-foreground: #8B7C5A;
   --accent: #E9D9AC;
   --accent-foreground: #2C2E2B;
   --destructive: #AC4D3B;
   --border: #DCD3B2;
   --input: #D6CFB2;
   --ring: #456233;
-  --chart-1: #456233;
-  --chart-2: #014CAE;
-  --chart-3: #D9A834;
-  --chart-4: #AC4D3B;
-  --chart-5: #2F4423;
+  --chart-1: #014CAE;
+  --chart-2: #AC4D3B;
+  --chart-3: #456233;
+  --chart-4: #D9A834;
+  --chart-5: #8B7C5A;
   --status-good: #456233;
   --status-warning: #8C6410;
   --status-critical: #AC4D3B;
   --status-neutral: #676859;
   --radius: 0rem;
-  --sidebar: #F2E5BF;
+  --sidebar: #F3EAD1;
   --sidebar-foreground: #2C2E2B;
-  --sidebar-primary: #456233;
-  --sidebar-primary-foreground: #F0D88E;
-  --sidebar-accent: #E9D9AC;
-  --sidebar-accent-foreground: #2F4423;
+  --sidebar-primary: #AC4D3B;
+  --sidebar-primary-foreground: #FCF7EA;
+  --sidebar-accent: #F0D88E;
+  --sidebar-accent-foreground: #2C2E2B;
   --sidebar-border: #DCD3B2;
   --sidebar-ring: #456233;
 }
@@ -101,10 +101,10 @@
   --card-foreground: #F3EAD1;
   --popover: #2C3A23;
   --popover-foreground: #F3EAD1;
-  --primary: #F0D88E;
+  --primary: #D9715F;
   --primary-foreground: #1B2414;
-  --secondary: #2C3A23;
-  --secondary-foreground: #F3EAD1;
+  --secondary: #3E3A22;
+  --secondary-foreground: #F0D88E;
   --muted: #2C3A23;
   --muted-foreground: #A09676;
   --accent: #34442A;
@@ -113,9 +113,9 @@
   --border: #3D3F2E;
   --input: #4A4A37;
   --ring: #F0D88E;
-  --chart-1: #9CC77F;
-  --chart-2: #6EA0E6;
-  --chart-3: #F0D88E;
+  --chart-1: #6EA0E6;
+  --chart-2: #D9715F;
+  --chart-3: #9CC77F;
   --chart-4: #EF8E7E;
   --chart-5: #B5D79E;
   --status-good: #9CC77F;
@@ -124,7 +124,7 @@
   --status-neutral: #A09676;
   --sidebar: #1F2A18;
   --sidebar-foreground: #F3EAD1;
-  --sidebar-primary: #F0D88E;
+  --sidebar-primary: #D9715F;
   --sidebar-primary-foreground: #1B2414;
   --sidebar-accent: #2C3A23;
   --sidebar-accent-foreground: #F0D88E;
@@ -155,6 +155,6 @@
     font-family: var(--font-display);
     font-weight: 400;
     letter-spacing: -0.025em;
-    color: var(--primary);
+    color: var(--foreground);
   }
 }

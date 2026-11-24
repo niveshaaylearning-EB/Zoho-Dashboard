@@ -33,15 +33,15 @@
   --cds-radius: 0px; --cds-dur-fast: .15s; --cds-dur-slow: .3s; --cds-ease-out: cubic-bezier(.2, .8, .2, 1);
   /* Look of niveshaay.com: cream page, light-cream panels with thin green lines, green primary
      with sand type, square corners. Dark = the website's deep-green sections. */
-  --color-bg: #F3EAD1; --color-panel: #FCF7EA; --color-fg: #2C2E2B; --color-fg-muted: #676859; --color-border-line: #DCD3B2;
-  --color-ok: #456233; --color-bad: #AC4D3B; --color-accent: #456233; --color-accent-hover: #2F4423; --color-on-accent: #F0D88E;
-  --cds-surface-popover: #FCF7EA; --cds-border: #DCD3B2; --cds-shadow-popover: 0 6px 24px rgba(44,46,43,.12); --cds-text-secondary: #676859;
+  --color-bg: #F2E5BF; --color-panel: #FCF7EA; --color-fg: #2C2E2B; --color-fg-muted: #8B7C5A; --color-border-line: #DCD3B2;
+  --color-ok: #456233; --color-bad: #AC4D3B; --color-accent: #456233; --color-accent-hover: #2F4423; --color-on-accent: #F0D88E; --color-terra: #AC4D3B; --color-terra-hover: #8E3D2F; --color-on-terra: #FCF7EA; --color-muted-brown: #8B7C5A;
+  --cds-surface-popover: #FCF7EA; --cds-border: #DCD3B2; --cds-shadow-popover: 0 6px 24px rgba(44,46,43,.12); --cds-text-secondary: #8B7C5A;
   --cds-chart-grid: #EAE1C6; --cds-chart-axis: #C9C0A0; --cds-chart-reference: #969480; --cds-chart-status-critical: #AC4D3B; --cds-chart-muted: #D6CFB2;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
   --color-bg: #1B2414; --color-panel: #24301D; --color-fg: #F3EAD1; --color-fg-muted: #A09676; --color-border-line: #3D3F2E;
-  --color-ok: #9CC77F; --color-bad: #EF8E7E; --color-accent: #F0D88E; --color-accent-hover: #F3DC9A; --color-on-accent: #1B2414;
+  --color-ok: #9CC77F; --color-bad: #EF8E7E; --color-accent: #F0D88E; --color-accent-hover: #F3DC9A; --color-on-accent: #1B2414; --color-terra: #D9715F; --color-terra-hover: #E38978; --color-on-terra: #1B2414; --color-muted-brown: #A09676;
   --cds-surface-popover: #2C3A23; --cds-border: #3D3F2E; --cds-shadow-popover: 0 6px 24px rgba(0,0,0,.5); --cds-text-secondary: #A09676;
   --cds-chart-grid: #2C3A23; --cds-chart-axis: #4A4A37; --cds-chart-reference: #857D61; --cds-chart-status-critical: #EF8E7E; --cds-chart-muted: #4A4A37;
 }
@@ -57,8 +57,8 @@ html, body { margin: 0; background: var(--color-bg); color: var(--color-fg); }
 .dash-skeleton { color: transparent !important; background: var(--color-border-line); border-radius: 4px; }
 .sv-status { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; font: var(--cds-font-size-caption)/1.4 var(--font-anthropic-sans); color: var(--color-fg-muted); margin-bottom: 12px; }
 .sv-status a { color: inherit; }
-.sv-btn { font: 500 var(--cds-font-size-body) var(--font-anthropic-serif); color: var(--color-on-accent); background: var(--color-accent); border: 0; border-radius: var(--cds-radius); padding: 7px 16px; cursor: pointer; }
-.sv-btn:hover { background: var(--color-accent-hover); } .sv-btn:disabled { opacity: .6; cursor: progress; }
+.sv-btn { font: 500 var(--cds-font-size-body) var(--font-anthropic-serif); color: var(--color-on-terra); background: var(--color-terra); border: 0; border-radius: var(--cds-radius); padding: 7px 16px; cursor: pointer; }
+.sv-btn:hover { background: var(--color-terra-hover); } .sv-btn:disabled { opacity: .6; cursor: progress; }
 .sv-btn:focus-visible { outline: 2px solid var(--color-fg); outline-offset: 2px; }
 .sv-err { color: var(--color-bad); }
 </style>

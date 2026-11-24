@@ -66,16 +66,16 @@ export default function ExpoDashboard() {
             </Section>
             <Section title="Pipeline">
               {data.pipeline.length ? (
-                data.pipeline.map((p) => <BarRow key={p.status} label={PIPELINE_LABELS[p.status] ?? p.status} value={p.n} max={Math.max(...data.pipeline.map((x) => x.n))} tone="bg-navy-500" />)
+                data.pipeline.map((p) => <BarRow key={p.status} label={PIPELINE_LABELS[p.status] ?? p.status} value={p.n} max={Math.max(...data.pipeline.map((x) => x.n))} tone="bg-cobalt-500" />)
               ) : (
                 <EmptyState>Nothing in the pipeline yet.</EmptyState>
               )}
             </Section>
             <Section title="Upcoming events by city">
-              {data.byCity.length ? data.byCity.map((c) => <BarRow key={c.label} label={c.label} value={c.n} max={maxCity} tone="bg-accent-500" />) : <EmptyState>No data yet.</EmptyState>}
+              {data.byCity.length ? data.byCity.map((c) => <BarRow key={c.label} label={c.label} value={c.n} max={maxCity} tone="bg-terra-500" />) : <EmptyState>No data yet.</EmptyState>}
             </Section>
             <Section title="Upcoming events by category">
-              {data.byCategory.length ? data.byCategory.map((c) => <BarRow key={c.label} label={CATEGORY_LABELS[c.label] ?? c.label} value={c.n} max={maxCat} tone="bg-olive-500" />) : <EmptyState>No data yet.</EmptyState>}
+              {data.byCategory.length ? data.byCategory.map((c) => <BarRow key={c.label} label={CATEGORY_LABELS[c.label] ?? c.label} value={c.n} max={maxCat} tone="bg-accent-500" />) : <EmptyState>No data yet.</EmptyState>}
             </Section>
           </div>
 

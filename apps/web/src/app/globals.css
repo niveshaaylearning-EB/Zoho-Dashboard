@@ -63,8 +63,9 @@ body {
     @apply px-4 py-2.5;
   }
 
+  /* Main action: terracotta, like the website's "Subscribe". */
   .btn-primary {
-    @apply border border-accent-500 bg-accent-500 text-on-accent hover:border-accent-600 hover:bg-accent-600;
+    @apply border border-terra-500 bg-terra-500 text-on-terra hover:border-terra-600 hover:bg-terra-600;
   }
 
   .btn-secondary {
@@ -85,11 +86,21 @@ body {
   }
 
   .section-flat {
-    @apply border-t border-accent-500/20 py-7 first:border-t-0 first:pt-0;
+    @apply border-t border-ink-950/15 py-7 first:border-t-0 first:pt-0;
   }
 
   .section-label {
-    @apply font-display text-[11px] font-semibold uppercase tracking-[0.12em] text-accent-500;
+    @apply font-display text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-600;
+  }
+
+  /* Tag chips like the website's NEWS / RESEARCH / PODCAST: ink with sand type. */
+  .chip {
+    @apply inline-block whitespace-nowrap bg-chip px-2 py-[3px] font-display text-[10.5px] font-semibold uppercase tracking-[0.08em] text-on-chip;
+  }
+
+  /* Sand-gold feature panel, like the website's subscribe block. */
+  .panel-sand {
+    @apply bg-sand text-on-sand;
   }
 
   .card {

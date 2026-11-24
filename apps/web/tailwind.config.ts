@@ -8,9 +8,11 @@ const config: Config = {
   theme: {
     extend: {
       // Every colour is a CSS variable (src/app/theme.css) so the light/dark switch flips the whole
-      // app at once. Matched to niveshaay.com: green #456233 / deep green #2F4423 lead, on cream
-      // #F3EAD1 with light-cream panels #FCF7EA, sand #F0D88E type on green, ink #2C2E2B, square
-      // corners. red/emerald/amber/green are remapped to brand tones so status colours fit too.
+      // app at once. The palette and its roles follow niveshaay.com: cream #F2E5BF pages with
+      // light-cream panels; ink #2C2E2B headings and warm-brown #8B7C5A secondary text; terracotta
+      // #AC4D3B for main actions and active choices; green #456233 for structure, outlines and
+      // figure tiles; sand #F0D88E feature panels; ink tag chips; cobalt #014CAE for charts;
+      // gold #F0C257 highlights. Square corners. red/emerald/amber/green map to brand tones.
       colors: {
         ink: { '950': c("--c-ink-950"), '900': c("--c-ink-900"), '800': c("--c-ink-800"), '700': c("--c-ink-700"), '600': c("--c-ink-600"), '500': c("--c-ink-500"), '400': c("--c-ink-400"), '300': c("--c-ink-300"), '200': c("--c-ink-200"), '150': c("--c-ink-150"), '100': c("--c-ink-100"), '50': c("--c-ink-50") },
         surface: { DEFAULT: c("--c-surface") },
@@ -19,6 +21,12 @@ const config: Config = {
         block: { DEFAULT: c("--c-block"), 'strong': c("--c-block-strong"), 'hover': c("--c-block-hover") },
         "on-block": { DEFAULT: c("--c-on-block") },
         "on-accent": { DEFAULT: c("--c-on-accent") },
+        terra: { '700': c("--c-terra-700"), '600': c("--c-terra-600"), '500': c("--c-terra-500"), '100': c("--c-terra-100") },
+        "on-terra": { DEFAULT: c("--c-on-terra") },
+        sand: { DEFAULT: c("--c-sand"), 'soft': c("--c-sand-soft") },
+        "on-sand": { DEFAULT: c("--c-on-sand") },
+        chip: { DEFAULT: c("--c-chip") },
+        "on-chip": { DEFAULT: c("--c-on-chip") },
         olive: { '600': c("--c-olive-600"), '500': c("--c-olive-500"), '400': c("--c-olive-400"), '100': c("--c-olive-100") },
         gold: { '600': c("--c-gold-600"), '500': c("--c-gold-500"), '300': c("--c-gold-300"), '100': c("--c-gold-100") },
         navy: { '600': c("--c-navy-600"), '500': c("--c-navy-500"), '100': c("--c-navy-100") },

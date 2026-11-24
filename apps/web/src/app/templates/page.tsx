@@ -148,7 +148,7 @@ export default function TemplatesPage() {
                     key={c}
                     onClick={() => setChannel(c)}
                     className={`rounded px-3 py-1.5 font-medium transition-colors ${
-                      channel === c ? "bg-accent-500 text-on-accent" : "text-ink-500 hover:text-ink-900"
+                      channel === c ? "bg-terra-500 text-on-terra" : "text-ink-500 hover:text-ink-900"
                     }`}
                   >
                     {c === "EMAIL" ? "Email" : "WhatsApp"}

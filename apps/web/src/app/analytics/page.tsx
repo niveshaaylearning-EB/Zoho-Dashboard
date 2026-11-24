@@ -11,13 +11,13 @@ import type { AnalyticsReport } from "@/lib/types";
 const STATUS_TONE: Record<string, string> = {
   DRAFT: "bg-ink-300",
   VALIDATING: "bg-gold-500",
-  READY_FOR_APPROVAL: "bg-navy-500",
+  READY_FOR_APPROVAL: "bg-chip",
   APPROVED: "bg-accent-500",
-  SCHEDULED: "bg-navy-500",
+  SCHEDULED: "bg-cobalt-500",
   SENDING: "bg-gold-500",
-  SENT: "bg-olive-500",
-  PARTIALLY_FAILED: "bg-orange-500",
-  FAILED: "bg-red-500",
+  SENT: "bg-accent-500",
+  PARTIALLY_FAILED: "bg-terra-100",
+  FAILED: "bg-terra-500",
   CANCELLED: "bg-ink-200",
 };
 

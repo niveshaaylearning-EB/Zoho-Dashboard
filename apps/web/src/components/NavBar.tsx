@@ -99,7 +99,7 @@ export function NavBar() {
                   key={item.href}
                   href={item.href}
                   className={`whitespace-nowrap border-b-2 px-2 py-1.5 font-display text-[14px] transition-colors ${
-                    active ? "border-accent-500 text-accent-600" : "border-transparent text-ink-600 hover:text-accent-500"
+                    active ? "border-terra-500 text-ink-950" : "border-transparent text-ink-600 hover:text-terra-500"
                   }`}
                 >
                   {item.label}
@@ -161,7 +161,7 @@ function AccountMenu({ user, pendingRequests, onLogout, pathname }: { user: Auth
       >
         <span className="flex h-6 w-6 items-center justify-center bg-accent-500 font-display text-[11px] font-semibold text-on-accent">{initials}</span>
         <span className="font-display text-[13.5px]">{user.name?.split(" ")[0] || user.email.split("@")[0]}</span>
-        {pendingRequests > 0 && <span className="rounded-full bg-gold-500 px-1.5 text-[10px] font-semibold text-ink-950">{pendingRequests}</span>}
+        {pendingRequests > 0 && <span className="rounded-full bg-terra-500 px-1.5 text-[10px] font-semibold text-on-terra">{pendingRequests}</span>}
         <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
           <path d="M6 9l6 6 6-6" />
         </svg>

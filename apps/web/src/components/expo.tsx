@@ -41,11 +41,11 @@ export function ExpoShell({ title, description, actions, children }: { title: st
                 <Link
                   key={n.href}
                   href={n.href}
-                  className={`flex items-center justify-between border-l-2 px-2.5 py-1.5 font-display text-[14px] transition-colors ${active ? "border-accent-500 bg-accent-100 text-accent-600" : "border-transparent text-ink-600 hover:border-accent-500/40 hover:text-accent-500"}`}
+                  className={`flex items-center justify-between border-l-2 px-2.5 py-1.5 font-display text-[14px] transition-colors ${active ? "border-terra-500 bg-sand-soft text-ink-950" : "border-transparent text-ink-600 hover:border-terra-500/40 hover:text-terra-500"}`}
                 >
                   {n.label}
                   {n.href === "/expo/radar" && unread > 0 && (
-                    <span className="rounded-full bg-accent-500 px-1.5 text-[10px] font-semibold text-on-accent">{unread}</span>
+                    <span className="rounded-full bg-terra-500 px-1.5 text-[10px] font-semibold text-on-terra">{unread}</span>
                   )}
                 </Link>
               );
@@ -257,8 +257,9 @@ export function RunningNotice({ running }: { running: string | null | undefined 
 
 // Figure tiles in the website's style: solid green with sand type ("strong" ones in deep green).
 export function Kpi({ label, value, href, tone }: { label: string; value: number | string; href?: string; tone?: string }) {
-  const strong = tone === "text-accent-500";
-  const cls = `block px-4 py-4 transition-colors ${strong ? "bg-block-strong" : "bg-block"} text-on-block`;
+  // Green by default; terracotta for what matters most; sand for what needs checking.
+  const look = tone === "text-accent-500" ? "bg-terra-500 text-on-terra hover:bg-terra-600" : tone === "text-gold-600" ? "bg-sand text-on-sand hover:bg-gold-500" : "bg-block text-on-block hover:bg-block-hover";
+  const cls = `block px-4 py-4 transition-colors ${look}`;
   const inner = (
     <>
       <p className="font-display text-[1.9rem] leading-none tracking-[-0.02em]">{value}</p>
@@ -266,7 +267,7 @@ export function Kpi({ label, value, href, tone }: { label: string; value: number
     </>
   );
   return href ? (
-    <Link href={href} className={`${cls} hover:bg-block-hover`}>
+    <Link href={href} className={cls}>
       {inner}
     </Link>
   ) : (
