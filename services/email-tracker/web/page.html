@@ -111,6 +111,13 @@
 .wk-hl .wk-big { font-family: var(--font-anthropic-serif); font-size: 2rem; line-height: 1; letter-spacing: -0.02em; }
 .wk-hl .wk-sub { margin: 6px 0 0; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
 .wk-foot { padding-top: var(--cds-gap-sm); border-top: 1px solid var(--color-border-line); }
+.wk-hl li.click { cursor: pointer; margin: 0 -6px; padding: 2px 6px; }
+.wk-hl li.click:hover, .wk-hl li.click:focus-visible { background: var(--color-bg); color: var(--color-accent); outline: none; }
+.wk-hl li.click:hover span:first-child { text-decoration: underline; text-underline-offset: 3px; }
+.wk-hl section.click { cursor: pointer; }
+.wk-hl section.click:hover .wk-big { color: var(--color-accent); text-decoration: underline; text-underline-offset: 4px; }
+.wk-lead b.click { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.wk-lead b.click:hover { color: var(--color-accent); }
 </style>
 
 <div class="nv">
@@ -211,7 +218,7 @@
       </div>
       <p class="wk-lead" id="w-story">—</p>
       <div class="wk-hl" id="w-highlights"></div>
-      <p class="nv-note wk-foot">Weeks run Sunday to Saturday; a week shows here once its Saturday is over. Compared with the same number of weeks just before. This tab ignores the filters at the top.</p>
+      <p class="nv-note wk-foot">Click any topic, stock, basket or number to read the emails behind it. Weeks run Sunday to Saturday; a week shows here once its Saturday is over. Compared with the same number of weeks just before. This tab ignores the filters at the top.</p>
     </div>
     <div class="nv-kpis" id="w-kpis"></div>
     <div class="nv-grid">
@@ -1268,13 +1275,24 @@ window.nvDrill = (() => {
     range.textContent = m.label + (m.partial ? ' (data starts mid-week)' : '') + (prevLabel ? ` · compared with ${prevLabel}` : '');
     const k = (name) => R.find((r) => r.key === 'kpi|' + name);
     const num = (r, f = 'value') => mark(el('b', null, r?.[f] == null ? '—' : fmt(r[f])), r.key, f);
+    const T = inRange(m);
+    const go = (node, fn) => window.nvDrill.clickable(node, fn);
+    const TEST = {
+      theme: (t, l) => (t.theme || 'Not tagged yet') === l,
+      stock: (t, l) => window.nvList(t.stocks).includes(l),
+      basket: (t, l) => window.nvList(t.baskets).includes(l),
+    };
 
     // One lead sentence with the headline numbers.
     const c = k('conversations');
     const lead = [num(c), ' client conversations'];
     if (c.prev != null) lead.push(c.value > c.prev ? ' (up from ' : c.value < c.prev ? ' (down from ' : ' (same as ', num(c, 'prev'), ')');
-    lead.push(' · median first reply ', num(k('median_bh')), ' working hours · ', num(k('awaiting')), ' still without an email reply.');
+    const conv = lead[0], med = num(k('median_bh')), wait = num(k('awaiting'));
+    lead.push(' · median first reply ', med, ' working hours · ', wait, ' still without an email reply.');
     box.replaceChildren(...lead);
+    go(conv, () => open('Client conversations', T, 'kpi|conversations'));
+    go(med, () => open('Median first reply', T.filter((t) => t.first_response_bh != null), 'kpi|median_bh', slowest));
+    go(wait, () => open('Still no email reply', T.filter((t) => t.status === 'Awaiting our reply'), 'kpi|awaiting'));
 
     // Highlights: short ranked lists instead of one long paragraph.
     const top = (kind, skip = []) => R.filter((r) => r.kind === kind && !skip.includes(r.label));
@@ -1285,6 +1303,8 @@ window.nvDrill = (() => {
       items.slice(0, n).forEach((r) => {
         const li = el('li');
         li.append(el('span', null, r.label), mark(el('span', null, fmt(r.n)), r.key, 'n'));
+        li.title = 'Click to read these emails';
+        go(li, () => open(r.label, T.filter((t) => TEST[r.kind](t, r.label)), r.key));
         ol.append(li);
       });
       if (!items.length) { const li = el('li'); li.append(el('span', null, 'None this period')); ol.append(li); }
@@ -1294,6 +1314,10 @@ window.nvDrill = (() => {
     const nc = k('new_clients');
     const newSec = el('section');
     newSec.append(el('h4', null, 'New clients'), mark(el('div', 'wk-big', nc?.value == null ? '—' : fmt(nc.value)), nc.key, 'value'), el('p', 'wk-sub', 'wrote in for the first time'));
+    const firstDay = {};
+    (ok('threads') ? dash.data('threads').data : []).forEach((t) => { if (!firstDay[t.client] || t.day < firstDay[t.client]) firstDay[t.client] = t.day; });
+    newSec.title = 'Click to read their first emails';
+    go(newSec, () => open('New clients writing in', T.filter((t) => firstDay[t.client] === t.day), 'kpi|new_clients'));
     hl.replaceChildren(
       list('Most asked about', top('theme', ['Other', 'Not tagged yet'])),
       list('Most named stocks', top('stock')),
