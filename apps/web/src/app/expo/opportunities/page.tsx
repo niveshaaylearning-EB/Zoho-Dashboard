@@ -8,7 +8,7 @@ import type { ExpoEvent } from "@/lib/expoTypes";
 type List = { events: ExpoEvent[]; total: number };
 
 function Ranked({ product, title, href }: { product: "equity" | "aif" | "distribution"; title: string; href: string }) {
-  const { data, error } = useLoad<List>(`/api/expo/events?sort=${product}&product=${product}&minScore=1&pageSize=8`);
+  const { data, error } = useLoad<List>(`/api/expo/events?sort=${product}&product=${product}&pageSize=8`);
   return (
     <Section title={title} action={<Link href={href} className="text-xs text-ink-500 hover:text-ink-900">All →</Link>}>
       {error && <Banner>{error}</Banner>}

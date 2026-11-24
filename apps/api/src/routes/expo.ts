@@ -130,7 +130,10 @@ const ListQuery = z.object({
   pageSize: z.coerce.number().int().min(1).max(200).default(50),
 });
 
-function listWhere(f: z.infer<typeof ListQuery>): SQL | undefined {
+// The product labels the AI uses in its recommendation (Prompt C).
+const PRODUCT_LABEL = { equity: "Equity Basket", aif: "AIF", distribution: "Distribution Partnership" } as const;
+
+function listWhere(f: z.infer<typeof ListQuery>, goodFrom: number): SQL | undefined {
   const c: (SQL | undefined)[] = [];
   if (f.q) {
     const like = `%${f.q}%`;
@@ -141,6 +144,16 @@ function listWhere(f: z.infer<typeof ListQuery>): SQL | undefined {
   if (f.category) c.push(sql`${expoEvents.categories} ? ${f.category}`);
   if (f.audience) c.push(sql`exists (select 1 from jsonb_array_elements_text(${expoEvents.audienceSegments}) a where a ilike ${"%" + f.audience + "%"})`);
   if (f.product && f.minScore != null) c.push(sql`coalesce((${expoEvents.scores}->${f.product}->>'score')::int, 0) >= ${f.minScore}`);
+  // A product on its own means "events that suit this product": recommended for it, or scoring at
+  // least "moderate" for it — not every event sorted by that score (an AIF page listing an equity
+  // event was the bug this prevents).
+  else if (f.product)
+    c.push(
+      or(
+        sql`${expoEvents.recommendation}->'products' ? ${PRODUCT_LABEL[f.product]}`,
+        sql`coalesce((${expoEvents.scores}->${f.product}->>'score')::int, 0) >= ${goodFrom}`,
+      ),
+    );
   else if (f.minScore != null) c.push(gte(expoEvents.overallScore, f.minScore));
   if (f.verification) c.push(inArray(expoEvents.verificationStatus, f.verification.split(",")));
   if (f.status) c.push(inArray(expoEvents.pipelineStatus, f.status.split(",")));
@@ -174,7 +187,7 @@ expoRouter.get(
   "/events",
   asyncHandler(async (req, res) => {
     const f = ListQuery.parse(req.query);
-    const where = listWhere(f);
+    const where = listWhere(f, (await getExpoConfig()).bands.moderate);
     const rows = await db.select().from(expoEvents).where(where).orderBy(...listOrder(f.sort)).limit(f.pageSize).offset((f.page - 1) * f.pageSize);
     const [{ total }] = await db.select({ total: sql<number>`count(*)::int` }).from(expoEvents).where(where);
     const cities = await db.selectDistinct({ city: expoEvents.city }).from(expoEvents).where(isNotNull(expoEvents.city)).orderBy(asc(expoEvents.city));
