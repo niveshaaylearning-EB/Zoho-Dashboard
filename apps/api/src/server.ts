@@ -8,6 +8,7 @@ import { startTunnelManager, stopTunnelManager } from "./lib/tunnelManager.js";
 import { startEmailTrackerEngine } from "./lib/emailTrackerEngine.js";
 import { startDistributorEngine } from "./lib/distributorEngine.js";
 import { stopAllEngines } from "./lib/engineSupervisor.js";
+import { startExpoScheduler, stopExpoScheduler } from "./expo/scheduler.js";
 
 const app = createApp();
 const server = app.listen(env.PORT, () => {
@@ -34,6 +35,8 @@ void startTunnelManager();
 startEmailTrackerEngine();
 // The Distributor section's server and screens — local only, reached through /distributor-app.
 startDistributorEngine();
+// Expo's scheduled discovery runs (daily/weekly), inside this process so they run wherever it's deployed.
+void startExpoScheduler().catch((err) => console.error("[expo] scheduler failed to start:", err));
 
 const worker = env.REDIS_URL ? startWhatsAppWorker() : null;
 if (worker) {
@@ -71,6 +74,7 @@ async function shutdown() {
   contentServer.close();
   stopTunnelManager();
   stopAllEngines();
+  stopExpoScheduler();
   if (worker) await worker.close();
   if (syncInterval) clearInterval(syncInterval);
   await closeRedisConnection();

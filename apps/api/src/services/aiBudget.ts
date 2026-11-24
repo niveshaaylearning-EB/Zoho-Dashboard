@@ -115,12 +115,17 @@ export async function claudeAllowed(): Promise<boolean> {
   return row.mode === "CLAUDE";
 }
 
-export async function recordClaudeUsage(feature: string, model: string, inputTokens: number, outputTokens: number) {
+// Claude's web search tool is billed per search on top of tokens ($10 per 1,000 searches).
+const USD_PER_WEB_SEARCH = 10 / 1000;
+
+/** Records one Claude call against this month's budget and returns its cost in ₹. */
+export async function recordClaudeUsage(feature: string, model: string, inputTokens: number, outputTokens: number, webSearches = 0): Promise<number> {
   const price = USD_PER_TOKEN[model] ?? USD_PER_TOKEN["claude-sonnet-5-5"];
-  const costInr = (inputTokens * price.input + outputTokens * price.output) * env.USD_INR_RATE;
+  const costInr = (inputTokens * price.input + outputTokens * price.output + webSearches * USD_PER_WEB_SEARCH) * env.USD_INR_RATE;
   const month = currentMonth();
   await db.insert(aiUsage).values({ month, feature, provider: "claude", model, inputTokens, outputTokens, costInr });
   await checkThresholds(month);
+  return costInr;
 }
 
 export async function recordGeminiUsage(feature: string, model: string) {

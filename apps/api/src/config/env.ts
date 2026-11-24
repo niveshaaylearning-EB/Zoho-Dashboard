@@ -107,7 +107,7 @@ const envSchema = z.object({
   // services/aiBudget.ts. Postpaid key, so spend is capped: AI_MONTHLY_CAP_INR per calendar month
   // (India time), resetting on the 1st; the admin decides what happens once it's reached.
   CLAUDE_MODEL: z.string().default("claude-sonnet-5-5"),
-  AI_MONTHLY_CAP_INR: z.coerce.number().default(1500),
+  AI_MONTHLY_CAP_INR: z.coerce.number().default(2500),
   // Anthropic bills in USD; costs are converted at this rate for the ₹ budget. Update it if the
   // rupee moves a lot — it only affects how the cap is counted, not what Anthropic charges.
   USD_INR_RATE: z.coerce.number().default(88),

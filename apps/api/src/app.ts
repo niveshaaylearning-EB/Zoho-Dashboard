@@ -15,6 +15,7 @@ import { emailTrackerRouter } from "./routes/emailTracker.js";
 import { internalRouter } from "./routes/internal.js";
 import { distributorRouter } from "./routes/distributor.js";
 import { dataImportRouter } from "./routes/dataImport.js";
+import { expoRouter } from "./routes/expo.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { requireAuth, requireSection } from "./middleware/auth.js";
 
@@ -51,6 +52,9 @@ export function createApp() {
 
   // Email tracker section: login + section check here, then forwarded to its engine.
   app.use("/api/email-tracker", requireAuth, requireSection("EMAIL_TRACKER"), emailTrackerRouter);
+
+  // Expo section: event discovery, scoring and pipeline (routes/expo.ts, expo/*).
+  app.use("/api/expo", requireAuth, requireSection("EXPO"), expoRouter);
 
   // Engine-to-app only (same machine + INTERNAL_SECRET) — see routes/internal.ts.
   app.use("/internal", internalRouter);

@@ -3,7 +3,7 @@ import jwt from "jsonwebtoken";
 import { isNull, eq, gt, and } from "drizzle-orm";
 import { db, sessions, users } from "@crm/db";
 import { env } from "../config/env.js";
-import { roleHasPermission, type Permission, type SectionKey, type UserRole } from "@crm/shared";
+import { roleHasPermission, SECTION_KEYS, type Permission, type SectionKey, type UserRole } from "@crm/shared";
 import { asyncHandler } from "../lib/asyncHandler.js";
 
 export interface AuthUser {
@@ -76,7 +76,7 @@ export function requirePermission(permission: Permission) {
 
 /** The sections a user may open: every section for the admin, otherwise their users.sections. */
 export async function sectionsFor(user: { id: string; email: string }): Promise<string[]> {
-  if (user.email === env.ADMIN_EMAIL) return ["COMMUNICATION", "EMAIL_TRACKER", "DISTRIBUTOR"];
+  if (user.email === env.ADMIN_EMAIL) return [...SECTION_KEYS];
   const [row] = await db.select({ sections: users.sections }).from(users).where(eq(users.id, user.id)).limit(1);
   return row?.sections ?? [];
 }

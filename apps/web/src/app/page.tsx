@@ -14,6 +14,7 @@ const SECTION_HREF: Record<string, string> = {
   COMMUNICATION: "/communication",
   EMAIL_TRACKER: "/email-tracker",
   DISTRIBUTOR: "/distributor",
+  EXPO: "/expo",
 };
 
 export default function HomePage() {

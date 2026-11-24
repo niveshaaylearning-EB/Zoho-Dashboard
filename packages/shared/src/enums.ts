@@ -116,6 +116,7 @@ export const SECTIONS = [
   { key: "COMMUNICATION", label: "Communication", description: "Rebalance and Day 2 Rebalance emails and WhatsApp messages to subscribers." },
   { key: "EMAIL_TRACKER", label: "Email tracker", description: "Client emails to research.smallcase@: reply times, pending replies, query types and the weekly review." },
   { key: "DISTRIBUTOR", label: "Distributor", description: "MF/PMS/AIF distributor prospects: discovery, verification, scoring, pipeline and outreach." },
+  { key: "EXPO", label: "Expo", description: "Finance, fintech, wealth and distributor events across India: discovered, verified, scored and tracked through to follow-up." },
 ] as const;
 export type SectionKey = (typeof SECTIONS)[number]["key"];
 export const SECTION_KEYS = SECTIONS.map((s) => s.key) as SectionKey[];
