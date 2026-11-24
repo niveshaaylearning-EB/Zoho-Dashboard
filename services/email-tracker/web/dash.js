@@ -44,7 +44,7 @@ window.dash = (() => {
 
   return {
     // Brand chart colours (cobalt, terracotta, green, gold, brown) — readable on both themes.
-    colors: ['#3B7DD8', '#C0574A', '#6F9B54', '#D9A834', '#8A5A44'],
+    colors: ['#3B7DD8', '#5B8C3E', '#D9A834', '#C0574A', '#8A6A4F'],
     data: (id) => state[id] || { status: 'loading', data: [] },
     calc: (id, spec) => { calcs.push({ id, inputs: spec.inputs, fn: spec.fn }); },
     loader: () => {},

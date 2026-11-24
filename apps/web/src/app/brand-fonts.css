@@ -1,0 +1,9 @@
+/* The brand's own fonts, exactly as niveshaay.com serves them (its Webflow font files, which allow
+   use from other sites). OV Soge — the website calls it "OV Sage" — for headings, buttons and
+   numbers; LT Serif for large display titles. If they ever can't load, Jost / Prata take over. */
+@font-face { font-family: "OV Soge"; src: local("OV Soge Light"), url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6ef801695b95cf77b74e-OVSoge-Light.otf") format("opentype"); font-weight: 300; font-style: normal; font-display: swap; }
+@font-face { font-family: "OV Soge"; src: local("OV Soge"), local("OV Soge Regular"), url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6ef822f757aac181a58a-OVSoge-Regular.otf") format("opentype"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "OV Soge"; src: local("OV Soge Medium"), url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6ef86a8e76e30719800a-OVSoge-Medium.otf") format("opentype"); font-weight: 500; font-style: normal; font-display: swap; }
+@font-face { font-family: "OV Soge"; src: local("OV Soge SemiBold"), url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6f48bcbc2b3491eed4ca-OVSoge-SemiBold.otf") format("opentype"); font-weight: 600; font-style: normal; font-display: swap; }
+@font-face { font-family: "OV Soge"; src: local("OV Soge Bold"), url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6f49bf6aaec249f6f2c4-OVSoge-Bold.otf") format("opentype"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "LT Serif"; src: local("LT Serif"), url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6f49665954dc63289710-LTSerif-Regular.otf") format("opentype"); font-weight: 400; font-style: normal; font-display: swap; }

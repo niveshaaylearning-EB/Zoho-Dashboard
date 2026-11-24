@@ -58,7 +58,7 @@ export default function OverviewPage() {
 
         {error && <Banner>{error}</Banner>}
 
-        <div className="mb-10 flex rounded-lg border border-ink-150 bg-surface px-5 py-4 shadow-subtle">
+        <div className="mb-10 grid grid-cols-2 gap-3 md:grid-cols-4">
           <StatTile label="In progress" value={stats.inProgress} />
           <StatTile label="Scheduled" value={stats.scheduled} />
           <StatTile label="Sent this week" value={stats.sentThisWeek} tone="text-emerald-600" />

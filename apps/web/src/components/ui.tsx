@@ -39,12 +39,12 @@ export function PageHeader({
   actions?: ReactNode;
 }) {
   return (
-    <div className="mb-8 flex items-start justify-between gap-6">
-      <div>
-        <h1 className="heading-display text-2xl text-ink-950">{title}</h1>
-        {description && <p className="mt-1 text-sm text-ink-500">{description}</p>}
+    <div className="mb-9 flex flex-wrap items-end justify-between gap-6">
+      <div className="max-w-3xl">
+        <h1 className="heading-display text-[2.15rem] leading-[1.1] text-accent-600">{title}</h1>
+        {description && <p className="mt-2 text-[15px] leading-relaxed text-ink-600">{description}</p>}
       </div>
-      {actions && <div className="flex shrink-0 items-center gap-2 pt-0.5">{actions}</div>}
+      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
     </div>
   );
 }
@@ -116,26 +116,29 @@ export function EmptyState({ children }: { children: ReactNode }) {
 
 export function Banner({ tone = "error", children }: { tone?: "error" | "success"; children: ReactNode }) {
   const toneClass =
-    tone === "success" ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-red-200 bg-red-50 text-red-600";
-  return <div className={`mb-6 rounded-md border px-3.5 py-2.5 text-sm ${toneClass}`}>{children}</div>;
+    tone === "success" ? "border-emerald-600 bg-emerald-50 text-emerald-700" : "border-red-600 bg-red-50 text-red-700";
+  return <div className={`mb-6 border-l-4 px-4 py-3 text-sm ${toneClass}`}>{children}</div>;
 }
 
+// A solid green figure tile with sand type, like the website's "₹2041.92 Cr" tiles. A red tone
+// (something needs attention) turns the tile terracotta instead.
 export function StatTile({ label, value, tone }: { label: string; value: number | string; tone?: string }) {
+  const alert = tone?.includes("red");
   return (
-    <div className="flex-1 border-l border-ink-150 px-5 py-4 first:border-l-0 first:pl-0">
-      <p className="text-[11px] font-medium uppercase tracking-wider text-ink-400">{label}</p>
-      <p className={`mt-1.5 text-2xl font-semibold tracking-tight ${tone ?? "text-ink-950"}`}>{value}</p>
+    <div className={`px-5 py-4 ${alert ? "bg-red-600 text-surface" : "bg-block text-on-block"}`}>
+      <p className="font-display text-[2rem] leading-none tracking-[-0.02em]">{value}</p>
+      <p className="mt-2 text-[13px] opacity-90">{label}</p>
     </div>
   );
 }
 
-export function BarRow({ label, value, max, tone = "bg-ink-800" }: { label: string; value: number; max: number; tone?: string }) {
+export function BarRow({ label, value, max, tone = "bg-accent-500" }: { label: string; value: number; max: number; tone?: string }) {
   const pct = max > 0 ? Math.max((value / max) * 100, value > 0 ? 2 : 0) : 0;
   return (
     <div className="flex items-center gap-3 py-1.5 text-[13px]">
       <span className="w-36 shrink-0 truncate text-ink-600">{label}</span>
-      <div className="h-1.5 flex-1 rounded-full bg-ink-100">
-        <div className={`h-1.5 rounded-full ${tone}`} style={{ width: `${pct}%` }} />
+      <div className="h-2 flex-1 bg-ink-100">
+        <div className={`h-2 ${tone}`} style={{ width: `${pct}%` }} />
       </div>
       <span className="w-10 shrink-0 text-right font-medium text-ink-900">{value}</span>
     </div>

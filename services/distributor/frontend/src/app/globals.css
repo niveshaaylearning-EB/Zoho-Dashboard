@@ -7,10 +7,10 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: "OV Soge", var(--font-outfit), system-ui, sans-serif;
+  --font-sans: var(--font-jost), system-ui, sans-serif;
   --font-mono: var(--font-geist-mono);
   --font-heading: var(--font-sans);
-  --font-display: "LT Serif", var(--font-gilda), Georgia, serif;
+  --font-display: "OV Soge", var(--font-jost), system-ui, sans-serif;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -53,83 +53,89 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-/* Brand palette (brandbook.pdf): peach cream, terracotta, olive, gold, cobalt, navy, ink. */
+/* Look of niveshaay.com: cream page, light-cream panels, green primary with sand type, square
+   corners. Dark = the website's deep-green sections with sand/gold type. */
 :root {
-  --background: #FFEFD8;
-  --foreground: #1E1E1E;
-  --card: #FFFFFF;
-  --card-foreground: #1E1E1E;
-  --popover: #FFFFFF;
-  --popover-foreground: #1E1E1E;
-  --primary: #AD4C3C;
-  --primary-foreground: #FFFFFF;
-  --secondary: #F7EDD2;
-  --secondary-foreground: #1E1E1E;
-  --muted: #F2EEE6;
-  --muted-foreground: #75726D;
-  --accent: #F0E2BA;
-  --accent-foreground: #1E1E1E;
-  --destructive: #B23A2E;
-  --border: #E9E5DC;
-  --input: #DEDAD2;
-  --ring: #AD4C3C;
-  --chart-1: #014CAE;
-  --chart-2: #AD4C3C;
-  --chart-3: #6F9B54;
-  --chart-4: #F0C257;
-  --chart-5: #133767;
+  --background: #F3EAD1;
+  --foreground: #2C2E2B;
+  --card: #FCF7EA;
+  --card-foreground: #2C2E2B;
+  --popover: #FCF7EA;
+  --popover-foreground: #2C2E2B;
+  --primary: #456233;
+  --primary-foreground: #F0D88E;
+  --secondary: #F2E5BF;
+  --secondary-foreground: #2C2E2B;
+  --muted: #ECE4CB;
+  --muted-foreground: #676859;
+  --accent: #E9D9AC;
+  --accent-foreground: #2C2E2B;
+  --destructive: #AC4D3B;
+  --border: #DCD3B2;
+  --input: #D6CFB2;
+  --ring: #456233;
+  --chart-1: #456233;
+  --chart-2: #014CAE;
+  --chart-3: #D9A834;
+  --chart-4: #AC4D3B;
+  --chart-5: #2F4423;
   --status-good: #456233;
-  --status-warning: #9A6E0F;
-  --status-critical: #B23A2E;
-  --status-neutral: #75726D;
-  --radius: 0.625rem;
-  --sidebar: #FFFFFF;
-  --sidebar-foreground: #1E1E1E;
-  --sidebar-primary: #AD4C3C;
-  --sidebar-primary-foreground: #FFFFFF;
-  --sidebar-accent: #F7EDD2;
-  --sidebar-accent-foreground: #1E1E1E;
-  --sidebar-border: #E9E5DC;
-  --sidebar-ring: #AD4C3C;
+  --status-warning: #8C6410;
+  --status-critical: #AC4D3B;
+  --status-neutral: #676859;
+  --radius: 0rem;
+  --sidebar: #F2E5BF;
+  --sidebar-foreground: #2C2E2B;
+  --sidebar-primary: #456233;
+  --sidebar-primary-foreground: #F0D88E;
+  --sidebar-accent: #E9D9AC;
+  --sidebar-accent-foreground: #2F4423;
+  --sidebar-border: #DCD3B2;
+  --sidebar-ring: #456233;
 }
 
 .dark {
-  --background: #181614;
-  --foreground: #F7F0E4;
-  --card: #211E1B;
-  --card-foreground: #F7F0E4;
-  --popover: #2E2A26;
-  --popover-foreground: #F7F0E4;
-  --primary: #C9604E;
-  --primary-foreground: #FFFFFF;
-  --secondary: #30291F;
-  --secondary-foreground: #F7F0E4;
-  --muted: #2E2A26;
-  --muted-foreground: #968D7F;
-  --accent: #38332E;
-  --accent-foreground: #F7F0E4;
-  --destructive: #EF8577;
-  --border: #38332E;
-  --input: #45403A;
-  --ring: #C9604E;
-  --chart-1: #5B93E0;
-  --chart-2: #D9715F;
-  --chart-3: #8DB872;
-  --chart-4: #F0C257;
-  --chart-5: #8FB0E0;
+  --background: #1B2414;
+  --foreground: #F3EAD1;
+  --card: #24301D;
+  --card-foreground: #F3EAD1;
+  --popover: #2C3A23;
+  --popover-foreground: #F3EAD1;
+  --primary: #F0D88E;
+  --primary-foreground: #1B2414;
+  --secondary: #2C3A23;
+  --secondary-foreground: #F3EAD1;
+  --muted: #2C3A23;
+  --muted-foreground: #A09676;
+  --accent: #34442A;
+  --accent-foreground: #F3EAD1;
+  --destructive: #EF8E7E;
+  --border: #3D3F2E;
+  --input: #4A4A37;
+  --ring: #F0D88E;
+  --chart-1: #9CC77F;
+  --chart-2: #6EA0E6;
+  --chart-3: #F0D88E;
+  --chart-4: #EF8E7E;
+  --chart-5: #B5D79E;
   --status-good: #9CC77F;
-  --status-warning: #F0C257;
-  --status-critical: #EF8577;
-  --status-neutral: #968D7F;
-  --sidebar: #211E1B;
-  --sidebar-foreground: #F7F0E4;
-  --sidebar-primary: #C9604E;
-  --sidebar-primary-foreground: #FFFFFF;
-  --sidebar-accent: #30291F;
-  --sidebar-accent-foreground: #F7F0E4;
-  --sidebar-border: #38332E;
-  --sidebar-ring: #C9604E;
+  --status-warning: #F0D88E;
+  --status-critical: #EF8E7E;
+  --status-neutral: #A09676;
+  --sidebar: #1F2A18;
+  --sidebar-foreground: #F3EAD1;
+  --sidebar-primary: #F0D88E;
+  --sidebar-primary-foreground: #1B2414;
+  --sidebar-accent: #2C3A23;
+  --sidebar-accent-foreground: #F0D88E;
+  --sidebar-border: #3D3F2E;
+  --sidebar-ring: #F0D88E;
 }
+
+@font-face { font-family: "OV Soge"; src: url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6ef822f757aac181a58a-OVSoge-Regular.otf") format("opentype"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "OV Soge"; src: url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6ef86a8e76e30719800a-OVSoge-Medium.otf") format("opentype"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "OV Soge"; src: url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6f48bcbc2b3491eed4ca-OVSoge-SemiBold.otf") format("opentype"); font-weight: 600; font-display: swap; }
+@font-face { font-family: "LT Serif"; src: url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6f49665954dc63289710-LTSerif-Regular.otf") format("opentype"); font-weight: 400; font-display: swap; }
 
 @layer base {
   * {
@@ -148,5 +154,7 @@
   h1 {
     font-family: var(--font-display);
     font-weight: 400;
+    letter-spacing: -0.025em;
+    color: var(--primary);
   }
 }

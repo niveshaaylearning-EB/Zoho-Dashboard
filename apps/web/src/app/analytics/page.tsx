@@ -95,7 +95,7 @@ export default function AnalyticsPage() {
       <main className="page-shell">
         <PageHeader title="Analytics" description="Full activity report across every communication job." />
 
-        <div className="mb-2 flex rounded-lg border border-ink-150 bg-surface px-5 py-4 shadow-subtle">
+        <div className="mb-2 grid grid-cols-2 gap-3 md:grid-cols-4">
           <StatTile label="Total communications" value={report.totals.jobs} />
           <StatTile label="Recipients reached" value={report.totals.recipients} />
           <StatTile label="Sent" value={report.totals.sentJobs} tone="text-emerald-600" />

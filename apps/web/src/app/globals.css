@@ -2,14 +2,35 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Look and feel matched to niveshaay.com: cream pages, light-cream panels with thin green lines,
+   square corners, green primary with sand type, Jost text and OV Soge headings/buttons/numbers. */
 
 body {
-  @apply bg-cream-50 font-sans text-[13px] text-ink-900 antialiased;
+  @apply bg-cream-50 font-sans text-[14px] text-ink-900 antialiased;
 }
 
-/* Brand display serif (LT Serif / Gilda Display) comes in one weight; never fake-bold it. */
+/* Page titles and headings: OV Soge, tight like the website's headlines. */
 .heading-display {
-  @apply font-display font-normal tracking-normal;
+  @apply font-display font-normal tracking-[-0.025em];
+}
+
+/* Big display titles (section names on the home page): LT Serif, as on the website. */
+.heading-serif {
+  @apply font-serif font-normal tracking-normal;
+}
+
+/* The NIVESH आय logo, drawn in the current text colour (green in light, sand in dark). */
+.brand-logo {
+  display: inline-block;
+  aspect-ratio: 563 / 214;
+  background-color: currentColor;
+  -webkit-mask: url("/brand/niveshaay-logo.avif") center / contain no-repeat;
+  mask: url("/brand/niveshaay-logo.avif") center / contain no-repeat;
+}
+
+/* Gold highlight behind a phrase, like the website's "A decade of backing". */
+.brand-highlight {
+  @apply bg-gold-300/80 px-1 dark:bg-gold-300/40;
 }
 
 @layer components {
@@ -19,43 +40,43 @@ body {
   }
 
   .field-input {
-    @apply w-full rounded-md border border-ink-200 bg-surface px-3 py-2 text-sm text-ink-900 placeholder:text-ink-400
+    @apply w-full border border-ink-200 bg-surface px-3 py-2 text-sm text-ink-900 placeholder:text-ink-400
       transition-colors duration-100
-      focus:border-accent-500 focus:outline-none focus:ring-2 focus:ring-accent-500/15;
+      focus:border-accent-500 focus:outline-none focus:ring-1 focus:ring-accent-500;
   }
 
   .field-input:disabled {
     @apply cursor-not-allowed bg-ink-50 text-ink-400;
   }
 
-  /* Buttons */
+  /* Buttons: square, OV Soge — solid green, green outline, or plain green text. */
   .btn {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-md text-xs font-medium
-      transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-40;
+    @apply inline-flex items-center justify-center gap-1.5 font-display text-[13px] font-medium
+      transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-40;
   }
 
   .btn-sm {
-    @apply px-2.5 py-1.5;
+    @apply px-3 py-1.5;
   }
 
   .btn-md {
-    @apply px-3.5 py-2;
+    @apply px-4 py-2.5;
   }
 
   .btn-primary {
-    @apply bg-accent-500 text-white hover:bg-accent-600;
+    @apply border border-accent-500 bg-accent-500 text-on-accent hover:border-accent-600 hover:bg-accent-600;
   }
 
   .btn-secondary {
-    @apply border border-ink-200 bg-surface text-ink-700 hover:border-ink-300 hover:bg-ink-50;
+    @apply border border-accent-500 bg-transparent text-accent-500 hover:bg-accent-500 hover:text-on-accent;
   }
 
   .btn-ghost {
-    @apply text-ink-600 hover:bg-ink-100 hover:text-ink-900;
+    @apply text-accent-500 hover:bg-accent-100;
   }
 
   .btn-danger {
-    @apply border border-red-200 bg-surface text-red-600 hover:bg-red-50;
+    @apply border border-red-600 bg-transparent text-red-600 hover:bg-red-600 hover:text-surface;
   }
 
   /* Layout */
@@ -64,14 +85,14 @@ body {
   }
 
   .section-flat {
-    @apply border-t border-ink-150 py-6 first:border-t-0 first:pt-0;
+    @apply border-t border-accent-500/20 py-7 first:border-t-0 first:pt-0;
   }
 
   .section-label {
-    @apply text-[11px] font-semibold uppercase tracking-wider text-ink-400;
+    @apply font-display text-[11px] font-semibold uppercase tracking-[0.12em] text-accent-500;
   }
 
   .card {
-    @apply rounded-lg border border-ink-150 bg-surface shadow-subtle;
+    @apply border border-accent-500/20 bg-surface;
   }
 }

@@ -1,13 +1,13 @@
 import type { Metadata } from "next";
-import { Gilda_Display, Outfit } from "next/font/google";
+import { Jost, Prata } from "next/font/google";
+import "./brand-fonts.css";
 import "./theme.css";
 import "./globals.css";
 
-// Brand fonts (brandbook.pdf): OV Soge (rounded geometric sans) for text and LT Serif (tall, elegant
-// display serif) for headings. They're licensed fonts, so they're used where installed (see
-// tailwind.config.ts); everyone else gets the closest free matches: Outfit and Gilda Display.
-const outfit = Outfit({ subsets: ["latin"], variable: "--font-sans", display: "swap" });
-const gilda = Gilda_Display({ subsets: ["latin"], weight: "400", variable: "--font-display", display: "swap" });
+// Type as on niveshaay.com: Jost for text, OV Soge for headings/buttons/numbers and LT Serif for
+// big display titles (both loaded in brand-fonts.css); Prata stands in for LT Serif if needed.
+const jost = Jost({ subsets: ["latin"], variable: "--font-sans", display: "swap" });
+const prata = Prata({ subsets: ["latin"], weight: "400", variable: "--font-serif", display: "swap" });
 
 export const metadata: Metadata = {
   title: "Niveshaay · Control Center",
@@ -19,7 +19,7 @@ const themeScript = `try{if(localStorage.getItem("theme")==="dark")document.docu
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning className={`${outfit.variable} ${gilda.variable}`}>
+    <html lang="en" suppressHydrationWarning className={`${jost.variable} ${prata.variable}`}>
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>

@@ -17,39 +17,44 @@
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Gilda+Display&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;600&family=Prata&display=swap" rel="stylesheet">
 
 <title>Mailbox tracker</title>
 <style>
 :root {
   color-scheme: light;
-  /* Brand fonts (brandbook.pdf): OV Soge / LT Serif where installed, else Outfit / Gilda Display. */
-  --font-anthropic-sans: "OV Soge", Outfit, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-anthropic-serif: "LT Serif", "Gilda Display", Georgia, "Times New Roman", serif;
+  /* Type as on niveshaay.com: Jost for text, OV Soge for headings and figures. */
+  --font-anthropic-sans: Jost, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-anthropic-serif: "OV Soge", Jost, system-ui, sans-serif;
   --cds-font-size-title: 1.75rem; --cds-font-size-heading: 1.05rem; --cds-font-size-body: .9375rem; --cds-font-size-caption: .8125rem;
   --cds-font-weight-medium: 600;
   --cds-gap-xs: 4px; --cds-gap-sm: 8px; --cds-gap-md: 16px; --cds-gap-lg: 24px;
   --cds-pad-xs: 4px; --cds-pad-sm: 8px; --cds-pad-md: 14px; --cds-pad-lg: 18px;
-  --cds-radius: 8px; --cds-dur-fast: .15s; --cds-dur-slow: .3s; --cds-ease-out: cubic-bezier(.2, .8, .2, 1);
-  /* Brand palette (brandbook.pdf): peach cream, terracotta, olive, gold, cobalt, ink. */
-  --color-bg: #FFEFD8; --color-panel: #FFFFFF; --color-fg: #1E1E1E; --color-fg-muted: #75726D; --color-border-line: #E9E5DC;
-  --color-ok: #456233; --color-bad: #B23A2E; --color-accent: #AD4C3C; --color-accent-hover: #8A3B2D;
-  --cds-surface-popover: #FFFFFF; --cds-border: #E9E5DC; --cds-shadow-popover: 0 6px 24px rgba(30,30,30,.12); --cds-text-secondary: #75726D;
-  --cds-chart-grid: #F0EAE0; --cds-chart-axis: #CFC8BC; --cds-chart-reference: #96938D; --cds-chart-status-critical: #B23A2E; --cds-chart-muted: #DEDAD2;
+  --cds-radius: 0px; --cds-dur-fast: .15s; --cds-dur-slow: .3s; --cds-ease-out: cubic-bezier(.2, .8, .2, 1);
+  /* Look of niveshaay.com: cream page, light-cream panels with thin green lines, green primary
+     with sand type, square corners. Dark = the website's deep-green sections. */
+  --color-bg: #F3EAD1; --color-panel: #FCF7EA; --color-fg: #2C2E2B; --color-fg-muted: #676859; --color-border-line: #DCD3B2;
+  --color-ok: #456233; --color-bad: #AC4D3B; --color-accent: #456233; --color-accent-hover: #2F4423; --color-on-accent: #F0D88E;
+  --cds-surface-popover: #FCF7EA; --cds-border: #DCD3B2; --cds-shadow-popover: 0 6px 24px rgba(44,46,43,.12); --cds-text-secondary: #676859;
+  --cds-chart-grid: #EAE1C6; --cds-chart-axis: #C9C0A0; --cds-chart-reference: #969480; --cds-chart-status-critical: #AC4D3B; --cds-chart-muted: #D6CFB2;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --color-bg: #181614; --color-panel: #211E1B; --color-fg: #F7F0E4; --color-fg-muted: #968D7F; --color-border-line: #38332E;
-  --color-ok: #9CC77F; --color-bad: #EF8577; --color-accent: #C9604E; --color-accent-hover: #D9715F;
-  --cds-surface-popover: #2E2A26; --cds-border: #38332E; --cds-shadow-popover: 0 6px 24px rgba(0,0,0,.5); --cds-text-secondary: #968D7F;
-  --cds-chart-grid: #2E2A26; --cds-chart-axis: #45403A; --cds-chart-reference: #7A7266; --cds-chart-status-critical: #EF8577; --cds-chart-muted: #45403A;
+  --color-bg: #1B2414; --color-panel: #24301D; --color-fg: #F3EAD1; --color-fg-muted: #A09676; --color-border-line: #3D3F2E;
+  --color-ok: #9CC77F; --color-bad: #EF8E7E; --color-accent: #F0D88E; --color-accent-hover: #F3DC9A; --color-on-accent: #1B2414;
+  --cds-surface-popover: #2C3A23; --cds-border: #3D3F2E; --cds-shadow-popover: 0 6px 24px rgba(0,0,0,.5); --cds-text-secondary: #A09676;
+  --cds-chart-grid: #2C3A23; --cds-chart-axis: #4A4A37; --cds-chart-reference: #857D61; --cds-chart-status-critical: #EF8E7E; --cds-chart-muted: #4A4A37;
 }
+@font-face { font-family: "OV Soge"; src: url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6ef822f757aac181a58a-OVSoge-Regular.otf") format("opentype"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "OV Soge"; src: url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6ef86a8e76e30719800a-OVSoge-Medium.otf") format("opentype"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "OV Soge"; src: url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6f48bcbc2b3491eed4ca-OVSoge-SemiBold.otf") format("opentype"); font-weight: 600; font-display: swap; }
+@font-face { font-family: "LT Serif"; src: url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6f49665954dc63289710-LTSerif-Regular.otf") format("opentype"); font-weight: 400; font-display: swap; }
 html, body { margin: 0; background: var(--color-bg); color: var(--color-fg); }
 #dash-root { max-width: 1240px; margin: 0 auto; padding: 24px 16px 48px; box-sizing: border-box; }
 .dash-skeleton { color: transparent !important; background: var(--color-border-line); border-radius: 4px; }
 .sv-status { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; font: var(--cds-font-size-caption)/1.4 var(--font-anthropic-sans); color: var(--color-fg-muted); margin-bottom: 12px; }
 .sv-status a { color: inherit; }
-.sv-btn { font: 600 var(--cds-font-size-body) var(--font-anthropic-sans); color: #fff; background: var(--color-accent); border: 0; border-radius: var(--cds-radius); padding: 7px 16px; cursor: pointer; }
+.sv-btn { font: 500 var(--cds-font-size-body) var(--font-anthropic-serif); color: var(--color-on-accent); background: var(--color-accent); border: 0; border-radius: var(--cds-radius); padding: 7px 16px; cursor: pointer; }
 .sv-btn:hover { background: var(--color-accent-hover); } .sv-btn:disabled { opacity: .6; cursor: progress; }
 .sv-btn:focus-visible { outline: 2px solid var(--color-fg); outline-offset: 2px; }
 .sv-err { color: var(--color-bad); }

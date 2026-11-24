@@ -17,20 +17,24 @@
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Gilda+Display&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;600&display=swap" rel="stylesheet">
 
 <title>Tracker admin</title>
 <style>
-:root { color-scheme: light; --bg: #FFEFD8; --panel: #FFFFFF; --fg: #1E1E1E; --muted: #75726D; --line: #E9E5DC; }
-:root[data-theme="dark"] { color-scheme: dark; --bg: #181614; --panel: #211E1B; --fg: #F7F0E4; --muted: #968D7F; --line: #38332E; }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 "OV Soge", Outfit, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+:root { color-scheme: light; --bg: #F3EAD1; --panel: #FCF7EA; --fg: #2C2E2B; --muted: #676859; --line: #DCD3B2; --accent: #456233; }
+:root[data-theme="dark"] { color-scheme: dark; --bg: #1B2414; --panel: #24301D; --fg: #F3EAD1; --muted: #A09676; --line: #3D3F2E; --accent: #F0D88E; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 Jost, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 main { max-width: 640px; margin: 0 auto; padding: 32px 16px; display: flex; flex-direction: column; gap: 16px; }
-section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px; display: flex; flex-direction: column; gap: 10px; }
-h1 { font: 400 1.6rem "LT Serif", "Gilda Display", Georgia, serif; margin: 0; } h2 { font-size: 1.05rem; margin: 0; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 0; padding: 18px; display: flex; flex-direction: column; gap: 10px; }
+h1 { font: 400 2rem "OV Soge", Jost, sans-serif; letter-spacing: -0.025em; color: var(--accent); margin: 0; } h2 { font-size: 1.05rem; margin: 0; }
 p { margin: 0; color: var(--muted); } button, input { font: inherit; }
-button { align-self: start; padding: 6px 14px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--fg); cursor: pointer; }
+button { align-self: start; padding: 6px 14px; border: 1px solid var(--line); border-radius: 0; background: transparent; color: var(--fg); cursor: pointer; }
 pre { margin: 0; white-space: pre-wrap; font-size: 13px; color: var(--muted); }
 a { color: inherit; }
+@font-face { font-family: "OV Soge"; src: url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6ef822f757aac181a58a-OVSoge-Regular.otf") format("opentype"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "OV Soge"; src: url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6ef86a8e76e30719800a-OVSoge-Medium.otf") format("opentype"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "OV Soge"; src: url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6f48bcbc2b3491eed4ca-OVSoge-SemiBold.otf") format("opentype"); font-weight: 600; font-display: swap; }
+@font-face { font-family: "LT Serif"; src: url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6f49665954dc63289710-LTSerif-Regular.otf") format("opentype"); font-weight: 400; font-display: swap; }
 </style>
 </head>
 <body>

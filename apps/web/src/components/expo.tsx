@@ -33,7 +33,7 @@ export function ExpoShell({ title, description, actions, children }: { title: st
       <NavBar />
       <div className="mx-auto flex max-w-7xl gap-8 px-8 py-8">
         <aside className="hidden w-52 shrink-0 lg:block">
-          <p className="heading-display mb-3 px-2 text-base text-ink-950">Expo</p>
+          <p className="heading-serif mb-4 px-2 text-3xl text-accent-500">Expo</p>
           <nav className="flex flex-col gap-0.5">
             {NAV.map((n) => {
               const active = n.href === "/expo" ? pathname === "/expo" : pathname === n.href || pathname?.startsWith(`${n.href}/`);
@@ -41,11 +41,11 @@ export function ExpoShell({ title, description, actions, children }: { title: st
                 <Link
                   key={n.href}
                   href={n.href}
-                  className={`flex items-center justify-between rounded-md px-2 py-1.5 text-[13px] ${active ? "bg-ink-100 font-medium text-ink-950" : "text-ink-500 hover:text-ink-900"}`}
+                  className={`flex items-center justify-between border-l-2 px-2.5 py-1.5 font-display text-[14px] transition-colors ${active ? "border-accent-500 bg-accent-100 text-accent-600" : "border-transparent text-ink-600 hover:border-accent-500/40 hover:text-accent-500"}`}
                 >
                   {n.label}
                   {n.href === "/expo/radar" && unread > 0 && (
-                    <span className="rounded-full bg-accent-500 px-1.5 text-[10px] font-semibold text-white">{unread}</span>
+                    <span className="rounded-full bg-accent-500 px-1.5 text-[10px] font-semibold text-on-accent">{unread}</span>
                   )}
                 </Link>
               );
@@ -255,18 +255,21 @@ export function RunningNotice({ running }: { running: string | null | undefined 
   );
 }
 
+// Figure tiles in the website's style: solid green with sand type ("strong" ones in deep green).
 export function Kpi({ label, value, href, tone }: { label: string; value: number | string; href?: string; tone?: string }) {
+  const strong = tone === "text-accent-500";
+  const cls = `block px-4 py-4 transition-colors ${strong ? "bg-block-strong" : "bg-block"} text-on-block`;
   const inner = (
     <>
-      <p className="text-[11px] font-medium uppercase tracking-wider text-ink-400">{label}</p>
-      <p className={`mt-1.5 text-2xl font-semibold tracking-tight ${tone ?? "text-ink-950"}`}>{value}</p>
+      <p className="font-display text-[1.9rem] leading-none tracking-[-0.02em]">{value}</p>
+      <p className="mt-2 text-[12.5px] leading-snug opacity-90">{label}</p>
     </>
   );
   return href ? (
-    <Link href={href} className="card px-4 py-3 transition-colors hover:border-ink-300">
+    <Link href={href} className={`${cls} hover:bg-block-hover`}>
       {inner}
     </Link>
   ) : (
-    <div className="card px-4 py-3">{inner}</div>
+    <div className={cls}>{inner}</div>
   );
 }

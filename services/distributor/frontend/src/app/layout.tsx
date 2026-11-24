@@ -1,11 +1,10 @@
 import type { Metadata } from "next";
-import { Geist_Mono, Gilda_Display, Outfit } from "next/font/google";
+import { Geist_Mono, Jost } from "next/font/google";
 import { Toaster } from "@/components/ui/sonner";
 import "./globals.css";
 
-// Brand fonts (brandbook.pdf): OV Soge / LT Serif where installed, else Outfit / Gilda Display.
-const outfit = Outfit({ variable: "--font-outfit", subsets: ["latin"] });
-const gilda = Gilda_Display({ variable: "--font-gilda", subsets: ["latin"], weight: "400" });
+// Type as on niveshaay.com: Jost for text; OV Soge (loaded in globals.css) for headings.
+const jost = Jost({ variable: "--font-jost", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
 export const metadata: Metadata = {
@@ -19,7 +18,7 @@ const themeScript = `try{var d=document.documentElement,set=function(t){d.classL
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" suppressHydrationWarning className={`${outfit.variable} ${gilda.variable} ${geistMono.variable}`}>
+    <html lang="en" suppressHydrationWarning className={`${jost.variable} ${geistMono.variable}`}>
       <head>
         {/* Browser extensions sometimes rewrite head scripts before hydration; ignore those attribute diffs. */}
         <script suppressHydrationWarning dangerouslySetInnerHTML={{ __html: themeScript }} />

@@ -5,11 +5,11 @@ import Link from "next/link";
 import { SECTIONS } from "@crm/shared";
 import { api } from "@/lib/apiClient";
 import { NavBar } from "@/components/NavBar";
-import { EmptyState, PageHeader } from "@/components/ui";
+import { EmptyState } from "@/components/ui";
 import type { AuthUser } from "@/lib/types";
 
-// Main home page — one card per section the signed-in user has been given (Access requests).
-// Hiding a card is only for tidiness: each section's server routes refuse anyone without it.
+// Main home page — one block per section the signed-in user has been given (Access requests).
+// Hiding a block is only for tidiness: each section's server routes refuse anyone without it.
 const SECTION_HREF: Record<string, string> = {
   COMMUNICATION: "/communication",
   EMAIL_TRACKER: "/email-tracker",
@@ -17,36 +17,68 @@ const SECTION_HREF: Record<string, string> = {
   EXPO: "/expo",
 };
 
+function greeting(): string {
+  const h = Number(new Date().toLocaleString("en-IN", { hour: "numeric", hour12: false, timeZone: "Asia/Kolkata" }));
+  return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+}
+
 export default function HomePage() {
-  const [allowed, setAllowed] = useState<string[] | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     api
       .get<{ user: AuthUser }>("/api/auth/me")
-      .then((d) => setAllowed(d.user.sections ?? []))
-      .catch(() => setAllowed([]));
+      .then((d) => setUser(d.user))
+      .catch(() => setUser(null))
+      .finally(() => setLoaded(true));
   }, []);
 
-  const visible = SECTIONS.filter((s) => allowed?.includes(s.key));
+  const visible = SECTIONS.filter((s) => user?.sections?.includes(s.key));
+  const firstName = user?.name?.split(" ")[0];
 
   return (
     <div>
       <NavBar />
-      <main className="page-shell max-w-4xl">
-        <PageHeader title="Welcome" description="Pick an area to get started." />
+      <main className="mx-auto max-w-6xl px-8 py-14">
+        {/* Headline in the website's style: light OV Soge with a gold-highlighted phrase. */}
+        <h1 className="heading-display text-[3rem] leading-[1.05] text-accent-600">
+          {greeting()}
+          {firstName ? `, ${firstName}` : ""}.
+          <br />
+          <span className="text-ink-950">
+            Where would you like <span className="brand-highlight">to start</span>?
+          </span>
+        </h1>
 
-        {allowed && visible.length === 0 ? (
-          <EmptyState>You don't have access to any section yet. Ask the admin to add one for you.</EmptyState>
+        {loaded && visible.length === 0 ? (
+          <div className="mt-10">
+            <EmptyState>You don&apos;t have access to any section yet. Ask the admin to add one for you.</EmptyState>
+          </div>
         ) : (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {visible.map((section) => (
+          <div className="mt-12 grid grid-cols-1 gap-4 md:grid-cols-2">
+            {visible.map((section, i) => (
               <Link
                 key={section.key}
                 href={SECTION_HREF[section.key]}
-                className="card flex min-h-36 flex-col justify-between px-5 py-5 transition-colors hover:border-ink-300"
+                className="group relative flex min-h-[15rem] flex-col justify-between overflow-hidden bg-block px-8 py-8 text-on-block transition-colors hover:bg-block-hover"
               >
-                <p className="text-lg font-semibold text-ink-950">{section.label}</p>
-                <p className="mt-3 text-sm text-ink-500">{section.description}</p>
+                {/* Thin line-art accent, as on the website's green panels. */}
+                <svg className="pointer-events-none absolute -right-6 -top-6 h-40 w-40 opacity-25" viewBox="0 0 100 100" fill="none" stroke="currentColor" strokeWidth="0.6" aria-hidden="true">
+                  <line x1="0" y1="100" x2="100" y2="0" />
+                  <line x1="30" y1="100" x2="100" y2="30" />
+                  <circle cx="100" cy="0" r="38" />
+                </svg>
+                <div>
+                  <p className="font-display text-[11px] font-semibold uppercase tracking-[0.16em] opacity-80">{String(i + 1).padStart(2, "0")}</p>
+                  <h2 className="heading-serif mt-3 text-[2.6rem] leading-none">{section.label}</h2>
+                </div>
+                <div className="mt-6 flex items-end justify-between gap-6">
+                  <p className="max-w-sm text-[14px] leading-relaxed opacity-90">{section.description}</p>
+                  <span className="shrink-0 border border-current px-3 py-1.5 font-display text-[13px] transition-colors group-hover:bg-on-block group-hover:text-block">
+                    Open →
+                  </span>
+                </div>
               </Link>
             ))}
           </div>
