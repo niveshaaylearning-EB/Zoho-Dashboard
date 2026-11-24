@@ -7,10 +7,13 @@ import { requireAuth } from "../middleware/auth.js";
 import { env } from "../config/env.js";
 import { SECTION_KEYS } from "@crm/shared";
 import { sendEmail } from "../integrations/authMessaging.js";
+import { emailField, phoneField } from "../lib/authFields.js";
+import { logAudit } from "../services/jobService.js";
 
 /**
  * The admin's (ADMIN_EMAIL — and only them) view of who can sign in: approve or reject access
- * requests, change someone's role, or remove their access. Roles given here never include ADMIN,
+ * requests, give someone access directly (no request needed), change someone's role, or remove
+ * their access. Roles given here never include ADMIN,
  * so the admin stays the only person who can let anyone else in.
  */
 export const accessRequestsRouter = Router();
@@ -58,6 +61,53 @@ accessRequestsRouter.get(
       .from(users)
       .orderBy(desc(users.createdAt));
     res.json({ users: rows, adminEmail: env.ADMIN_EMAIL });
+  }),
+);
+
+// Gives someone access directly, without them requesting it: they can sign in straight away with
+// their email (code by email and WhatsApp). Same email-domain and number rules as a request.
+accessRequestsRouter.post(
+  "/add",
+  asyncHandler(async (req, res) => {
+    const input = z
+      .object({
+        name: z.string().trim().min(2, "Enter their full name").max(120),
+        email: emailField,
+        phone: phoneField,
+        role: z.enum(ASSIGNABLE_ROLES),
+        sections: sectionsField,
+      })
+      .parse(req.body);
+    if (input.email === env.ADMIN_EMAIL) throw new HttpError(400, "That's the admin account — it always has access.");
+    const [existing] = await db.select().from(users).where(eq(users.email, input.email)).limit(1);
+    if (existing?.status === "APPROVED") throw new HttpError(409, `${input.email} already has access — change their sections or role below.`);
+    const values = {
+      name: input.name,
+      whatsappPhone: input.phone,
+      role: input.role,
+      sections: input.sections,
+      status: "APPROVED",
+      approvedBy: req.user!.id,
+      approvedAt: new Date(),
+    };
+    // A pending or rejected person is simply given access, with the details entered here.
+    if (existing) await db.update(users).set(values).where(eq(users.id, existing.id));
+    else await db.insert(users).values({ email: input.email, ...values });
+    await logAudit({ userId: req.user!.id, action: "ACCESS_ADD_DIRECT", entityType: "user", entityId: input.email, details: { role: input.role, sections: input.sections } });
+    sendEmail(
+      input.email,
+      "You now have access to the Niveshaay dashboard",
+      `Hello ${input.name},
+
+You've been given access to the Niveshaay dashboard.
+
+` +
+        `Sign in with your email — you'll get a login code by email and on WhatsApp (${input.phone}):
+${env.WEB_ORIGIN}/login
+
+— NIA Tech Team`,
+    ).catch((err) => console.error("[access] welcome email failed:", err));
+    res.json({ ok: true });
   }),
 );
 

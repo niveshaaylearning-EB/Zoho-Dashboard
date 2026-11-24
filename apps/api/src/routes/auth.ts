@@ -8,6 +8,7 @@ import { asyncHandler, HttpError } from "../lib/asyncHandler.js";
 import { requireAuth, sectionsFor, signToken, type AuthUser } from "../middleware/auth.js";
 import { env } from "../config/env.js";
 import { issueAuthCode, verifyAuthCode } from "../services/authCodeService.js";
+import { emailField, phoneField } from "../lib/authFields.js";
 import { sendEmail, sendLoginCodeEmail, sendWhatsappCode } from "../integrations/authMessaging.js";
 
 /**
@@ -21,24 +22,6 @@ import { sendEmail, sendLoginCodeEmail, sendWhatsappCode } from "../integrations
 export const authRouter = Router();
 
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
-
-const emailField = z
-  .string()
-  .trim()
-  .toLowerCase()
-  .email("Enter a valid email address")
-  .refine((e) => e.endsWith(`@${env.ALLOWED_EMAIL_DOMAIN}`), `Only @${env.ALLOWED_EMAIL_DOMAIN} email addresses can sign in`);
-
-// Accepts "+919876543210", "919876543210" or a bare 10-digit Indian number ("98765 43210").
-const phoneField = z
-  .string()
-  .transform((raw) => {
-    const digits = raw.replace(/[^\d+]/g, "");
-    if (/^\d{10}$/.test(digits)) return `+91${digits}`;
-    if (/^91\d{10}$/.test(digits)) return `+${digits}`;
-    return digits;
-  })
-  .refine((p) => /^\+\d{8,15}$/.test(p), "Enter a valid WhatsApp number, e.g. 98765 43210 or +919876543210");
 
 const codeField = z.string().trim().regex(/^\d{6}$/, "Enter the 6-digit code");
 

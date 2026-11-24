@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { SECTIONS } from "@crm/shared";
 import { api, ApiError } from "@/lib/apiClient";
 import { NavBar } from "@/components/NavBar";
-import { Banner, Button, EmptyState, PageHeader, Section } from "@/components/ui";
+import { Banner, Button, EmptyState, Field, PageHeader, Section } from "@/components/ui";
 
 interface ManagedUser {
   id: string;
@@ -58,6 +58,27 @@ export default function AccessRequestsPage() {
   const [sectionChoice, setSectionChoice] = useState<Record<string, string[]>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  // "Give access directly" form — for people the admin lets in without a request.
+  const emptyNew = { name: "", email: "", phone: "", role: "VIEWER", sections: [] as string[] };
+  const [newUser, setNewUser] = useState(emptyNew);
+  const [adding, setAdding] = useState(false);
+
+  async function addDirectly() {
+    setAdding(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await api.post("/api/access-requests/add", newUser);
+      setNotice(`${newUser.name} can now sign in with ${newUser.email.trim().toLowerCase()} — they've been emailed a link.`);
+      setNewUser(emptyNew);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "That didn't work — try again");
+    } finally {
+      setAdding(false);
+    }
+  }
 
   async function load() {
     const data = await api.get<{ users: ManagedUser[]; adminEmail: string }>("/api/access-requests");
@@ -90,9 +111,59 @@ export default function AccessRequestsPage() {
     <div>
       <NavBar />
       <main className="page-shell max-w-4xl">
-        <PageHeader title="Access requests" description="Everyone except you has to request access first. Approve them here and choose which sections they can open and what they can do." />
+        <PageHeader
+          title="Access requests"
+          description="People can request access themselves and wait for your approval, or you can give someone access directly. Either way, choose which sections they can open and what they can do."
+        />
 
         {error && <Banner>{error}</Banner>}
+        {notice && <Banner tone="success">{notice}</Banner>}
+
+        <Section title="Give access directly">
+          <p className="mb-4 text-xs text-ink-500">
+            For someone who hasn&apos;t requested access. They can sign in straight away with their email; the login code goes to their email and this WhatsApp number.
+          </p>
+          <form
+            className="flex flex-col gap-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              addDirectly();
+            }}
+          >
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Field label="Full name">
+                <input className="field-input" value={newUser.name} onChange={(e) => setNewUser((u) => ({ ...u, name: e.target.value }))} autoComplete="off" />
+              </Field>
+              <Field label="Work email">
+                <input className="field-input" type="email" placeholder="name@niveshaay.com" value={newUser.email} onChange={(e) => setNewUser((u) => ({ ...u, email: e.target.value }))} autoComplete="off" />
+              </Field>
+              <Field label="WhatsApp number">
+                <input className="field-input" type="tel" placeholder="98765 43210" value={newUser.phone} onChange={(e) => setNewUser((u) => ({ ...u, phone: e.target.value }))} autoComplete="off" />
+              </Field>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <SectionPicker value={newUser.sections} onChange={(next) => setNewUser((u) => ({ ...u, sections: next }))} />
+              <div className="flex items-center gap-2">
+                <select className="field-input w-auto" value={newUser.role} onChange={(e) => setNewUser((u) => ({ ...u, role: e.target.value }))}>
+                  {ROLES.map((r) => (
+                    <option key={r.value} value={r.value}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  variant="primary"
+                  type="submit"
+                  busy={adding}
+                  disabled={!newUser.name.trim() || !newUser.email.trim() || !newUser.phone.trim() || !newUser.sections.length}
+                  title={newUser.sections.length ? undefined : "Tick at least one section first"}
+                >
+                  Give access
+                </Button>
+              </div>
+            </div>
+          </form>
+        </Section>
 
         <Section title={`Waiting for approval${pending.length ? ` (${pending.length})` : ""}`}>
           {users && pending.length === 0 ? (
