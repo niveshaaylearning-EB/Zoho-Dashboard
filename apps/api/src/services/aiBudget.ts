@@ -1,14 +1,16 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { db, aiUsage, aiBudgetMonths } from "@crm/db";
+import { db, aiUsage, aiBudgetMonths, appSettings } from "@crm/db";
 import { env } from "../config/env.js";
 import { sendEmail } from "../integrations/authMessaging.js";
 
 /**
- * Monthly Claude budget (the Anthropic key is postpaid). Each calendar month in India time starts
- * at AI_MONTHLY_CAP_INR on Claude. At 80% the admin gets a heads-up email; at 100% Claude pauses
+ * Monthly Claude budget (the Anthropic key is postpaid), shared by every section. Each calendar month
+ * in India time starts on Claude at the default monthly limit — set by the admin on the AI budget
+ * page (stored in app_settings), falling back to AI_MONTHLY_CAP_INR. At 80% the admin gets a heads-up email; at 100% Claude pauses
  * (Gemini handles everything) and the admin is asked to choose on the AI budget page: keep using
  * Claude with a new cap for the rest of the month (asked again if that's reached too), or switch
- * to Gemini until the month ends. Next month starts fresh at AI_MONTHLY_CAP_INR on Claude.
+ * to Gemini until the month ends. Next month starts fresh at the default limit on Claude. The admin
+ * can also change this month's limit or the default at any time.
  *
  * The check happens before each call, so one call in flight can take spend slightly past the cap
  * (a few rupees at most — a single call costs ₹2–5).
@@ -33,8 +35,19 @@ function formatInr(n: number): string {
   return `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
 }
 
+const DEFAULT_CAP_KEY = "ai_monthly_cap_inr";
+
+/** The limit every new month starts at: the admin's setting, else AI_MONTHLY_CAP_INR. */
+export async function getDefaultCapInr(): Promise<number> {
+  const [row] = await db.select().from(appSettings).where(eq(appSettings.key, DEFAULT_CAP_KEY)).limit(1);
+  const n = Number(row?.value);
+  return row && Number.isFinite(n) && n > 0 ? n : env.AI_MONTHLY_CAP_INR;
+}
+
 async function getOrCreateMonth(month = currentMonth()) {
-  await db.insert(aiBudgetMonths).values({ month, capInr: env.AI_MONTHLY_CAP_INR, mode: "CLAUDE" }).onConflictDoNothing();
+  const [existing] = await db.select().from(aiBudgetMonths).where(eq(aiBudgetMonths.month, month)).limit(1);
+  if (existing) return existing;
+  await db.insert(aiBudgetMonths).values({ month, capInr: await getDefaultCapInr(), mode: "CLAUDE" }).onConflictDoNothing();
   const [row] = await db.select().from(aiBudgetMonths).where(eq(aiBudgetMonths.month, month)).limit(1);
   return row;
 }
@@ -55,7 +68,7 @@ export async function getBudgetStatus() {
     capInr: month.capInr,
     spentInr,
     mode: month.mode as BudgetMode,
-    defaultCapInr: env.AI_MONTHLY_CAP_INR,
+    defaultCapInr: await getDefaultCapInr(),
     model: env.CLAUDE_MODEL,
     claudeConfigured: Boolean(env.ANTHROPIC_API_KEY),
   };
@@ -76,13 +89,14 @@ async function checkThresholds(month: string) {
       .where(and(eq(aiBudgetMonths.month, month), eq(aiBudgetMonths.mode, "CLAUDE")))
       .returning();
     if (flipped.length > 0) {
+      const nextMonthCap = await getDefaultCapInr();
       sendEmail(
         env.ADMIN_EMAIL,
         `Claude budget reached: ${formatInr(spent)} of ${formatInr(row.capInr)}`,
         `This month's Claude spend has reached ${formatInr(spent)}, the ${formatInr(row.capInr)} limit.\n\n` +
           `Claude is paused and Gemini is handling stock cards and content checks for now. Choose what to do ` +
           `for the rest of the month — keep using Claude with a new limit, or stay on Gemini until the month ends:\n` +
-          `${budgetPageUrl()}\n\nNext month starts again at ${formatInr(env.AI_MONTHLY_CAP_INR)} on Claude.`,
+          `${budgetPageUrl()}\n\nNext month starts again at ${formatInr(nextMonthCap)} on Claude.`,
       ).catch((err) => console.error("[ai-budget] cap alert email failed:", err));
     }
     return;
@@ -147,4 +161,34 @@ export async function decideBudget(action: "CONTINUE" | "GEMINI", newCapInr: num
     .update(aiBudgetMonths)
     .set({ mode: "CLAUDE", capInr: newCapInr, alertedNearAt: null, alertedCapAt: null, updatedBy: userId, updatedAt: new Date() })
     .where(eq(aiBudgetMonths.month, row.month));
+}
+
+/** Admin: change this month's limit at any time. Raising it clears the alerts already sent (they
+ * fire again for the new limit) and resumes Claude if it was paused; staying on Gemini is kept. */
+export async function setMonthCap(newCapInr: number, userId: string) {
+  const row = await getOrCreateMonth();
+  const spent = await monthSpendInr(row.month);
+  if (newCapInr <= spent) {
+    throw new Error(`This month's limit has to be more than what's been spent so far (${formatInr(spent)}).`);
+  }
+  const raised = newCapInr > row.capInr;
+  await db
+    .update(aiBudgetMonths)
+    .set({
+      capInr: newCapInr,
+      mode: row.mode === "PAUSED" ? "CLAUDE" : row.mode,
+      ...(raised || row.mode === "PAUSED" ? { alertedNearAt: null, alertedCapAt: null } : {}),
+      updatedBy: userId,
+      updatedAt: new Date(),
+    })
+    .where(eq(aiBudgetMonths.month, row.month));
+  await checkThresholds(row.month);
+}
+
+/** Admin: the limit every new month starts at. */
+export async function setDefaultCap(capInr: number, userId: string) {
+  await db
+    .insert(appSettings)
+    .values({ key: DEFAULT_CAP_KEY, value: capInr, updatedBy: userId })
+    .onConflictDoUpdate({ target: appSettings.key, set: { value: capInr, updatedBy: userId, updatedAt: new Date() } });
 }

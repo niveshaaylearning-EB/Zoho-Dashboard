@@ -120,6 +120,13 @@
       "when": 1795510729162,
       "tag": "0016_expo",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1795516597738,
+      "tag": "0017_app_settings",
+      "breakpoints": true
     }
   ]
 }

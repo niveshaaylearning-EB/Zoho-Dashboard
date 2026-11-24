@@ -28,6 +28,35 @@ export default function AiBudgetPage() {
   const [newCap, setNewCap] = useState("");
   const [busy, setBusy] = useState<"continue" | "gemini" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const [monthCap, setMonthCap] = useState("");
+  const [defaultCap, setDefaultCap] = useState("");
+  const [savingLimits, setSavingLimits] = useState(false);
+
+  useEffect(() => {
+    if (!status) return;
+    setMonthCap(String(Math.round(status.capInr)));
+    setDefaultCap(String(Math.round(status.defaultCapInr)));
+  }, [status]);
+
+  async function saveLimits() {
+    if (!status) return;
+    setSavingLimits(true);
+    setError(null);
+    setSaved(null);
+    try {
+      const body: Record<string, number> = {};
+      if (Number(monthCap) !== Math.round(status.capInr)) body.monthCapInr = Number(monthCap);
+      if (Number(defaultCap) !== Math.round(status.defaultCapInr)) body.defaultCapInr = Number(defaultCap);
+      if (!Object.keys(body).length) return;
+      setStatus(await api.put<BudgetStatus>("/api/ai-budget/limits", body));
+      setSaved("Limits saved.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "That didn't work — try again");
+    } finally {
+      setSavingLimits(false);
+    }
+  }
 
   useEffect(() => {
     api
@@ -59,10 +88,11 @@ export default function AiBudgetPage() {
       <main className="page-shell max-w-2xl">
         <PageHeader
           title="AI budget"
-          description="Claude reads the rebalance PDFs and checks content before approval. Its spend is capped each month; Gemini (free) takes over when it isn't used."
+          description="One monthly Claude limit for the whole dashboard — Communication, Email tracker, Distributor and Expo. Gemini (free) takes over when Claude isn't used."
         />
 
         {error && <Banner>{error}</Banner>}
+        {saved && <Banner tone="success">{saved}</Banner>}
 
         {status && (
           <>
@@ -85,6 +115,29 @@ export default function AiBudgetPage() {
                 <p className="text-xs text-ink-400">
                   Resets on the 1st: every new month starts at {inr(status.defaultCapInr)} on Claude.
                 </p>
+              </div>
+            </Section>
+
+
+            <Section title="Limits">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label={`This month's limit (₹)`} hint={`Applies now, for the rest of ${monthLabel(status.month)}. Must be more than ${inr(status.spentInr)} spent so far.`}>
+                  <input type="number" min={Math.ceil(status.spentInr) + 1} className="field-input" value={monthCap} onChange={(e) => setMonthCap(e.target.value)} />
+                </Field>
+                <Field label="Every new month starts at (₹)" hint="Used from the 1st of each month.">
+                  <input type="number" min={1} className="field-input" value={defaultCap} onChange={(e) => setDefaultCap(e.target.value)} />
+                </Field>
+              </div>
+              <div className="mt-4 flex items-center gap-3">
+                <Button
+                  variant="primary"
+                  busy={savingLimits}
+                  disabled={!(Number(monthCap) > 0 && Number(defaultCap) > 0) || (Number(monthCap) === Math.round(status.capInr) && Number(defaultCap) === Math.round(status.defaultCapInr))}
+                  onClick={saveLimits}
+                >
+                  Save limits
+                </Button>
+                <span className="text-xs text-ink-400">Alerts come at 80% and 100% of this month&apos;s limit.</span>
               </div>
             </Section>
 
