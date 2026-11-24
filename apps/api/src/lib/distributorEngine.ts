@@ -14,7 +14,7 @@ import { superviseEngine } from "./engineSupervisor.js";
  * Data lives in services/distributor/data (SQLite database + uploaded/exported files).
  */
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../services/distributor");
-const DATA = path.join(ROOT, "data");
+const DATA = env.DISTRIBUTOR_DATA_DIR || path.join(ROOT, "data");
 
 function findServerJs(dir: string): string | null {
   if (!fs.existsSync(dir)) return null;
@@ -48,6 +48,7 @@ export function startDistributorEngine() {
     // One worker: the engine runs its job runner and scheduler as threads inside this process.
     args: ["-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", String(env.DISTRIBUTOR_API_PORT), "--workers", "1"],
     cwd: path.join(ROOT, "backend"),
+    envPrefix: "DISTRIBUTOR_ENV_",
     env: {
       TRUSTED_PROXY_SECRET: env.DISTRIBUTOR_SECRET,
       DATABASE_URL: `sqlite:///${path.join(DATA, "distributor.db").split(path.sep).join("/")}`,

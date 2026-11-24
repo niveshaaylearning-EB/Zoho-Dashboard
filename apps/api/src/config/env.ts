@@ -86,6 +86,10 @@ const envSchema = z.object({
   DISTRIBUTOR_API_PORT: z.coerce.number().default(8100),
   DISTRIBUTOR_WEB_PORT: z.coerce.number().default(3100),
   DISTRIBUTOR_SECRET: z.string().default(""),
+  // Where each engine keeps its data. Empty = its folder in this repo (services/*/data), which is
+  // what local development uses; on a server, point these at a persistent volume.
+  EMAIL_TRACKER_DATA_DIR: z.string().default(""),
+  DISTRIBUTOR_DATA_DIR: z.string().default(""),
   // Claude is the primary model for stock-card extraction and the content check; Gemini is the
   // backup (Claude unavailable/declined) and takes over when the monthly budget is reached — see
   // services/aiBudget.ts. Postpaid key, so spend is capped: AI_MONTHLY_CAP_INR per calendar month

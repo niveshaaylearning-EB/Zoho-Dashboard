@@ -1,0 +1,59 @@
+# The Niveshaay app server: the API plus the Email tracker and Distributor engines, which it starts
+# and supervises (lib/engineSupervisor.ts). Only the API's ports are exposed: 4000 (the app's API)
+# and 4001 (the public email-content links Zoho fetches). The engines listen on 127.0.0.1 inside
+# the container and are never reachable from outside it.
+#
+# Build from the repository root:  docker build -f apps/api/Dockerfile --build-arg MAIN_APP_URL=https://<web address> .
+#
+# Playwright's image: Node 22 plus Chromium and its system libraries (the API screenshots
+# rebalance PDFs). The Playwright version must match the one in package-lock.json.
+FROM mcr.microsoft.com/playwright:v1.62.1-noble
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 python3-venv python3-pip \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# ---- API and its workspace packages ----
+COPY package.json package-lock.json ./
+COPY packages/shared/package.json packages/shared/
+COPY packages/db/package.json packages/db/
+COPY apps/api/package.json apps/api/
+COPY apps/web/package.json apps/web/
+RUN npm ci --no-audit --no-fund
+COPY packages packages
+COPY apps/api apps/api
+RUN npm run build --workspace packages/shared \
+ && npm run build --workspace packages/db \
+ && npm run build --workspace apps/api
+
+# ---- Email tracker engine (Python) ----
+COPY services/email-tracker services/email-tracker
+RUN python3 -m venv /opt/email-tracker \
+ && /opt/email-tracker/bin/pip install --no-cache-dir -r services/email-tracker/requirements.txt
+ENV PYTHON_BIN=/opt/email-tracker/bin/python
+
+# ---- Distributor engine: Python server + screens built for embedding ----
+COPY services/distributor services/distributor
+RUN python3 -m venv services/distributor/backend/.venv \
+ && services/distributor/backend/.venv/bin/pip install --no-cache-dir -r services/distributor/backend/requirements.txt
+# Where the Distributor's "please sign in" sends people: the app's web address.
+ARG MAIN_APP_URL=http://localhost:3000
+RUN cd services/distributor/frontend \
+ && npm ci --no-audit --no-fund \
+ && MAIN_APP_URL=$MAIN_APP_URL npm run build:embedded
+
+ENV NODE_ENV=production \
+    EMAIL_TRACKER_DATA_DIR=/data/email-tracker \
+    DISTRIBUTOR_DATA_DIR=/data/distributor \
+    AUTO_TUNNEL=false \
+    TEMPLATE_SYNC_INTERVAL_MINUTES=0
+
+# /data must be a persistent volume: the Email tracker's mailbox sign-in and history, and the
+# Distributor's database and files.
+VOLUME ["/data"]
+EXPOSE 4000 4001
+
+# Apply any new database migrations, then start the API (which starts the engines).
+CMD ["sh", "-c", "node packages/db/dist/migrate.js && node apps/api/dist/server.js"]

@@ -23,6 +23,7 @@ export function startEmailTrackerEngine() {
     command: env.PYTHON_BIN,
     args: ["-u", "main.py"],
     cwd: ENGINE_DIR,
+    envPrefix: "EMAIL_TRACKER_ENV_",
     env: {
       PORT: String(env.EMAIL_TRACKER_PORT),
       BIND_HOST: "127.0.0.1",
@@ -33,6 +34,8 @@ export function startEmailTrackerEngine() {
       INTERNAL_SECRET: env.INTERNAL_SECRET,
       ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY,
       SORTER_ENABLED: env.EMAIL_TRACKER_SORTER_ENABLED ? "1" : "0",
+      // Sign-in cache, sorter progress, and the tracker's record/dashboard files (DATA_DIR/tracker).
+      ...(env.EMAIL_TRACKER_DATA_DIR ? { DATA_DIR: env.EMAIL_TRACKER_DATA_DIR } : {}),
     },
   });
 }

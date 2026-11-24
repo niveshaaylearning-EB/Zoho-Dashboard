@@ -1,0 +1,13 @@
+# Never send local data, secrets or builds into an image.
+**/node_modules
+**/.next
+**/dist
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/*.tsbuildinfo
+**/.env
+**/.env.local
+services/email-tracker/data
+services/distributor/data
+.git

@@ -20,3 +20,6 @@ services/distributor/frontend/.next/
 services/**/__pycache__/
 services/**/.pytest_cache/
 services/distributor/frontend/tsconfig.tsbuildinfo
+
+# Generated server settings (contain secrets)
+deploy/
