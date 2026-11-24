@@ -74,7 +74,8 @@ def tag_new(tracker_data, state):
     out_file.parent.mkdir(parents=True, exist_ok=True)
     done = 0
     for i in range(0, len(todo), BATCH):
-        if spend["usd"] >= budget:
+        # Behind the Niveshaay app its shared ₹ limit is the only money limit; standalone, our own.
+        if not shared_budget.is_shared() and spend["usd"] >= budget:
             log.warning("Tagging paused: this month's estimate $%.2f reached ENRICH_MONTHLY_USD $%g", spend["usd"], budget)
             break
         if not shared_budget.claude_allowed():

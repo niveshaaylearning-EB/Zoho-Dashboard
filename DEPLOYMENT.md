@@ -114,6 +114,9 @@ Then restart the `api` service so the engines start on their data.
 ## 7. After go-live — important
 
 - **Remove `DATA_IMPORT_ENABLED`** from the `api` service's Environment and redeploy.
+- **Sign-in rate limits:** they're set up for Easypanel's proxy out of the box (one proxy in front).
+  If the domain is also behind Cloudflare's proxy (orange cloud), add `TRUST_PROXY=2` to the `api`
+  service's Environment and redeploy, so limits count each visitor rather than Cloudflare.
 - **Stop the copy on Jay's PC for good** (don't run `npm run dev` there against live data). Two copies
   would sort every email twice and double the Claude cost.
 - If the mailbox sign-in ever expires (logs say `Not signed in`), open the `api` service console and run:

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { BackButton } from "@/components/BackButton";
 import { api } from "@/lib/apiClient";
 import type { AuthUser } from "@/lib/types";
 
@@ -49,7 +50,7 @@ export function NavBar() {
         setUser(data.user);
         // A WhatsApp number is compulsory (login codes go there too). Accounts from before it was
         // collected at access-request time add it once, on their profile, before anything else.
-        if (!data.user.whatsappPhone && pathname !== "/profile") router.replace("/profile");
+        if ((!data.user.whatsappPhone || !data.user.phoneVerified) && pathname !== "/profile") router.replace("/profile");
         // A section page opened without that section (typed URL, old bookmark): back to home.
         // Convenience only — the section's API already refuses to return any of its data.
         const section = sectionOf(pathname ?? "/");
@@ -81,6 +82,7 @@ export function NavBar() {
     <header className="border-b border-ink-150 bg-surface">
       <div className="mx-auto flex min-h-14 max-w-[1440px] flex-wrap items-center justify-between gap-y-1.5 px-6 py-2">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+          <BackButton />
           <Link href="/" className="flex items-center gap-2">
             <span className="flex h-5 w-5 items-center justify-center rounded-[5px] bg-accent-500 text-[10px] font-semibold text-white">
               N

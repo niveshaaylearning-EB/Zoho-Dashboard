@@ -62,8 +62,17 @@ export async function sendLoginCodeEmail(to: string, code: string): Promise<void
   await sendEmail(
     to,
     `Niveshaay Login Code: ${code}`,
-    `Hello,\n\nYour Niveshaay Communication Control Center login code is:\n\n    ${code}\n\n` +
+    `Hello,\n\nYour Niveshaay dashboard login code is:\n\n    ${code}\n\n` +
       `This code expires in 10 minutes.\nIf you didn't request this, ignore this email.\n\n— NIA Tech Team`,
+  );
+}
+
+export async function sendEmailVerifyCode(to: string, code: string): Promise<void> {
+  await sendEmail(
+    to,
+    `Niveshaay: confirm your email (${code})`,
+    `Hello,\n\nUse this code to confirm your email for your Niveshaay dashboard access request:\n\n    ${code}\n\n` +
+      `This code expires in 10 minutes.\nIf you didn't request access, ignore this email.\n\n— NIA Tech Team`,
   );
 }
 

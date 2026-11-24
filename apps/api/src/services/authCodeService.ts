@@ -3,7 +3,7 @@ import { and, desc, eq, gt, isNull } from "drizzle-orm";
 import { db, authCodes } from "@crm/db";
 import { env } from "../config/env.js";
 
-export type AuthCodePurpose = "LOGIN" | "PHONE_VERIFY";
+export type AuthCodePurpose = "LOGIN" | "EMAIL_VERIFY" | "PHONE_VERIFY";
 
 const CODE_TTL_MS = 10 * 60 * 1000;
 const MAX_ATTEMPTS = 5;

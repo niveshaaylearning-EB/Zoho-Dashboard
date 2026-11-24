@@ -2,28 +2,49 @@ import { Router, type Response } from "express";
 import jwt from "jsonwebtoken";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import { z } from "zod";
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { db, users, sessions } from "@crm/db";
 import { asyncHandler, HttpError } from "../lib/asyncHandler.js";
 import { requireAuth, sectionsFor, signToken, type AuthUser } from "../middleware/auth.js";
 import { env } from "../config/env.js";
 import { issueAuthCode, verifyAuthCode } from "../services/authCodeService.js";
 import { emailField, phoneField } from "../lib/authFields.js";
-import { sendEmail, sendLoginCodeEmail, sendWhatsappCode } from "../integrations/authMessaging.js";
+import { sendEmail, sendEmailVerifyCode, sendLoginCodeEmail, sendWhatsappCode } from "../integrations/authMessaging.js";
 
 /**
  * Sign-in, modelled on the PF performance dashboard: no passwords — an approved
- * @ALLOWED_EMAIL_DOMAIN user enters their email and gets a 6-digit code by email AND WhatsApp.
- * Everyone except ADMIN_EMAIL first requests access (name + email + a WhatsApp number verified
- * with a WhatsApp code) and can only sign in once the admin approves it. Name and WhatsApp number
- * are saved with the request and never asked for again; a user with no number on file (accounts
- * from before this) adds one once, from their profile, right after signing in.
+ * @ALLOWED_EMAIL_DOMAIN user enters their email and gets a 6-digit code by email, and by WhatsApp
+ * once their number is verified. Everyone except ADMIN_EMAIL either requests access — full name,
+ * then their email confirmed with an email code, then their WhatsApp number confirmed with a
+ * WhatsApp code — and waits for the admin's approval, or is added directly by the admin (whose
+ * typed-in number isn't trusted until the person confirms it after their first sign-in).
+ * One email and one WhatsApp number per person. Sign-in answers the same way whether or not an
+ * email has an account, so it can't be used to find out who does.
  */
 export const authRouter = Router();
 
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 const codeField = z.string().trim().regex(/^\d{6}$/, "Enter the 6-digit code");
+
+/** Whether another account (a different email) already uses this WhatsApp number. */
+export async function phoneTaken(phone: string, exceptEmail: string): Promise<boolean> {
+  const [other] = await db.select({ id: users.id }).from(users).where(and(eq(users.whatsappPhone, phone), ne(users.email, exceptEmail))).limit(1);
+  return Boolean(other);
+}
+export const PHONE_TAKEN = "This WhatsApp number is already used by another account — each person needs their own number.";
+
+// Proof (for 30 minutes) that whoever is requesting access confirmed this email with its code.
+const signEmailProof = (email: string) => jwt.sign({ email, purpose: "request-access-email" }, env.JWT_SECRET, { expiresIn: "30m" });
+function readEmailProof(token: string): string {
+  try {
+    const p = jwt.verify(token, env.JWT_SECRET) as { email?: string; purpose?: string };
+    if (p.purpose === "request-access-email" && p.email) return p.email;
+  } catch {
+    /* expired or forged: fall through */
+  }
+  throw new HttpError(400, "Your email confirmation has expired — confirm your email again.");
+}
 
 // Sending a code costs real email/WhatsApp messages, so it's capped per IP + email; checking one
 // is capped separately (each code also allows only 5 wrong guesses — see authCodeService).
@@ -34,6 +55,16 @@ const sendCodeLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Too many codes requested — please wait a few minutes and try again." },
+});
+// Across all emails from one network address: stops anyone cycling through addresses to send
+// codes (each costs a message) or to probe who has an account.
+const sendCodeIpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  keyGenerator: (req) => ipKeyGenerator(req.ip ?? ""),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many codes requested from this network — please wait a few minutes and try again." },
 });
 const verifyLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -77,36 +108,43 @@ function maskPhone(phone: string): string {
 
 // ── Sign in ───────────────────────────────────────────────────────────────────
 
+// Always the same answer, whether or not the email has an account, so this can't be used to
+// find out who does. Codes go to the email, and to WhatsApp only once that number is verified.
+const LOGIN_CODE_MESSAGE = "If this email has access, a login code is on its way — by email, and on WhatsApp if a confirmed number is on file.";
+
 authRouter.post(
   "/login/request-code",
+  sendCodeIpLimiter,
   sendCodeLimiter,
   asyncHandler(async (req, res) => {
     const { email } = z.object({ email: emailField }).parse(req.body);
     await ensureAdminAccount(email);
 
     const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
-    if (!user) throw new HttpError(404, "No account with this email yet — request access first.");
-    if (user.status === "PENDING") throw new HttpError(403, "Your access request is waiting for approval. You'll get an email once it's approved.");
-    if (user.status !== "APPROVED") throw new HttpError(403, "Access for this email hasn't been approved. Contact the admin.");
-
-    const code = await issueAuthCode(email, "LOGIN");
-    const sent: string[] = [];
-    const [emailResult, whatsappResult] = await Promise.allSettled([
-      sendLoginCodeEmail(email, code),
-      user.whatsappPhone ? sendWhatsappCode(user.whatsappPhone, code) : Promise.reject(new Error("no number on file")),
-    ]);
-    if (emailResult.status === "fulfilled") sent.push("email");
-    else console.error(`[auth] login code email to ${email} failed:`, emailResult.reason);
-    if (whatsappResult.status === "fulfilled") sent.push(`WhatsApp (${maskPhone(user.whatsappPhone!)})`);
-    else if (user.whatsappPhone) console.error(`[auth] login code WhatsApp to ${email} failed:`, whatsappResult.reason);
-
-    if (sent.length === 0) {
-      // Never shown on screen (that would let anyone sign in as anyone) — only in the server log,
-      // so whoever runs the server can still get the admin in if both channels are down.
-      console.error(`[auth] could not deliver login code for ${email} by any channel. Code: ${code}`);
-      throw new HttpError(502, "Couldn't send your login code right now — please try again in a minute.");
+    if (user?.status === "PENDING") {
+      // Told in their own inbox, never on screen.
+      sendEmail(
+        email,
+        "Your Niveshaay access request is still waiting",
+        `Hello ${user.name},\n\nSomeone (hopefully you) tried to sign in with this email. Your access request is still waiting for the admin's approval — you'll get an email once it's approved.\n\n— NIA Tech Team`,
+      ).catch((err) => console.error(`[auth] pending notice to ${email} failed:`, err));
     }
-    res.json({ sentVia: sent });
+    if (user?.status === "APPROVED") {
+      const code = await issueAuthCode(email, "LOGIN");
+      const viaWhatsapp = Boolean(user.whatsappPhone && user.phoneVerifiedAt);
+      const [emailResult, whatsappResult] = await Promise.allSettled([
+        sendLoginCodeEmail(email, code),
+        viaWhatsapp ? sendWhatsappCode(user.whatsappPhone!, code) : Promise.resolve(),
+      ]);
+      if (emailResult.status === "rejected") console.error(`[auth] login code email to ${email} failed:`, emailResult.reason);
+      if (whatsappResult.status === "rejected") console.error(`[auth] login code WhatsApp to ${email} failed:`, whatsappResult.reason);
+      if (emailResult.status === "rejected" && (!viaWhatsapp || whatsappResult.status === "rejected")) {
+        // Never shown on screen — only in the server log, so whoever runs the server can still get
+        // the admin in if every channel is down.
+        console.error(`[auth] could not deliver login code for ${email} by any channel. Code: ${code}`);
+      }
+    }
+    res.json({ message: LOGIN_CODE_MESSAGE });
   }),
 );
 
@@ -126,13 +164,56 @@ authRouter.post(
 
 // ── Request access ────────────────────────────────────────────────────────────
 
+// Step 1: an email → a code to that inbox (proves they own it). An email that already has access
+// gets a "just sign in" note instead — the screen answers the same either way.
 authRouter.post(
-  "/request-access/send-phone-code",
+  "/request-access/send-email-code",
+  sendCodeIpLimiter,
   sendCodeLimiter,
   asyncHandler(async (req, res) => {
-    const { email, phone } = z.object({ email: emailField, phone: phoneField }).parse(req.body);
+    const { email } = z.object({ email: emailField }).parse(req.body);
     const [existing] = await db.select().from(users).where(eq(users.email, email)).limit(1);
-    if (existing?.status === "APPROVED") throw new HttpError(409, "This email already has access — just sign in.");
+    if (existing?.status === "APPROVED" || email === env.ADMIN_EMAIL) {
+      sendEmail(
+        email,
+        "You already have Niveshaay access",
+        `Hello,\n\nSomeone (hopefully you) asked for access with this email, but it already has access. Just sign in:\n${env.WEB_ORIGIN}/login\n\n— NIA Tech Team`,
+      ).catch((err) => console.error(`[auth] already-has-access note to ${email} failed:`, err));
+    } else {
+      const code = await issueAuthCode(email, "EMAIL_VERIFY");
+      try {
+        await sendEmailVerifyCode(email, code);
+      } catch (err) {
+        console.error(`[auth] email verify code to ${email} failed:`, err);
+        throw new HttpError(502, "Couldn't send the email code right now — please try again in a minute.");
+      }
+    }
+    res.json({ message: "We've emailed a 6-digit code to that address." });
+  }),
+);
+
+// Step 2: the email code → a short-lived proof that the email is theirs, for the next steps.
+authRouter.post(
+  "/request-access/verify-email",
+  verifyLimiter,
+  asyncHandler(async (req, res) => {
+    const { email, code } = z.object({ email: emailField, code: codeField }).parse(req.body);
+    if (!(await verifyAuthCode(email, "EMAIL_VERIFY", code))) {
+      throw new HttpError(400, "The email code is wrong or has expired — send a new one.");
+    }
+    res.json({ emailProof: signEmailProof(email) });
+  }),
+);
+
+// Step 3: WhatsApp number → a code on WhatsApp. Only once the email is confirmed.
+authRouter.post(
+  "/request-access/send-phone-code",
+  sendCodeIpLimiter,
+  sendCodeLimiter,
+  asyncHandler(async (req, res) => {
+    const { emailProof, phone } = z.object({ emailProof: z.string().min(10), phone: phoneField }).parse(req.body);
+    const email = readEmailProof(emailProof);
+    if (await phoneTaken(phone, email)) throw new HttpError(409, PHONE_TAKEN);
     const code = await issueAuthCode(email, "PHONE_VERIFY", phone);
     try {
       await sendWhatsappCode(phone, code);
@@ -144,46 +225,41 @@ authRouter.post(
   }),
 );
 
+// Step 4: the WhatsApp code → the request goes to the admin for approval.
 authRouter.post(
   "/request-access",
   verifyLimiter,
   asyncHandler(async (req, res) => {
     const input = z
       .object({
-        name: z.string().trim().min(2, "Enter your full name"),
-        email: emailField,
+        name: z.string().trim().min(2, "Enter your full name").max(120),
+        emailProof: z.string().min(10),
         phone: phoneField,
         phoneCode: codeField,
       })
       .parse(req.body);
+    const email = readEmailProof(input.emailProof);
 
-    const [existing] = await db.select().from(users).where(eq(users.email, input.email)).limit(1);
+    const [existing] = await db.select().from(users).where(eq(users.email, email)).limit(1);
     if (existing?.status === "APPROVED") throw new HttpError(409, "This email already has access — just sign in.");
-    if (!(await verifyAuthCode(input.email, "PHONE_VERIFY", input.phoneCode, input.phone))) {
+    if (await phoneTaken(input.phone, email)) throw new HttpError(409, PHONE_TAKEN);
+    if (!(await verifyAuthCode(email, "PHONE_VERIFY", input.phoneCode, input.phone))) {
       throw new HttpError(400, "The WhatsApp code is wrong or has expired — send a new one.");
     }
 
+    const values = { name: input.name, whatsappPhone: input.phone, phoneVerifiedAt: new Date(), status: "PENDING" };
     if (existing) {
       // A rejected or still-pending request can be re-submitted; it goes back to waiting.
-      await db
-        .update(users)
-        .set({ name: input.name, whatsappPhone: input.phone, status: "PENDING" })
-        .where(eq(users.id, existing.id));
+      await db.update(users).set(values).where(eq(users.id, existing.id));
     } else {
-      await db.insert(users).values({
-        email: input.email,
-        name: input.name,
-        whatsappPhone: input.phone,
-        role: "VIEWER",
-        status: "PENDING",
-      });
+      await db.insert(users).values({ email, role: "VIEWER", ...values });
     }
 
     sendEmail(
       env.ADMIN_EMAIL,
       `Access request: ${input.name}`,
-      `${input.name} (${input.email}, WhatsApp ${input.phone}) has requested access to the Niveshaay ` +
-        `Communication Control Center.\n\nApprove or reject it under "Access requests" after signing in:\n${env.WEB_ORIGIN}/access-requests`,
+      `${input.name} (${email}, WhatsApp ${input.phone} — email and WhatsApp both confirmed) has requested access to the ` +
+        `Niveshaay dashboard.\n\nApprove or reject it under "Access requests" after signing in:\n${env.WEB_ORIGIN}/access-requests`,
     ).catch((err) => console.error("[auth] admin notification email failed:", err));
 
     res.json({ ok: true });
@@ -226,6 +302,7 @@ authRouter.get(
         ...req.user,
         name: user?.name ?? req.user!.name,
         whatsappPhone: user?.whatsappPhone ?? null,
+        phoneVerified: Boolean(user?.whatsappPhone && user?.phoneVerifiedAt),
         // Only ADMIN_EMAIL is the admin — the ADMIN role alone doesn't grant it (nobody else can
         // be given that role, and this keeps one source of truth).
         isAdmin: req.user!.email === env.ADMIN_EMAIL,
@@ -252,6 +329,7 @@ authRouter.post(
   sendCodeLimiter,
   asyncHandler(async (req, res) => {
     const { phone } = z.object({ phone: phoneField }).parse(req.body);
+    if (await phoneTaken(phone, req.user!.email)) throw new HttpError(409, PHONE_TAKEN);
     const code = await issueAuthCode(req.user!.email, "PHONE_VERIFY", phone);
     try {
       await sendWhatsappCode(phone, code);
@@ -272,7 +350,8 @@ authRouter.post(
     if (!(await verifyAuthCode(req.user!.email, "PHONE_VERIFY", code, phone))) {
       throw new HttpError(400, "That code is wrong or has expired — send a new one.");
     }
-    await db.update(users).set({ whatsappPhone: phone }).where(eq(users.id, req.user!.id));
+    if (await phoneTaken(phone, req.user!.email)) throw new HttpError(409, PHONE_TAKEN);
+    await db.update(users).set({ whatsappPhone: phone, phoneVerifiedAt: new Date() }).where(eq(users.id, req.user!.id));
     res.json({ whatsappPhone: phone });
   }),
 );

@@ -3,7 +3,7 @@
 When this engine runs behind the Niveshaay app, MAIN_APP_URL and INTERNAL_SECRET are set: before
 each Claude call it asks whether Claude may be used this month, and afterwards reports the real
 token counts so the app can price them and count them against the shared cap. Run on its own
-(neither set), both functions do nothing and the engine's own USD budgets still apply.
+(neither set), both functions do nothing and the engine's own USD budgets apply instead.
 
 If the app can't be reached, Claude is NOT used (the email is still sorted to Queries and flagged,
 and tagging waits) — spend is never left unaccounted for.
@@ -14,6 +14,12 @@ import os
 import urllib.request
 
 log = logging.getLogger("shared_budget")
+
+
+def is_shared():
+    """True when running behind the Niveshaay app: then its one monthly ₹ limit (set by the admin on
+    the AI budget page) is the only money limit — this engine's own USD budgets don't apply."""
+    return _enabled()
 
 
 def _enabled():

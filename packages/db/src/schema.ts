@@ -38,8 +38,11 @@ export const users = pgTable("users", {
   // PENDING until the admin (ADMIN_EMAIL) approves a self-requested account; only APPROVED users
   // can sign in. Existing accounts default to APPROVED.
   status: text("status").notNull().default("APPROVED"),
-  // International format, e.g. +919876543210 — verified with a WhatsApp code before it's saved.
+  // International format, e.g. +919876543210. One number per person (unique index below).
   whatsappPhone: text("whatsapp_phone"),
+  // When the person proved they own whatsappPhone with a WhatsApp code. Login codes go to WhatsApp
+  // only once this is set — a number typed in by the admin isn't trusted until then.
+  phoneVerifiedAt: timestamp("phone_verified_at", { withTimezone: true }),
   // Home-page sections this user may open (SECTION_KEYS in @crm/shared) — set by the admin when
   // approving access. The admin (ADMIN_EMAIL) always has every section regardless of this list.
   sections: jsonb("sections").$type<string[]>().notNull().default(["COMMUNICATION"]),

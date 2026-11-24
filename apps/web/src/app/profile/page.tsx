@@ -29,6 +29,8 @@ export default function ProfilePage() {
     const data = await api.get<{ user: AuthUser }>("/api/auth/me");
     setUser(data.user);
     setName(data.user.name);
+    // A number the admin typed in is pre-filled, so confirming it is one click.
+    if (data.user.whatsappPhone && !data.user.phoneVerified) setPhone((p) => p || data.user.whatsappPhone!);
   }
 
   useEffect(() => {
@@ -64,7 +66,7 @@ export default function ProfilePage() {
 
   const savePhone = () =>
     run("phone", async () => {
-      const wasRequiredStep = !user?.whatsappPhone;
+      const wasRequiredStep = !user?.whatsappPhone || !user?.phoneVerified;
       await api.post("/api/auth/me/phone", { phone, code });
       // First-time number (the compulsory step right after signing in): done — carry on to the
       // home page. Changing an existing number stays here and confirms it instead.
@@ -80,6 +82,8 @@ export default function ProfilePage() {
     });
 
   const phoneMissing = user !== null && !user.whatsappPhone;
+  // Added by the admin: the number is on file but hasn't been confirmed by its owner yet.
+  const phoneUnconfirmed = user !== null && !!user.whatsappPhone && !user.phoneVerified;
 
   return (
     <div>
@@ -89,6 +93,11 @@ export default function ProfilePage() {
 
         {phoneMissing && (
           <Banner>Add your WhatsApp number to continue — login codes are sent there as well as to your email.</Banner>
+        )}
+        {phoneUnconfirmed && (
+          <Banner>
+            Confirm your WhatsApp number to continue: send yourself a code below (or enter a different number). Until then, login codes only come by email.
+          </Banner>
         )}
         {error && <Banner>{error}</Banner>}
         {notice && <Banner tone="success">{notice}</Banner>}
@@ -120,12 +129,13 @@ export default function ProfilePage() {
                   {user.whatsappPhone ? (
                     <>
                       Current number: <strong className="text-ink-900">{user.whatsappPhone}</strong>
+                      {!user.phoneVerified && <span className="ml-1 text-gold-600">(not confirmed yet)</span>}
                     </>
                   ) : (
                     "No number on file yet."
                   )}
                 </p>
-                <Field label={user.whatsappPhone ? "New number" : "Number"} hint="We'll send a code on WhatsApp to confirm it.">
+                <Field label={user.whatsappPhone && user.phoneVerified ? "New number" : "Number"} hint="We'll send a code on WhatsApp to confirm it.">
                   <div className="flex gap-2">
                     <input
                       type="tel"

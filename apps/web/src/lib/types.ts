@@ -96,6 +96,8 @@ export interface AuthUser {
   role: string;
   // From GET /api/auth/me — null until the user has added and verified a WhatsApp number.
   whatsappPhone?: string | null;
+  // False when the number was typed in by the admin and the person hasn't confirmed it yet.
+  phoneVerified?: boolean;
   // The one admin (ADMIN_EMAIL) who approves access requests.
   isAdmin?: boolean;
   // Home-page sections this user may open (SECTION_KEYS). Display only — the server checks every

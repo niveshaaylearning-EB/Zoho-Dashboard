@@ -1,4 +1,5 @@
 import { sha256 } from "./util.js";
+import { PrivateAddressError, safeFetch } from "./netguard.js";
 
 /**
  * Reads public web pages for Expo — politely and only where allowed (blueprint §3, §22): obeys
@@ -72,7 +73,7 @@ async function allowedByRobots(u: URL): Promise<boolean> {
   if (!entry || Date.now() - entry.at > 6 * 3600_000) {
     let rules: { allow: boolean; path: string }[] | null = null;
     try {
-      const res = await fetch(`${u.origin}/robots.txt`, { headers: { "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(8000), redirect: "follow" });
+      const res = await safeFetch(`${u.origin}/robots.txt`, { headers: { "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(8000) });
       if (res.ok) rules = parseRobots((await res.text()).slice(0, 200_000));
       // 401/403 on robots.txt: treat the whole site as off limits.
       else if (res.status === 401 || res.status === 403) rules = [{ allow: false, path: "/" }];
@@ -158,6 +159,7 @@ export async function fetchPage(rawUrl: string): Promise<FetchedPage> {
   try {
     return await fetchPageOnce(rawUrl);
   } catch (err) {
+    if (err instanceof PrivateAddressError) throw new PageBlockedError((err as Error).message);
     if (err instanceof PageBlockedError || /answered \d|Not a web page|Only web pages/.test((err as Error).message)) throw err;
     await new Promise((r) => setTimeout(r, 2000));
     return fetchPageOnce(rawUrl);
@@ -169,9 +171,9 @@ async function fetchPageOnce(rawUrl: string): Promise<FetchedPage> {
   if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("Only web pages can be read");
   if (!(await allowedByRobots(u))) throw new PageBlockedError("This site's robots.txt asks bots not to read this page");
 
-  const res = await fetch(u, {
+  // safeFetch refuses private/internal addresses and checks every redirect too.
+  const res = await safeFetch(u, {
     headers: { "User-Agent": USER_AGENT, Accept: "text/html,application/xhtml+xml,application/rss+xml,application/xml;q=0.9,*/*;q=0.5" },
-    redirect: "follow",
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (res.status === 401 || res.status === 403) throw new PageBlockedError(`The site refused access (${res.status})`);

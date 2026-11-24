@@ -8,6 +8,7 @@ import { env } from "../config/env.js";
 import { SECTION_KEYS } from "@crm/shared";
 import { sendEmail } from "../integrations/authMessaging.js";
 import { emailField, phoneField } from "../lib/authFields.js";
+import { PHONE_TAKEN, phoneTaken } from "./auth.js";
 import { logAudit } from "../services/jobService.js";
 
 /**
@@ -54,6 +55,7 @@ accessRequestsRouter.get(
         role: users.role,
         status: users.status,
         whatsappPhone: users.whatsappPhone,
+        phoneVerifiedAt: users.phoneVerifiedAt,
         sections: users.sections,
         createdAt: users.createdAt,
         approvedAt: users.approvedAt,
@@ -80,10 +82,13 @@ accessRequestsRouter.post(
       .parse(req.body);
     if (input.email === env.ADMIN_EMAIL) throw new HttpError(400, "That's the admin account — it always has access.");
     const [existing] = await db.select().from(users).where(eq(users.email, input.email)).limit(1);
-    if (existing?.status === "APPROVED") throw new HttpError(409, `${input.email} already has access — change their sections or role below.`);
+    if (existing?.status === "APPROVED") throw new HttpError(409, `${input.email} already has access — change their sections, role or number below.`);
+    if (await phoneTaken(input.phone, input.email)) throw new HttpError(409, PHONE_TAKEN);
     const values = {
       name: input.name,
       whatsappPhone: input.phone,
+      // Typed in by the admin, so not trusted for login codes until the person confirms it.
+      phoneVerifiedAt: null,
       role: input.role,
       sections: input.sections,
       status: "APPROVED",
@@ -97,15 +102,10 @@ accessRequestsRouter.post(
     sendEmail(
       input.email,
       "You now have access to the Niveshaay dashboard",
-      `Hello ${input.name},
-
-You've been given access to the Niveshaay dashboard.
-
-` +
-        `Sign in with your email — you'll get a login code by email and on WhatsApp (${input.phone}):
-${env.WEB_ORIGIN}/login
-
-— NIA Tech Team`,
+      `Hello ${input.name},\n\nYou've been given access to the Niveshaay dashboard.\n\n` +
+        `Sign in with your email — your login code comes by email. After your first sign-in you'll confirm ` +
+        `your WhatsApp number (${input.phone}) with a code, and codes come there too from then on:\n` +
+        `${env.WEB_ORIGIN}/login\n\n— NIA Tech Team`,
     ).catch((err) => console.error("[access] welcome email failed:", err));
     res.json({ ok: true });
   }),
@@ -123,9 +123,24 @@ accessRequestsRouter.post(
     sendEmail(
       user.email,
       "Your Niveshaay access is approved",
-      `Hello ${user.name},\n\nYour access to the Niveshaay Communication Control Center has been approved.\n\n` +
+      `Hello ${user.name},\n\nYour access to the Niveshaay dashboard has been approved.\n\n` +
         `Sign in with your email — you'll get a login code by email and WhatsApp:\n${env.WEB_ORIGIN}/login\n\n— NIA Tech Team`,
     ).catch((err) => console.error("[access] approval email failed:", err));
+    res.json({ ok: true });
+  }),
+);
+
+// Changes someone's WhatsApp number. Like a number the admin types in when adding someone, it gets
+// no login codes until the person confirms it with a WhatsApp code after signing in.
+accessRequestsRouter.post(
+  "/:id/phone",
+  asyncHandler(async (req, res) => {
+    const { phone } = z.object({ phone: phoneField }).parse(req.body);
+    const user = await getUserOr404(req.params.id);
+    if (user.whatsappPhone === phone) return res.json({ ok: true });
+    if (await phoneTaken(phone, user.email)) throw new HttpError(409, PHONE_TAKEN);
+    await db.update(users).set({ whatsappPhone: phone, phoneVerifiedAt: null }).where(eq(users.id, user.id));
+    await logAudit({ userId: req.user!.id, action: "ACCESS_PHONE_CHANGE", entityType: "user", entityId: user.id, details: { from: user.whatsappPhone, to: phone } });
     res.json({ ok: true });
   }),
 );

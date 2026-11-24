@@ -13,6 +13,7 @@ interface ManagedUser {
   role: string;
   status: "PENDING" | "APPROVED" | "REJECTED";
   whatsappPhone: string | null;
+  phoneVerifiedAt: string | null;
   sections: string[];
   createdAt: string;
   approvedAt: string | null;
@@ -63,6 +64,8 @@ export default function AccessRequestsPage() {
   const emptyNew = { name: "", email: "", phone: "", role: "VIEWER", sections: [] as string[] };
   const [newUser, setNewUser] = useState(emptyNew);
   const [adding, setAdding] = useState(false);
+  // Inline "Edit number" for someone who already has access.
+  const [editingPhone, setEditingPhone] = useState<{ id: string; phone: string } | null>(null);
 
   async function addDirectly() {
     setAdding(true);
@@ -90,14 +93,16 @@ export default function AccessRequestsPage() {
     load().catch((err) => setError(err instanceof ApiError ? err.message : "Couldn't load access requests"));
   }, []);
 
-  async function act(id: string, path: string, body?: unknown) {
+  async function act(id: string, path: string, body?: unknown): Promise<boolean> {
     setBusyId(id);
     setError(null);
     try {
       await api.post(`/api/access-requests/${id}/${path}`, body);
       await load();
+      return true;
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "That didn't work — try again");
+      return false;
     } finally {
       setBusyId(null);
     }
@@ -223,7 +228,42 @@ export default function AccessRequestsPage() {
                   </p>
                   <p className="text-xs text-ink-500">
                     {u.email} · WhatsApp {u.whatsappPhone ?? "not added yet"}
+                    {u.whatsappPhone && !u.phoneVerifiedAt && (
+                      <span className="ml-1 text-gold-600" title="Codes go to this number only after they confirm it once, after signing in">
+                        (not confirmed yet)
+                      </span>
+                    )}
+                    {u.email !== adminEmail && editingPhone?.id !== u.id && (
+                      <button type="button" className="ml-2 text-accent-600 hover:underline" onClick={() => setEditingPhone({ id: u.id, phone: u.whatsappPhone ?? "" })}>
+                        Edit number
+                      </button>
+                    )}
                   </p>
+                  {editingPhone?.id === u.id && (
+                    <form
+                      className="mt-1.5 flex items-center gap-2"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        act(u.id, "phone", { phone: editingPhone.phone }).then((ok) => ok && setEditingPhone(null));
+                      }}
+                    >
+                      <input
+                        type="tel"
+                        className="field-input w-48 py-1"
+                        value={editingPhone.phone}
+                        onChange={(e) => setEditingPhone({ id: u.id, phone: e.target.value })}
+                        placeholder="98765 43210"
+                        autoFocus
+                      />
+                      <Button type="submit" busy={busyId === u.id} disabled={!editingPhone.phone.trim()}>
+                        Save
+                      </Button>
+                      <Button type="button" variant="ghost" onClick={() => setEditingPhone(null)}>
+                        Cancel
+                      </Button>
+                      <span className="text-xs text-ink-400">They&apos;ll confirm it with a WhatsApp code after signing in.</span>
+                    </form>
+                  )}
                   {u.email === adminEmail ? (
                     <p className="mt-1 text-xs text-ink-400">All sections</p>
                   ) : (

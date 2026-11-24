@@ -250,7 +250,8 @@ def over_budget(spend):
     """Why Claude should not be called right now, or None."""
     if spend["day_calls"] >= DAILY_LIMIT:
         return f"daily limit of {DAILY_LIMIT} reached"
-    if spend["month_usd"] >= MONTHLY_BUDGET_USD:
+    # Behind the Niveshaay app its shared ₹ limit is the only money limit; standalone, our own.
+    if not shared_budget.is_shared() and spend["month_usd"] >= MONTHLY_BUDGET_USD:
         return f"monthly budget of ${MONTHLY_BUDGET_USD:g} reached"
     if not shared_budget.claude_allowed():
         return "the Niveshaay app's shared monthly AI budget is reached (or couldn't be checked)"
@@ -341,8 +342,9 @@ def run(dry_run=False, since=None, max_messages=None):
     state["last_run"] = datetime.now(timezone.utc).isoformat()
     state["spend"] = spend
     store.save_state(state)
-    log.info("Sorted: %s | Claude this month: %s calls, about $%.2f of $%g budget",
-             counts, spend.get("month_calls", 0), spend["month_usd"], MONTHLY_BUDGET_USD)
+    log.info("Sorted: %s | Claude this month: %s calls, about $%.2f %s",
+             counts, spend.get("month_calls", 0), spend["month_usd"],
+             "(counted in the app's shared monthly AI limit)" if shared_budget.is_shared() else f"of ${MONTHLY_BUDGET_USD:g} budget")
     return counts
 
 

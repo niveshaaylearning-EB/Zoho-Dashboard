@@ -81,7 +81,10 @@ def _quote_supported(quote: str, corpus: str) -> bool:
 
 def classify_with_claude(db: Session, org: Organization) -> bool:
     s = get_settings()
-    if not s.anthropic_api_key or not usage.within_budget(db, "anthropic", s.llm_daily_budget_usd):
+    if not s.anthropic_api_key:
+        return False
+    # Behind the Niveshaay app its shared monthly ₹ limit is the only money limit; standalone, our own.
+    if not shared_budget.is_shared() and not usage.within_budget(db, "anthropic", s.llm_daily_budget_usd):
         return False
     # Behind the Niveshaay app: also within its shared monthly AI budget (else: free rules fallback).
     if not shared_budget.claude_allowed():

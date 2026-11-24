@@ -22,6 +22,12 @@ import { requireAuth, requireSection } from "./middleware/auth.js";
 export function createApp() {
   const app = express();
 
+  // Behind Easypanel's proxy every request arrives from the proxy's address; trusting exactly that
+  // many hops makes req.ip each visitor's real address (for the sign-in rate limits) without
+  // letting anyone fake it with their own X-Forwarded-For header.
+  const trustProxy = env.TRUST_PROXY ?? (process.env.NODE_ENV === "production" ? "1" : "false");
+  if (trustProxy !== "false") app.set("trust proxy", /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy);
+
   app.use(cors({ origin: env.WEB_ORIGIN, credentials: true }));
   app.use(cookieParser());
 

@@ -38,7 +38,7 @@ function SignIn({ onRequestAccess }: { onRequestAccess: () => void }) {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
-  const [sentVia, setSentVia] = useState<string[] | null>(null);
+  const [sentMessage, setSentMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -56,8 +56,8 @@ function SignIn({ onRequestAccess }: { onRequestAccess: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      const data = await api.post<{ sentVia: string[] }>("/api/auth/login/request-code", { email });
-      setSentVia(data.sentVia);
+      const data = await api.post<{ message: string }>("/api/auth/login/request-code", { email });
+      setSentMessage(data.message);
       setCode("");
     } catch (err) {
       setError(errorMessage(err, "Couldn't send a login code"));
@@ -85,7 +85,7 @@ function SignIn({ onRequestAccess }: { onRequestAccess: () => void }) {
     }
   }
 
-  if (!sentVia) {
+  if (!sentMessage) {
     return (
       <form onSubmit={requestCode} className="space-y-4">
         <Field label="Work email">
@@ -116,7 +116,7 @@ function SignIn({ onRequestAccess }: { onRequestAccess: () => void }) {
   return (
     <form onSubmit={verify} className="space-y-4">
       <p className="text-sm text-ink-600">
-        We sent a 6-digit code to <strong className="text-ink-900">{email}</strong> by {sentVia.join(" and ")}.
+        {sentMessage} <span className="text-ink-400">({email})</span>
       </p>
       <Field label="Login code">
         <input
@@ -135,7 +135,7 @@ function SignIn({ onRequestAccess }: { onRequestAccess: () => void }) {
         Sign in
       </Button>
       <div className="flex justify-between text-xs">
-        <button type="button" onClick={() => { setSentVia(null); setError(null); }} className="text-ink-500 hover:text-ink-900">
+        <button type="button" onClick={() => { setSentMessage(null); setError(null); }} className="text-ink-500 hover:text-ink-900">
           Use a different email
         </button>
         <button type="button" onClick={() => requestCode()} disabled={busy} className="text-ink-500 hover:text-ink-900">
@@ -146,42 +146,76 @@ function SignIn({ onRequestAccess }: { onRequestAccess: () => void }) {
   );
 }
 
+// Request access, in order: full name + email → email code → WhatsApp number → WhatsApp code.
+// The email is confirmed first, so nobody can ask for access in someone else's name.
 function RequestAccess({ onBack }: { onBack: () => void }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [emailCodeSent, setEmailCodeSent] = useState(false);
+  const [emailCode, setEmailCode] = useState("");
+  const [emailProof, setEmailProof] = useState<string | null>(null);
   const [phone, setPhone] = useState("");
   const [phoneCode, setPhoneCode] = useState("");
   const [codeSentTo, setCodeSentTo] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"code" | "submit" | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
 
-  async function sendPhoneCode() {
-    setBusy("code");
+  async function step(key: string, fn: () => Promise<void>, fallback: string) {
+    setBusy(key);
     setError(null);
     try {
-      const data = await api.post<{ sentTo: string }>("/api/auth/request-access/send-phone-code", { email, phone });
-      setCodeSentTo(data.sentTo);
+      await fn();
     } catch (err) {
-      setError(errorMessage(err, "Couldn't send the WhatsApp code"));
+      setError(errorMessage(err, fallback));
     } finally {
       setBusy(null);
     }
   }
 
-  async function submit(e: React.FormEvent) {
+  const sendEmailCode = () =>
+    step(
+      "email-code",
+      async () => {
+        await api.post("/api/auth/request-access/send-email-code", { email });
+        setEmailCodeSent(true);
+        setEmailCode("");
+      },
+      "Couldn't send the email code",
+    );
+
+  const confirmEmail = () =>
+    step(
+      "email-verify",
+      async () => {
+        const data = await api.post<{ emailProof: string }>("/api/auth/request-access/verify-email", { email, code: emailCode });
+        setEmailProof(data.emailProof);
+      },
+      "Couldn't confirm your email",
+    );
+
+  const sendPhoneCode = () =>
+    step(
+      "phone-code",
+      async () => {
+        const data = await api.post<{ sentTo: string }>("/api/auth/request-access/send-phone-code", { emailProof, phone });
+        setCodeSentTo(data.sentTo);
+        setPhoneCode("");
+      },
+      "Couldn't send the WhatsApp code",
+    );
+
+  const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    setBusy("submit");
-    setError(null);
-    try {
-      await api.post("/api/auth/request-access", { name, email, phone, phoneCode });
-      setDone(true);
-    } catch (err) {
-      setError(errorMessage(err, "Couldn't submit your request"));
-    } finally {
-      setBusy(null);
-    }
-  }
+    step(
+      "submit",
+      async () => {
+        await api.post("/api/auth/request-access", { name, emailProof, phone, phoneCode });
+        setDone(true);
+      },
+      "Couldn't submit your request",
+    );
+  };
 
   if (done) {
     return (
@@ -194,66 +228,98 @@ function RequestAccess({ onBack }: { onBack: () => void }) {
     );
   }
 
+  const codeInput = (value: string, set: (v: string) => void) => (
+    <input
+      inputMode="numeric"
+      autoComplete="one-time-code"
+      maxLength={6}
+      value={value}
+      onChange={(e) => set(e.target.value.replace(/\D/g, ""))}
+      className="field-input tracking-[0.3em]"
+      autoFocus
+    />
+  );
+
   return (
     <form onSubmit={submit} className="space-y-4">
-      <p className="text-sm font-medium text-ink-900">Request access</p>
+      <div className="flex items-baseline justify-between">
+        <p className="text-sm font-medium text-ink-900">Request access</p>
+        <p className="text-xs text-ink-400">Step {emailProof ? 2 : 1} of 2</p>
+      </div>
+
+      {/* Step 1: name + email, confirmed with an email code */}
       <Field label="Full name">
-        <input value={name} onChange={(e) => setName(e.target.value)} className="field-input" autoComplete="name" required />
+        <input value={name} onChange={(e) => setName(e.target.value)} className="field-input" autoComplete="name" disabled={!!emailProof} required />
       </Field>
-      <Field label="Work email" hint="Must be an @niveshaay.com address.">
-        <input
-          type="email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          placeholder="you@niveshaay.com"
-          className="field-input"
-          autoComplete="email"
-          required
-        />
-      </Field>
-      <Field label="WhatsApp number" hint="Login codes are sent here too. We'll send a code to confirm it.">
+      <Field label="Work email" hint={emailProof ? "Confirmed ✓" : "Must be an @niveshaay.com address. We'll email you a code to confirm it."}>
         <div className="flex gap-2">
           <input
-            type="tel"
-            value={phone}
+            type="email"
+            value={email}
             onChange={(e) => {
-              setPhone(e.target.value);
-              setCodeSentTo(null);
+              setEmail(e.target.value);
+              setEmailCodeSent(false);
             }}
-            placeholder="98765 43210"
+            placeholder="you@niveshaay.com"
             className="field-input"
-            autoComplete="tel"
+            autoComplete="email"
+            disabled={!!emailProof}
             required
           />
-          <Button type="button" className="shrink-0 whitespace-nowrap" busy={busy === "code"} disabled={!email || !phone} onClick={sendPhoneCode}>
-            {codeSentTo ? "Resend" : "Send code"}
-          </Button>
+          {!emailProof && (
+            <Button type="button" className="shrink-0 whitespace-nowrap" busy={busy === "email-code"} disabled={name.trim().length < 2 || !email} onClick={sendEmailCode}>
+              {emailCodeSent ? "Resend" : "Send code"}
+            </Button>
+          )}
         </div>
       </Field>
-      {codeSentTo && (
-        <Field label="WhatsApp code" hint={`Sent to ${codeSentTo} on WhatsApp.`}>
-          <input
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            maxLength={6}
-            value={phoneCode}
-            onChange={(e) => setPhoneCode(e.target.value.replace(/\D/g, ""))}
-            className="field-input tracking-[0.3em]"
-            required
-          />
+      {emailCodeSent && !emailProof && (
+        <Field label="Email code" hint="Check your inbox for a 6-digit code.">
+          <div className="flex gap-2">
+            {codeInput(emailCode, setEmailCode)}
+            <Button type="button" variant="primary" className="shrink-0" busy={busy === "email-verify"} disabled={emailCode.length !== 6} onClick={confirmEmail}>
+              Confirm
+            </Button>
+          </div>
         </Field>
       )}
+
+      {/* Step 2: WhatsApp number, confirmed with a WhatsApp code — only once the email is confirmed */}
+      {emailProof && (
+        <>
+          <Field label="WhatsApp number" hint="Login codes are sent here too. Each person needs their own number.">
+            <div className="flex gap-2">
+              <input
+                type="tel"
+                value={phone}
+                onChange={(e) => {
+                  setPhone(e.target.value);
+                  setCodeSentTo(null);
+                }}
+                placeholder="98765 43210"
+                className="field-input"
+                autoComplete="tel"
+                required
+              />
+              <Button type="button" className="shrink-0 whitespace-nowrap" busy={busy === "phone-code"} disabled={!phone} onClick={sendPhoneCode}>
+                {codeSentTo ? "Resend" : "Send code"}
+              </Button>
+            </div>
+          </Field>
+          {codeSentTo && (
+            <Field label="WhatsApp code" hint={`Sent to ${codeSentTo} on WhatsApp.`}>
+              {codeInput(phoneCode, setPhoneCode)}
+            </Field>
+          )}
+        </>
+      )}
+
       {error && <Banner>{error}</Banner>}
-      <Button
-        type="submit"
-        variant="primary"
-        size="md"
-        busy={busy === "submit"}
-        disabled={!codeSentTo || phoneCode.length !== 6 || !name}
-        className="w-full"
-      >
-        Submit request
-      </Button>
+      {emailProof && (
+        <Button type="submit" variant="primary" size="md" busy={busy === "submit"} disabled={!codeSentTo || phoneCode.length !== 6 || name.trim().length < 2} className="w-full">
+          Submit request
+        </Button>
+      )}
       <p className="text-center text-xs text-ink-400">
         Already approved?{" "}
         <button type="button" onClick={onBack} className="font-medium text-accent-600 hover:underline">
