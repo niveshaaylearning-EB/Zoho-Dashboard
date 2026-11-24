@@ -90,10 +90,10 @@ export function EventExplorer({ product, title, description }: { product?: "equi
         <input className="field-input" placeholder="Audience (e.g. HNI, MFD)" value={filters.audience ?? ""} onChange={(e) => set("audience", e.target.value)} />
         {!product && (
           <select className="field-input" value={filters.product ?? ""} onChange={(e) => set("product", e.target.value)}>
-            <option value="">Score: overall</option>
-            <option value="equity">Score: equity basket</option>
-            <option value="aif">Score: AIF</option>
-            <option value="distribution">Score: distribution</option>
+            <option value="">Any product</option>
+            <option value="equity">Suits equity basket</option>
+            <option value="aif">Suits AIF</option>
+            <option value="distribution">Suits distribution</option>
           </select>
         )}
         <input className="field-input" type="number" min={0} max={100} placeholder="Min score" value={filters.minScore ?? ""} onChange={(e) => set("minScore", e.target.value)} />

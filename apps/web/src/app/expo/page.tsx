@@ -6,6 +6,7 @@ import { CATEGORY_LABELS, EventTable, ExpoShell, Kpi, PIPELINE_LABELS, RunningNo
 import type { ExpoEvent, ExpoRun } from "@/lib/expoTypes";
 
 interface Dashboard {
+  thresholds: { high: number; strong: number };
   kpis: Record<"upcoming30" | "upcoming90" | "upcoming180" | "newThisWeek" | "highPriority" | "equity" | "aif" | "distribution" | "unverified", number>;
   top: ExpoEvent[];
   deadlines: { id: string; name: string; registrationDeadline: string; city: string | null }[];
@@ -35,10 +36,10 @@ export default function ExpoDashboard() {
             <Kpi label="Next 90 days" value={k!.upcoming90} href="/expo/events" />
             <Kpi label="Next 180 days" value={k!.upcoming180} href="/expo/events" />
             <Kpi label="New this week" value={k!.newThisWeek} href="/expo/radar" />
-            <Kpi label="High priority" value={k!.highPriority} href="/expo/opportunities" tone="text-accent-500" />
-            <Kpi label="Strong for equity basket" value={k!.equity} href="/expo/opportunities" />
-            <Kpi label="Strong for AIF" value={k!.aif} href="/expo/aif" />
-            <Kpi label="Strong for distribution" value={k!.distribution} href="/expo/distributor" />
+            <Kpi label={`High priority (${data.thresholds.high}+)`} value={k!.highPriority} href="/expo/opportunities" tone="text-accent-500" />
+            <Kpi label={`Strong for equity basket (${data.thresholds.strong}+)`} value={k!.equity} href="/expo/events?product=equity&sort=equity" />
+            <Kpi label={`Strong for AIF (${data.thresholds.strong}+)`} value={k!.aif} href="/expo/aif" />
+            <Kpi label={`Strong for distribution (${data.thresholds.strong}+)`} value={k!.distribution} href="/expo/distributor" />
             <Kpi label="Unverified" value={k!.unverified} href="/expo/events?verification=UNVERIFIED" tone="text-gold-600" />
             <Kpi label="Last run" value={data.lastRun ? fmtWhen(data.lastRun.startedAt) : "Never"} href="/expo/runs" />
           </div>

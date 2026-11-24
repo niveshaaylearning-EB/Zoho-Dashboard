@@ -5,7 +5,7 @@ import { Suspense, useEffect, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { api } from "@/lib/apiClient";
 import { Banner, Button, EmptyState, Field, Section } from "@/components/ui";
-import { CATEGORY_LABELS, ExpoShell, PIPELINE_LABELS, PriorityPill, ScoreCell, VerificationBadge, fmtDate, fmtRange, fmtWhen, inr, useLoad } from "@/components/expo";
+import { CATEGORY_LABELS, ExpoShell, PIPELINE_LABELS, PriorityPill, ScoreCell, VerificationBadge, fmtDate, fmtRange, fmtWhen, inr, money, realProducts, useLoad } from "@/components/expo";
 import type { ExpoEvent, ProductScore } from "@/lib/expoTypes";
 
 interface Detail {
@@ -136,15 +136,21 @@ function EventDetail() {
   const days = e.startDate && e.endDate ? Math.max(1, (Date.parse(e.endDate) - Date.parse(e.startDate)) / 86400000 + 1) : 1;
   const people = num(costs.people) ?? ca.people;
   const localEvent = !!e.city && ca.originCity && e.city.toLowerCase() === ca.originCity.toLowerCase();
-  const est = {
-    participation: num(costs.participationFee) ?? (e.exhibitionPrice ?? e.ticketPrice ?? 0) * (e.exhibitionPrice ? 1 : people),
-    travel: num(costs.travel) ?? (localEvent ? 0 : ca.travelPerPersonInr * people),
-    hotel: num(costs.hotel) ?? (localEvent ? 0 : ca.hotelPerNightInr * days * people),
-    staff: num(costs.staff) ?? ca.staffPerDayInr * days * people,
+  // Quoted prices count only when they're in rupees; another currency is shown but not added up.
+  const rupees = !e.currency || e.currency.toUpperCase() === "INR";
+  const quoted = rupees ? (e.exhibitionPrice != null ? e.exhibitionPrice : e.ticketPrice != null ? e.ticketPrice * people : null) : null;
+  // Travel, hotel and staff are estimated only once their assumptions are set in Settings.
+  const assumptionsSet = Boolean(ca.originCity) && (ca.travelPerPersonInr > 0 || ca.hotelPerNightInr > 0 || ca.staffPerDayInr > 0);
+  const est: Record<string, number | null> = {
+    participation: num(costs.participationFee) ?? quoted,
+    travel: num(costs.travel) ?? (assumptionsSet ? (localEvent ? 0 : ca.travelPerPersonInr * people) : null),
+    hotel: num(costs.hotel) ?? (assumptionsSet ? (localEvent ? 0 : ca.hotelPerNightInr * days * people) : null),
+    staff: num(costs.staff) ?? (assumptionsSet ? ca.staffPerDayInr * days * people : null),
     collateral: num(costs.collateral) ?? 0,
     other: num(costs.other) ?? 0,
   };
-  const totalCost = Object.values(est).reduce((a, b) => a + b, 0);
+  const unknownParts = Object.entries(est).filter(([, v]) => v == null).map(([k]) => k);
+  const totalCost = Object.values(est).reduce<number>((a, b) => a + (b ?? 0), 0);
   const leads = num(roi.expectedLeads);
   const conv = num(roi.conversionPct);
   const value = num(roi.avgClientValueInr);
@@ -219,7 +225,7 @@ function EventDetail() {
             <Section title="Recommendation">
               <p className="text-base font-medium text-ink-950">{e.recommendation.verdict}</p>
               <p className="mt-1 text-sm text-ink-600">
-                For <b>{e.recommendation.products.join(", ") || "—"}</b> · take part as <b>{e.recommendation.participation.join(", ") || "—"}</b>
+                For <b>{realProducts(e.recommendation.products).join(", ") || "no clear product yet"}</b> · take part as <b>{e.recommendation.participation.join(", ") || "—"}</b>
               </p>
               <p className="mt-2 text-sm text-ink-700">Next: {e.recommendation.nextAction}</p>
               {e.recommendation.needsResearch && <p className="mt-2 text-xs text-gold-600">Needs more research before deciding.</p>}
@@ -387,9 +393,9 @@ function EventDetail() {
                   ["City / state", [e.city, e.state].filter(Boolean).join(", ")],
                   ["Registration deadline", e.registrationDeadline ? fmtDate(e.registrationDeadline) : null],
                   ["Expected attendance", e.expectedAttendance?.toLocaleString("en-IN")],
-                  ["Ticket", e.ticketPrice != null ? inr(e.ticketPrice) : null],
-                  ["Exhibition", e.exhibitionPrice != null ? inr(e.exhibitionPrice) : null],
-                  ["Sponsorship", e.sponsorshipPrice != null ? inr(e.sponsorshipPrice) : null],
+                  ["Ticket", e.ticketPrice != null ? money(e.ticketPrice, e.currency) : null],
+                  ["Exhibition", e.exhibitionPrice != null ? money(e.exhibitionPrice, e.currency) : null],
+                  ["Sponsorship", e.sponsorshipPrice != null ? money(e.sponsorshipPrice, e.currency) : null],
                   ["Status", e.eventStatus],
                 ].map(([k, v]) => (
                   <div key={k as string} className="flex gap-3">
@@ -440,9 +446,11 @@ function EventDetail() {
 
           {/* Costs & ROI */}
           <Section title="Costs and return">
-            <p className="mb-3 text-xs text-ink-400">
-              Blank fields use the quoted price from the event and the travel/hotel/staff assumptions in Settings
+            <p className="mb-3 text-xs text-ink-500">
+              Blank fields use the event&apos;s quoted rupee price and the travel/hotel/staff assumptions in Settings
               {ca.originCity ? ` (from ${ca.originCity})` : ""}. Type a number to override.
+              {!rupees && e.ticketPrice != null && ` The quoted price is in ${e.currency} (${money(e.ticketPrice, e.currency)}), so it isn't counted — enter the rupee cost if you know it.`}
+              {!assumptionsSet && " Travel, hotel and staff aren't estimated until their assumptions are set in Expo → Settings."}
             </p>
             <div className="grid gap-3 md:grid-cols-4">
               {(
@@ -456,13 +464,14 @@ function EventDetail() {
                   ["other", "Other", est.other],
                 ] as const
               ).map(([k, label, v]) => (
-                <Field key={k} label={label} hint={costs[k] ? "entered" : `est. ${k === "people" ? v : inr(v)}`}>
-                  <input className="field-input" type="number" min={0} value={costs[k] ?? ""} placeholder={String(Math.round(v))} onChange={(ev) => setCosts((c) => ({ ...c, [k]: ev.target.value }))} />
+                <Field key={k} label={label} hint={costs[k] ? "entered" : v == null ? "not known yet" : `est. ${k === "people" ? v : inr(v)}`}>
+                  <input className="field-input" type="number" min={0} value={costs[k] ?? ""} placeholder={v == null ? "?" : String(Math.round(v))} onChange={(ev) => setCosts((c) => ({ ...c, [k]: ev.target.value }))} />
                 </Field>
               ))}
               <div className="flex flex-col justify-end">
-                <p className="text-[11px] uppercase tracking-wider text-ink-400">Total</p>
+                <p className="text-[11px] uppercase tracking-wider text-ink-400">{unknownParts.length ? "Known so far" : "Total"}</p>
                 <p className="text-xl font-semibold text-ink-950">{inr(totalCost)}</p>
+                {!!unknownParts.length && <p className="text-xs text-gold-600">+ {unknownParts.length} cost{unknownParts.length > 1 ? "s" : ""} not known</p>}
               </div>
             </div>
             <div className="mt-4 grid gap-3 md:grid-cols-4">

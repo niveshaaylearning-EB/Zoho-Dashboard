@@ -85,6 +85,14 @@ export function fmtRange(start: string | null, end: string | null, fallback?: st
   return `${fmtDate(start)} – ${fmtDate(end)}`;
 }
 export const inr = (n: number | null | undefined) => (n == null ? "—" : `₹${Math.round(n).toLocaleString("en-IN")}`);
+/** A quoted price in its own currency (₹ only when it is rupees). */
+export function money(n: number | null | undefined, currency: string | null | undefined): string {
+  if (n == null) return "—";
+  const c = (currency || "INR").toUpperCase();
+  return c === "INR" ? inr(n) : `${c} ${n.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+}
+/** Recommended products, without the "Needs Research" flag (it isn't a product). */
+export const realProducts = (list: string[] | undefined) => (list ?? []).filter((p) => !/needs research/i.test(p));
 export const fmtWhen = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
 
 export const PIPELINE_LABELS: Record<string, string> = {
@@ -206,7 +214,8 @@ export function EventTable({ events, emphasis }: { events: ExpoEvent[]; emphasis
               <td className="max-w-[220px] py-2.5 pr-3 text-xs text-ink-600">
                 {e.recommendation ? (
                   <>
-                    <span className="font-medium text-ink-800">{e.recommendation.verdict}</span> · {e.recommendation.products.join(", ")}
+                    <span className="font-medium text-ink-800">{e.recommendation.verdict}</span> · {realProducts(e.recommendation.products).join(", ") || "No clear product yet"}
+                    {e.recommendation.needsResearch && <span className="text-gold-600"> · needs research</span>}
                     <p className="text-ink-400">{e.recommendation.participation.join(", ")}</p>
                   </>
                 ) : (

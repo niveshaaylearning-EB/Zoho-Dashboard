@@ -52,7 +52,12 @@ expoRouter.get(
   asyncHandler(async (_req, res) => {
     const cfg = await getExpoConfig();
     const today = todayIst();
-    const open = and(gte(expoEvents.startDate, today), sql`${expoEvents.pipelineStatus} not in ('REJECTED','NOT_RELEVANT','CANCELLED','ARCHIVED')`);
+    const live = sql`${expoEvents.pipelineStatus} not in ('REJECTED','NOT_RELEVANT','CANCELLED','ARCHIVED')`;
+    // Dated events from today on (for the "next N days" counts)…
+    const open = and(gte(expoEvents.startDate, today), live);
+    // …and every event that isn't over, including ones whose date isn't confirmed yet — an undated
+    // event can still be the best opportunity (or need verifying), so it must not drop out.
+    const active = and(or(isNull(expoEvents.startDate), gte(sql`coalesce(${expoEvents.endDate}, ${expoEvents.startDate})`, today)), live);
     const count = async (where: SQL | undefined) => (await db.select({ n: sql<number>`count(*)::int` }).from(expoEvents).where(where))[0].n;
     const scoreOf = (k: string) => sql<number>`coalesce((${expoEvents.scores}->${k}->>'score')::int, 0)`;
     const [upcoming30, upcoming90, upcoming180, newThisWeek, highPriority, equity, aif, distribution, unverified] = await Promise.all([
@@ -60,13 +65,13 @@ expoRouter.get(
       count(and(open, lte(expoEvents.startDate, addDays(today, 90)))),
       count(and(open, lte(expoEvents.startDate, addDays(today, 180)))),
       count(gte(expoEvents.firstDiscoveredAt, sql`now() - interval '7 days'`)),
-      count(and(open, gte(expoEvents.overallScore, cfg.bands.high))),
-      count(and(open, sql`${scoreOf("equity")} >= ${cfg.alerts.strongProduct}`)),
-      count(and(open, sql`${scoreOf("aif")} >= ${cfg.alerts.strongProduct}`)),
-      count(and(open, sql`${scoreOf("distribution")} >= ${cfg.alerts.strongProduct}`)),
-      count(and(open, eq(expoEvents.verificationStatus, "UNVERIFIED"))),
+      count(and(active, gte(expoEvents.overallScore, cfg.bands.high))),
+      count(and(active, sql`${scoreOf("equity")} >= ${cfg.alerts.strongProduct}`)),
+      count(and(active, sql`${scoreOf("aif")} >= ${cfg.alerts.strongProduct}`)),
+      count(and(active, sql`${scoreOf("distribution")} >= ${cfg.alerts.strongProduct}`)),
+      count(and(active, eq(expoEvents.verificationStatus, "UNVERIFIED"))),
     ]);
-    const top = await db.select().from(expoEvents).where(open).orderBy(desc(expoEvents.overallScore), asc(expoEvents.startDate)).limit(8);
+    const top = await db.select().from(expoEvents).where(and(active, isNotNull(expoEvents.overallScore))).orderBy(sql`${expoEvents.overallScore} desc nulls last`, sql`${expoEvents.startDate} asc nulls last`).limit(8);
     const deadlines = await db
       .select({ id: expoEvents.id, name: expoEvents.name, registrationDeadline: expoEvents.registrationDeadline, city: expoEvents.city })
       .from(expoEvents)
@@ -79,6 +84,7 @@ expoRouter.get(
     const [lastRun] = await db.select().from(expoRuns).orderBy(desc(expoRuns.startedAt)).limit(1);
     res.json({
       kpis: { upcoming30, upcoming90, upcoming180, newThisWeek, highPriority, equity, aif, distribution, unverified },
+      thresholds: { high: cfg.bands.high, strong: cfg.alerts.strongProduct },
       top,
       deadlines,
       byCity,
@@ -158,7 +164,9 @@ function listWhere(f: z.infer<typeof ListQuery>, goodFrom: number): SQL | undefi
   if (f.verification) c.push(inArray(expoEvents.verificationStatus, f.verification.split(",")));
   if (f.status) c.push(inArray(expoEvents.pipelineStatus, f.status.split(",")));
   if (f.participation) c.push(sql`${expoEvents.recommendation}->'participation' ? ${f.participation}`);
-  if (f.maxCost != null) c.push(sql`coalesce(${expoEvents.ticketPrice}, 0) <= ${f.maxCost}`);
+  // Rupee prices only (a price in another currency isn't comparable), and an unknown price isn't
+  // "within budget".
+  if (f.maxCost != null) c.push(sql`${expoEvents.ticketPrice} is not null and coalesce(upper(${expoEvents.currency}), 'INR') = 'INR' and ${expoEvents.ticketPrice} <= ${f.maxCost}`);
   if (f.from) c.push(gte(expoEvents.startDate, f.from));
   if (f.to) c.push(lte(expoEvents.startDate, f.to));
   if (f.includePast !== "true" && !f.from) c.push(or(isNull(expoEvents.startDate), gte(sql`coalesce(${expoEvents.endDate}, ${expoEvents.startDate})`, todayIst())));
