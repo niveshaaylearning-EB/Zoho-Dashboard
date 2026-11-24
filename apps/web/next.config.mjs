@@ -1,6 +1,15 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // Production image: a self-contained server with only the files it needs (apps/web/Dockerfile).
+  // The monorepo root is the tracing root so the shared workspace package is included.
+  output: "standalone",
+  experimental: {
+    outputFileTracingRoot: path.join(path.dirname(fileURLToPath(import.meta.url)), "../.."),
+  },
   transpilePackages: ["@crm/shared"],
   // Dev-mode-only: Next's on-demand-entries evicts compiled pages from memory after
   // ~60s of inactivity (default maxInactiveAge); recompiling one on the next request has been

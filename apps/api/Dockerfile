@@ -45,8 +45,9 @@ ENV PYTHON_BIN=/opt/email-tracker/bin/python
 COPY services/distributor services/distributor
 RUN python3 -m venv services/distributor/backend/.venv \
  && services/distributor/backend/.venv/bin/pip install --no-cache-dir -r services/distributor/backend/requirements.txt
-# Where the Distributor's "please sign in" sends people: the app's web address.
-ARG MAIN_APP_URL=http://localhost:3000
+# Where the Distributor's "please sign in" sends people: the app's web address. Required.
+ARG MAIN_APP_URL
+RUN test -n "$MAIN_APP_URL" || (echo "Set the build argument MAIN_APP_URL to the web app's https address" && exit 1)
 RUN cd services/distributor/frontend \
  && npm ci --no-audit --no-fund \
  && MAIN_APP_URL=$MAIN_APP_URL npm run build:embedded
@@ -56,6 +57,9 @@ ENV NODE_ENV=production \
     DISTRIBUTOR_DATA_DIR=/data/distributor \
     AUTO_TUNNEL=false \
     TEMPLATE_SYNC_INTERVAL_MINUTES=0
+
+# Easypanel (and Docker) restart the service if the API stops answering.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3   CMD curl -fsS http://127.0.0.1:4000/health || exit 1
 
 # /data must be a persistent volume: the Email tracker's mailbox sign-in and history, and the
 # Distributor's database and files.

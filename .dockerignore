@@ -1,4 +1,20 @@
-# Never send local data, secrets or builds into an image.
+# Keep secrets, client data and local builds out of every image. The images are built from the
+# repository root, so anything not listed here is sent to the build.
+
+# Client data and secrets: the data export for the move, generated server settings, env files.
+migration
+deploy
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+
+# Engine data (mailbox sign-in, client emails, Distributor database and files)
+services/email-tracker/data
+services/distributor/data
+
+# Local builds and dependencies (the images build their own)
 **/node_modules
 **/.next
 **/dist
@@ -6,8 +22,11 @@
 **/__pycache__
 **/.pytest_cache
 **/*.tsbuildinfo
-**/.env
-**/.env.local
-services/email-tracker/data
-services/distributor/data
+
+# Local tools, logs and git history
 .git
+.claude
+.vscode
+.idea
+**/*.log
+**/.zoho-browser-profile

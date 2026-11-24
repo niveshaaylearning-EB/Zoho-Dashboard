@@ -1,6 +1,6 @@
 # Deploying the Niveshaay app on Easypanel
 
-One app, three sections (Communication, Email tracker, Distributor), one login. On the server it is
+One app, four sections (Communication, Email tracker, Distributor, Expo), one login. On the server it is
 **three Easypanel services**: a database, the app server, and the app's screens.
 
 | Service | Built from | Listens on | Needs |
@@ -62,8 +62,18 @@ older server version can refuse its export). Note its internal connection URL (l
 
 1. **+ Service → App**, same repo and branch.
 2. Build: **Dockerfile**, path `apps/web/Dockerfile`.
-   Build argument: `NEXT_PUBLIC_API_URL=API` (the real `API` address).
+   Build argument: `NEXT_PUBLIC_API_URL=API` (the real `API` address). The build stops with a clear
+   message if it's missing, rather than producing screens that point at the wrong place.
 3. **Domains**: `WEB` → port 3000. No environment or volume needed.
+
+Both images have health checks (`/health` on the API, the login page on the web), so Easypanel
+restarts a service that stops answering. The web image runs only Next's self-contained server, as a
+non-root user; the `.dockerignore` keeps `migration/`, `deploy/`, every `.env` and engine data out of
+both images.
+
+**Alternative to Easypanel:** `docker-compose.yml` at the repository root runs the database, API and
+web together on any server with Docker (instructions at the top of that file). It's also the easiest
+way to do a full test of the images before go-live.
 
 ## 5. Move the data from Jay's PC
 

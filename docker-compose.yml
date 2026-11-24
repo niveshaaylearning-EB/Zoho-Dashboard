@@ -1,22 +1,67 @@
-# Local development only. A real deployment should use a managed/hardened Postgres service, not
-# this compose file — this exists so `docker-compose up` gives contributors a working DB with no
-# other setup, not as a production topology.
+# The whole Niveshaay app on one machine: database, app server (API + Email tracker + Distributor
+# engines) and screens. Easypanel runs the same two Dockerfiles as separate services (DEPLOYMENT.md);
+# this file is for a full test before go-live, or for any server with Docker.
+#
+# 1. Generate the API's settings (every key — never commit or email it):
+#      node scripts/make-server-env.mjs --web $WEB_URL --content $CONTENT_URL \
+#        --database-url "postgres://niveshaay:$DB_PASSWORD@db:5432/niveshaay"
+#    That writes deploy/server.env (git-ignored).
+# 2. Start everything, with the three addresses and a database password:
+#      WEB_URL=https://hub.niveshaay.com API_URL=https://api.hub.niveshaay.com \
+#      CONTENT_URL=https://content.hub.niveshaay.com DB_PASSWORD=<long random> \
+#      docker compose up -d --build
+#    For a local test use WEB_URL=http://localhost:3000 API_URL=http://localhost:4000
+#    CONTENT_URL=http://localhost:4001.
+#
+# Put HTTPS (a reverse proxy such as Caddy/Traefik, or Easypanel's) in front of ports 3000, 4000
+# and 4001 for a real server; the database is never exposed.
+
 services:
-  postgres:
-    image: postgres:16-alpine
+  db:
+    image: postgres:18
     restart: unless-stopped
     environment:
-      POSTGRES_USER: postgres
-      # No weak default — docker-compose fails loudly if POSTGRES_PASSWORD isn't set in a local
-      # .env at the repo root, rather than silently starting with a guessable password.
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in a repo-root .env first}
-      POSTGRES_DB: crm_zoho
-    ports:
-      # Bound to loopback only — never reachable from outside this machine, even if it ends up
-      # running on a host with a public IP.
-      - "127.0.0.1:5432:5432"
+      POSTGRES_USER: niveshaay
+      POSTGRES_DB: niveshaay
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
     volumes:
-      - crm_zoho_pgdata:/var/lib/postgresql/data
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U niveshaay -d niveshaay"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      args:
+        MAIN_APP_URL: ${WEB_URL:?Set WEB_URL}
+    restart: unless-stopped
+    env_file: deploy/server.env
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "4000:4000"
+      - "4001:4001"
+    volumes:
+      # Email tracker mailbox sign-in and history, Distributor database and files.
+      - app-data:/data
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${API_URL:?Set API_URL}
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "3000:3000"
 
 volumes:
-  crm_zoho_pgdata:
+  db-data:
+  app-data:

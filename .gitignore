@@ -1,28 +1,46 @@
+# ---- Dependencies and builds ----
 node_modules/
 dist/
 .next/
+*.tsbuildinfo
+coverage/
+.turbo/
+
+# ---- Secrets: never commit. The *.example files are templates and stay. ----
 .env
-.env.local
+.env.*
+!.env.example
+!**/.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+service-account*.json
+
+# ---- Local tools, logs and OS files ----
 *.log
 .DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.claude/settings.local.json
 .zoho-browser-profile/
 
-# Email tracker engine: client emails, mailbox sign-in token and Python caches never go to git
+# ---- Email tracker engine: client emails, mailbox sign-in token and Python caches ----
 services/email-tracker/data/
 services/email-tracker/**/__pycache__/
 
-# Distributor engine: its database, uploads/exports, Python env and frontend build never go to git
+# ---- Distributor engine: its database, uploads/exports, Python env and frontend build ----
 services/distributor/data/
 services/distributor/backend/.venv/
-services/distributor/backend/.env
 services/distributor/frontend/node_modules/
 services/distributor/frontend/.next/
 services/**/__pycache__/
 services/**/.pytest_cache/
-services/distributor/frontend/tsconfig.tsbuildinfo
 
-# Generated server settings (contain secrets)
+# ---- Go-live files that hold secrets or client data ----
+# Generated server settings (every key and password)
 deploy/
-
 # Data export for the server (client data)
 migration/
