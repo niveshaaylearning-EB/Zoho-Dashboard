@@ -49,6 +49,9 @@
 @font-face { font-family: "OV Soge"; src: url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6ef86a8e76e30719800a-OVSoge-Medium.otf") format("opentype"); font-weight: 500; font-display: swap; }
 @font-face { font-family: "OV Soge"; src: url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6f48bcbc2b3491eed4ca-OVSoge-SemiBold.otf") format("opentype"); font-weight: 600; font-display: swap; }
 @font-face { font-family: "LT Serif"; src: url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6f49665954dc63289710-LTSerif-Regular.otf") format("opentype"); font-weight: 400; font-display: swap; }
+/* The page's tabs and some buttons are hidden with the hidden attribute; layout styles such as
+   .nv-page { display: flex } would otherwise override it and show every tab's panels at once. */
+[hidden] { display: none !important; }
 html, body { margin: 0; background: var(--color-bg); color: var(--color-fg); }
 #dash-root { max-width: 1240px; margin: 0 auto; padding: 24px 16px 48px; box-sizing: border-box; }
 .dash-skeleton { color: transparent !important; background: var(--color-border-line); border-radius: 4px; }
