@@ -63,12 +63,6 @@ export default function HomePage() {
                 href={SECTION_HREF[section.key]}
                 className="group relative flex min-h-[15rem] flex-col justify-between overflow-hidden bg-block px-8 py-8 text-on-block transition-colors hover:bg-block-hover"
               >
-                {/* Thin line-art accent, as on the website's green panels. */}
-                <svg className="pointer-events-none absolute -right-6 -top-6 h-40 w-40 opacity-25" viewBox="0 0 100 100" fill="none" stroke="currentColor" strokeWidth="0.6" aria-hidden="true">
-                  <line x1="0" y1="100" x2="100" y2="0" />
-                  <line x1="30" y1="100" x2="100" y2="30" />
-                  <circle cx="100" cy="0" r="38" />
-                </svg>
                 <div>
                   <p className="font-display text-[11px] font-semibold uppercase tracking-[0.16em] opacity-80">{String(i + 1).padStart(2, "0")}</p>
                   <h2 className="heading-serif mt-3 text-[2.6rem] leading-none">{section.label}</h2>
