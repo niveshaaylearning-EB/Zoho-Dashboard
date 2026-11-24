@@ -89,6 +89,28 @@
   .nv-page { animation: nv-in var(--cds-dur-slow) var(--cds-ease-out); }
   @keyframes nv-in { from { opacity: .4; } to { opacity: 1; } }
 }
+.wk-card { gap: var(--cds-gap-md); }
+.wk-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--cds-gap-md); padding-bottom: var(--cds-gap-md); border-bottom: 1px solid var(--color-border-line); }
+.wk-titles h2 { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: 1.7rem; letter-spacing: -0.02em; color: var(--color-accent); margin: 0; }
+.wk-range { margin: 4px 0 0; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.wk-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--cds-gap-sm); }
+.wk-controls label { display: flex; flex-direction: column; gap: 4px; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.wk-controls select, .wk-quick .nv-btn { height: 36px; box-sizing: border-box; }
+.wk-controls select { font: inherit; font-size: var(--cds-font-size-body); color: var(--color-fg); background: var(--color-panel); border: 1px solid var(--color-border-line); padding: 0 var(--cds-pad-sm); min-width: 12.5rem; }
+.wk-quick { display: flex; gap: var(--cds-gap-xs); }
+.wk-quick .nv-btn { padding: 0 14px; font-feature-settings: "lnum" 1; font-variant-numeric: lining-nums; }
+.wk-lead { margin: 0; font-size: 1.05rem; line-height: 1.6; color: var(--color-fg-muted); }
+.wk-lead b { color: var(--color-fg); font-weight: 600; }
+.wk-hl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: var(--cds-gap-md); }
+.wk-hl section { border-left: 2px solid var(--color-accent); padding: 2px 0 2px 12px; min-width: 0; }
+.wk-hl h4 { margin: 0 0 8px; font-family: var(--font-anthropic-serif); font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--color-accent); }
+.wk-hl ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.wk-hl li { display: flex; justify-content: space-between; gap: 12px; font-size: var(--cds-font-size-body); }
+.wk-hl li span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wk-hl li span:last-child { font-variant-numeric: tabular-nums; color: var(--color-fg-muted); }
+.wk-hl .wk-big { font-family: var(--font-anthropic-serif); font-size: 2rem; line-height: 1; letter-spacing: -0.02em; }
+.wk-hl .wk-sub { margin: 6px 0 0; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.wk-foot { padding-top: var(--cds-gap-sm); border-top: 1px solid var(--color-border-line); }
 </style>
 
 <div class="nv">
@@ -172,16 +194,24 @@
 
   <!-- Weekly review -->
   <section class="nv-page" id="review" role="tabpanel" hidden>
-    <div class="nv-card" id="card-week">
-      <div class="nv-bar">
-        <label for="w-from">From week<select id="w-from" data-source="weeks"></select></label>
-        <label for="w-to">To week<select id="w-to" data-source="weeks"></select></label>
-        <button class="nv-btn" id="w-last" type="button">Last week</button>
-        <button class="nv-btn" id="w-last4" type="button">Last 4 weeks</button>
+    <div class="nv-card wk-card" id="card-week">
+      <div class="wk-head">
+        <div class="wk-titles">
+          <h2 id="w-title">How the week went</h2>
+          <p class="wk-range" id="w-range">—</p>
+        </div>
+        <div class="wk-controls">
+          <label for="w-from">From week<select id="w-from" data-source="weeks"></select></label>
+          <label for="w-to">To week<select id="w-to" data-source="weeks"></select></label>
+          <div class="wk-quick">
+            <button class="nv-btn" id="w-last" type="button">Last week</button>
+            <button class="nv-btn" id="w-last4" type="button">Last four weeks</button>
+          </div>
+        </div>
       </div>
-      <h2 id="w-title">How the week went</h2>
-      <p class="nv-take" id="w-story">—</p>
-      <p class="nv-note">Weeks run Sunday to Saturday; a week shows here once its Saturday is over. Compared with the same number of weeks just before. This tab ignores the filters at the top.</p>
+      <p class="wk-lead" id="w-story">—</p>
+      <div class="wk-hl" id="w-highlights"></div>
+      <p class="nv-note wk-foot">Weeks run Sunday to Saturday; a week shows here once its Saturday is over. Compared with the same number of weeks just before. This tab ignores the filters at the top.</p>
     </div>
     <div class="nv-kpis" id="w-kpis"></div>
     <div class="nv-grid">
@@ -1230,27 +1260,46 @@ window.nvDrill = (() => {
   };
 
   const story = () => {
-    const box = $('#w-story'), m = meta(), R = rows();
-    if (!m) { box.textContent = ok('review') ? 'No completed week yet.' : '—'; return; }
+    const box = $('#w-story'), hl = $('#w-highlights'), range = $('#w-range'), m = meta(), R = rows();
+    if (!m) { box.textContent = ok('review') ? 'No completed week yet.' : '—'; hl.replaceChildren(); range.textContent = ''; return; }
     $('#w-title').textContent = m.weeks === 1 ? 'How the week went' : `How these ${m.weeks} weeks went`;
+    const dm = (d) => d3.utcFormat('%-d %b')(new Date(d + 'T00:00:00Z'));
+    const prevLabel = m.prev_start ? `${dm(m.prev_start)} – ${dm(m.prev_end)}` : null;
+    range.textContent = m.label + (m.partial ? ' (data starts mid-week)' : '') + (prevLabel ? ` · compared with ${prevLabel}` : '');
     const k = (name) => R.find((r) => r.key === 'kpi|' + name);
-    const num = (r, f = 'value') => mark(el('span', null, r?.[f] == null ? '—' : fmt(r[f])), r.key, f);
-    const parts = [el('b', null, m.label + (m.partial ? ' (data starts mid-week)' : '') + ': '), num(k('conversations')), ' client conversations'];
+    const num = (r, f = 'value') => mark(el('b', null, r?.[f] == null ? '—' : fmt(r[f])), r.key, f);
+
+    // One lead sentence with the headline numbers.
     const c = k('conversations');
-    if (c.prev != null) parts.push(c.value > c.prev ? ', up from ' : c.value < c.prev ? ', down from ' : ', same as ', num(c, 'prev'), ' the period before');
-    parts.push('. Median first reply ', num(k('median_bh')), ' working hours; ', num(k('awaiting')), ' still have no email reply. ');
+    const lead = [num(c), ' client conversations'];
+    if (c.prev != null) lead.push(c.value > c.prev ? ' (up from ' : c.value < c.prev ? ' (down from ' : ' (same as ', num(c, 'prev'), ')');
+    lead.push(' · median first reply ', num(k('median_bh')), ' working hours · ', num(k('awaiting')), ' still without an email reply.');
+    box.replaceChildren(...lead);
+
+    // Highlights: short ranked lists instead of one long paragraph.
     const top = (kind, skip = []) => R.filter((r) => r.kind === kind && !skip.includes(r.label));
-    const th = top('theme', ['Other', 'Not tagged yet']);
-    if (th.length) {
-      parts.push('Most asked about: ');
-      th.slice(0, 3).forEach((r, i) => parts.push(i ? (i === Math.min(3, th.length) - 1 ? ' and ' : ', ') : '', el('b', null, r.label.toLowerCase()), ' (', num(r, 'n'), ')'));
-      parts.push('. ');
-    }
-    const st = top('stock'), bk = top('basket');
-    if (st.length) { parts.push('Most named stock: '); st.slice(0, 3).forEach((r, i) => parts.push(i ? ', ' : '', el('b', null, r.label), ' (', num(r, 'n'), ')')); parts.push('. '); }
-    if (bk.length) parts.push('Most discussed basket: ', el('b', null, bk[0].label), ' (', num(bk[0], 'n'), '). ');
-    parts.push(num(k('new_clients')), ' clients wrote in for the first time.');
-    box.replaceChildren(...parts);
+    const list = (title, items, n = 3) => {
+      const sec = el('section');
+      sec.append(el('h4', null, title));
+      const ol = el('ol');
+      items.slice(0, n).forEach((r) => {
+        const li = el('li');
+        li.append(el('span', null, r.label), mark(el('span', null, fmt(r.n)), r.key, 'n'));
+        ol.append(li);
+      });
+      if (!items.length) { const li = el('li'); li.append(el('span', null, 'None this period')); ol.append(li); }
+      sec.append(ol);
+      return sec;
+    };
+    const nc = k('new_clients');
+    const newSec = el('section');
+    newSec.append(el('h4', null, 'New clients'), mark(el('div', 'wk-big', nc?.value == null ? '—' : fmt(nc.value)), nc.key, 'value'), el('p', 'wk-sub', 'wrote in for the first time'));
+    hl.replaceChildren(
+      list('Most asked about', top('theme', ['Other', 'Not tagged yet'])),
+      list('Most named stocks', top('stock')),
+      list('Most discussed baskets', top('basket')),
+      newSec,
+    );
   };
 
   const hbar = (box, list, onPick, max = 12) => {
