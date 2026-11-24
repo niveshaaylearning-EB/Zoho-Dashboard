@@ -37,7 +37,7 @@ points at `/api/templates`.
 
 2. Start Postgres:
    ```
-   docker compose up -d
+   docker compose -f docker-compose.dev.yml up -d
    ```
 
 3. Install dependencies and set up the database:

@@ -1,0 +1,25 @@
+# Local development database only: docker compose -f docker-compose.dev.yml up -d
+# (The full app — database + API + web, as on the server — is docker-compose.yml.)
+# Local development only. A real deployment should use a managed/hardened Postgres service, not
+# this compose file — this exists so `docker-compose up` gives contributors a working DB with no
+# other setup, not as a production topology.
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      # No weak default — docker-compose fails loudly if POSTGRES_PASSWORD isn't set in a local
+      # .env at the repo root, rather than silently starting with a guessable password.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in a repo-root .env first}
+      POSTGRES_DB: crm_zoho
+    ports:
+      # Bound to loopback only — never reachable from outside this machine, even if it ends up
+      # running on a host with a public IP.
+      - "127.0.0.1:5432:5432"
+    volumes:
+      # PostgreSQL 18 images keep their data under /var/lib/postgresql (in a version subfolder).
+      - crm_zoho_pgdata:/var/lib/postgresql
+
+volumes:
+  crm_zoho_pgdata:
