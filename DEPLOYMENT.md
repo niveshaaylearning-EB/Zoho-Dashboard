@@ -35,7 +35,8 @@ All under niveshaay.com, all HTTPS (Easypanel issues the certificates):
 
 ## 2. Create the `db` service
 
-Easypanel → **+ Service → Postgres**. Note its internal connection URL (looks like
+Easypanel → **+ Service → Postgres**, image **`postgres:18`** (Jay's database is PostgreSQL 18; an
+older server version can refuse its export). Note its internal connection URL (looks like
 `postgres://postgres:<password>@<project>_db:5432/<db>`) — it's `DATABASE_URL` below.
 
 ## 3. Create the `api` service
@@ -54,7 +55,8 @@ Easypanel → **+ Service → Postgres**. Note its internal connection URL (look
    delete the file. It already sets the production values (`AUTO_TUNNEL=false`, `WEB_ORIGIN`,
    `PUBLIC_BASE_URL`, …) and passes each engine only its own settings (`EMAIL_TRACKER_ENV_*`,
    `DISTRIBUTOR_ENV_*`).
-6. Don't deploy yet — move the data first (step 5).
+6. For the first deploy, also add `EMAIL_TRACKER_ENABLED=false` and `DISTRIBUTOR_ENABLED=false`, so
+   the engines don't start with empty data folders. Step 5 copies their data in, then turns them on.
 
 ## 4. Create the `web` service
 
@@ -65,29 +67,52 @@ Easypanel → **+ Service → Postgres**. Note its internal connection URL (look
 
 ## 5. Move the data from Jay's PC
 
-Stop the app on Jay's PC first, so nothing changes during the copy.
+Do this at go-live, in one sitting (about 20 minutes) — the data keeps changing until then.
 
-**a. Database** (users, communications, clients, AI budget). On Jay's PC:
+**a. Jay: stop the app and pack the data.** Close the terminal running `npm run dev` (or press
+Ctrl+C in it), then in `D:\Zoho`:
 ```
-pg_dump --no-owner --no-acl -Fc "<local DATABASE_URL>" -f niveshaay.dump
+node scripts/export-data-for-server.mjs
 ```
-Restore into the Easypanel Postgres (e.g. from the `db` service's console, after uploading the file):
-```
-pg_restore --no-owner --no-acl -d "<db URL>" niveshaay.dump
-```
+It refuses to run while the app is still running, and creates `D:\Zoho\migration\` (~80 MB):
 
-**b. Engine data** → the `api` service's `/data` volume, keeping this layout:
-
-| From Jay's PC | To the server |
+| File | What it is |
 |---|---|
-| `D:\Zoho\services\email-tracker\data\` (contents) | `/data/email-tracker/` |
-| `D:\Zoho\services\distributor\data\` (contents) | `/data/distributor/` |
+| `niveshaay-db.sql.gz` | main database: users, communications, clients, AI budget |
+| `email-tracker-data.tar.gz` | Email tracker: mailbox sign-in, sorter progress, email history |
+| `distributor-data.tar.gz` | Distributor: its database (consistent copy) and uploaded/exported files |
+| `SHA256SUMS.txt` | checksums, to confirm nothing changed in transit |
 
-The Email tracker folder includes the mailbox sign-in (`signin_cache.bin`) and the sorter's progress;
-the Distributor folder holds its database (`distributor.db`, ~576 MB) and its uploaded/exported files.
-These contain client data — copy them directly (e.g. SFTP/`scp`), not through email or chat.
+These contain client data — move them straight to the server (WinSCP or `scp`), never by email or chat.
 
-Then deploy `api`, then `web`. On start the API applies any pending database changes itself.
+**b. Arjun: upload to the server**, e.g. into `/root/migration/`, then check nothing was damaged:
+```
+cd /root/migration && sha256sum -c SHA256SUMS.txt
+```
+
+**c. Arjun: load the main database** into the `db` service (before the API's first start, or with it
+stopped). Find the containers with `docker ps` — names start with `<project>_db` / `<project>_api`:
+```
+gunzip -c niveshaay-db.sql.gz | docker exec -i <db container> psql -U postgres -d <database name> -v ON_ERROR_STOP=1
+```
+
+**d. Arjun: deploy `api`** (with the two engines still disabled — step 3.6), then copy their data in:
+```
+API=<api container>
+docker cp email-tracker-data.tar.gz $API:/tmp/ && docker cp distributor-data.tar.gz $API:/tmp/
+docker exec $API sh -c "mkdir -p /data/email-tracker /data/distributor \
+  && tar -xzf /tmp/email-tracker-data.tar.gz -C /data/email-tracker \
+  && tar -xzf /tmp/distributor-data.tar.gz -C /data/distributor \
+  && rm /tmp/*-data.tar.gz && ls /data/email-tracker /data/distributor"
+```
+You should see `signin_cache.bin` and `tracker` under email-tracker, and `distributor.db` and `storage`
+under distributor.
+
+**e. Arjun: turn the engines on.** In the `api` service's Environment, remove
+`EMAIL_TRACKER_ENABLED=false` and `DISTRIBUTOR_ENABLED=false`, and redeploy. Then deploy `web`.
+
+**f. Once step 6 checks out:** delete `/root/migration/` on the server and `D:\Zoho\migration\` on
+Jay's PC.
 
 ## 6. Check it
 

@@ -23,3 +23,6 @@ services/distributor/frontend/tsconfig.tsbuildinfo
 
 # Generated server settings (contain secrets)
 deploy/
+
+# Data export for the server (client data)
+migration/
