@@ -37,9 +37,14 @@ function engineEnv(spec: EngineSpec): Record<string, string> {
   return { ...out, ...spec.env, PYTHONIOENCODING: "utf-8" };
 }
 
-const running: { stop: () => void }[] = [];
+export interface EngineHandle {
+  /** Stops the engine and waits until its process has exited (no restart). */
+  stop: () => Promise<void>;
+}
 
-export function superviseEngine(spec: EngineSpec) {
+const running: EngineHandle[] = [];
+
+export function superviseEngine(spec: EngineSpec): EngineHandle {
   let child: ChildProcess | null = null;
   let stopping = false;
   let exits: number[] = [];
@@ -74,14 +79,25 @@ export function superviseEngine(spec: EngineSpec) {
   };
 
   start();
-  running.push({
-    stop: () => {
-      stopping = true;
-      child?.kill();
-    },
-  });
+  const handle: EngineHandle = {
+    stop: () =>
+      new Promise<void>((resolve) => {
+        stopping = true;
+        const proc = child;
+        if (!proc || proc.exitCode !== null) return resolve();
+        proc.once("exit", () => resolve());
+        proc.kill();
+        // Don't wait forever on a stuck process.
+        setTimeout(() => {
+          if (proc.exitCode === null) proc.kill("SIGKILL");
+          resolve();
+        }, 10_000);
+      }),
+  };
+  running.push(handle);
+  return handle;
 }
 
 export function stopAllEngines() {
-  for (const r of running) r.stop();
+  for (const r of running) void r.stop();
 }

@@ -55,8 +55,8 @@ older server version can refuse its export). Note its internal connection URL (l
    delete the file. It already sets the production values (`AUTO_TUNNEL=false`, `WEB_ORIGIN`,
    `PUBLIC_BASE_URL`, …) and passes each engine only its own settings (`EMAIL_TRACKER_ENV_*`,
    `DISTRIBUTOR_ENV_*`).
-6. For the first deploy, also add `EMAIL_TRACKER_ENABLED=false` and `DISTRIBUTOR_ENABLED=false`, so
-   the engines don't start with empty data folders. Step 5 copies their data in, then turns them on.
+6. Also add `DATA_IMPORT_ENABLED=true` — it switches on the one-time **Import data** page used in
+   step 5. Remove it again after go-live (step 7).
 
 ## 4. Create the `web` service
 
@@ -67,52 +67,40 @@ older server version can refuse its export). Note its internal connection URL (l
 
 ## 5. Move the data from Jay's PC
 
-Do this at go-live, in one sitting (about 20 minutes) — the data keeps changing until then.
+Done by Jay from the browser — no server commands. At go-live, in one sitting (the data keeps
+changing until then):
 
-**a. Jay: stop the app and pack the data.** Close the terminal running `npm run dev` (or press
-Ctrl+C in it), then in `D:\Zoho`:
-```
-node scripts/export-data-for-server.mjs
-```
-It refuses to run while the app is still running, and creates `D:\Zoho\migration\` (~80 MB):
+1. **Deploy `api` and `web`** (steps 3–4). On a fresh server the Email tracker and Distributor engines
+   wait for their data instead of starting empty — the logs say `waiting for its data`.
+2. **Jay: stop the app on his PC** (close the `npm run dev` terminal) and pack the data, in `D:\Zoho`:
+   ```
+   node scripts/export-data-for-server.mjs
+   ```
+   It refuses to run while the app is running, and creates `D:\Zoho\migration\` with 4 files (~80 MB):
+   the main database, the Email tracker data (incl. mailbox sign-in), the Distributor data, and
+   checksums.
+3. **Jay: open `WEB`, sign in** (the server creates the admin account on first sign-in; add the
+   WhatsApp number when asked), click **Import data** in the top bar, choose the 4 files, **Import**.
+   It checks the files against their checksums and for unsafe contents, loads the database and the
+   engines' data, and starts both engines — a few minutes. Then everyone signs in again.
+4. **Delete `D:\Zoho\migration\`** on Jay's PC.
 
-| File | What it is |
-|---|---|
-| `niveshaay-db.sql.gz` | main database: users, communications, clients, AI budget |
-| `email-tracker-data.tar.gz` | Email tracker: mailbox sign-in, sorter progress, email history |
-| `distributor-data.tar.gz` | Distributor: its database (consistent copy) and uploaded/exported files |
-| `SHA256SUMS.txt` | checksums, to confirm nothing changed in transit |
+The Import data page only exists for the admin, only while `DATA_IMPORT_ENABLED=true`, and only while
+the server is still empty (no clients, communications, other users or engine data) — once an import
+has run it refuses, so it can never overwrite live data.
 
-These contain client data — move them straight to the server (WinSCP or `scp`), never by email or chat.
+<details><summary>Fallback: moving the data by hand (if the page can't be used)</summary>
 
-**b. Arjun: upload to the server**, e.g. into `/root/migration/`, then check nothing was damaged:
+Upload the 4 files to the server (WinSCP/`scp`, never email or chat), e.g. `/root/migration/`, then:
 ```
 cd /root/migration && sha256sum -c SHA256SUMS.txt
-```
-
-**c. Arjun: load the main database** into the `db` service (before the API's first start, or with it
-stopped). Find the containers with `docker ps` — names start with `<project>_db` / `<project>_api`:
-```
 gunzip -c niveshaay-db.sql.gz | docker exec -i <db container> psql -U postgres -d <database name> -v ON_ERROR_STOP=1
-```
-
-**d. Arjun: deploy `api`** (with the two engines still disabled — step 3.6), then copy their data in:
-```
 API=<api container>
 docker cp email-tracker-data.tar.gz $API:/tmp/ && docker cp distributor-data.tar.gz $API:/tmp/
-docker exec $API sh -c "mkdir -p /data/email-tracker /data/distributor \
-  && tar -xzf /tmp/email-tracker-data.tar.gz -C /data/email-tracker \
-  && tar -xzf /tmp/distributor-data.tar.gz -C /data/distributor \
-  && rm /tmp/*-data.tar.gz && ls /data/email-tracker /data/distributor"
+docker exec $API sh -c "mkdir -p /data/email-tracker /data/distributor   && tar -xzf /tmp/email-tracker-data.tar.gz -C /data/email-tracker   && tar -xzf /tmp/distributor-data.tar.gz -C /data/distributor && rm /tmp/*-data.tar.gz"
 ```
-You should see `signin_cache.bin` and `tracker` under email-tracker, and `distributor.db` and `storage`
-under distributor.
-
-**e. Arjun: turn the engines on.** In the `api` service's Environment, remove
-`EMAIL_TRACKER_ENABLED=false` and `DISTRIBUTOR_ENABLED=false`, and redeploy. Then deploy `web`.
-
-**f. Once step 6 checks out:** delete `/root/migration/` on the server and `D:\Zoho\migration\` on
-Jay's PC.
+Then restart the `api` service so the engines start on their data.
+</details>
 
 ## 6. Check it
 
@@ -125,6 +113,7 @@ Jay's PC.
 
 ## 7. After go-live — important
 
+- **Remove `DATA_IMPORT_ENABLED`** from the `api` service's Environment and redeploy.
 - **Stop the copy on Jay's PC for good** (don't run `npm run dev` there against live data). Two copies
   would sort every email twice and double the Claude cost.
 - If the mailbox sign-in ever expires (logs say `Not signed in`), open the `api` service console and run:

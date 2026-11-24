@@ -13,6 +13,9 @@ const app = createApp();
 const server = app.listen(env.PORT, () => {
   console.log(`CRM API listening on http://localhost:${env.PORT} (ZOHO_MOCK=${env.ZOHO_MOCK})`);
 });
+// Node's default is 5 minutes per request; the one-time data import uploads ~80 MB and loads the
+// whole database, which can take longer on a slow connection.
+server.requestTimeout = 20 * 60_000;
 
 // Separate, minimal app for just the public email-content route — the only thing the tunnel
 // below ever exposes. Never reachable from outside this machine unless CONTENT_PORT itself is

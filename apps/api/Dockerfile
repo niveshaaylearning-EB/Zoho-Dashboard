@@ -9,8 +9,15 @@
 # rebalance PDFs). The Playwright version must match the one in package-lock.json.
 FROM mcr.microsoft.com/playwright:v1.62.1-noble
 
+# Python for the engines, and PostgreSQL 18's psql for the one-time data import (Ubuntu's own
+# client is older and can't read a PostgreSQL 18 export), from PostgreSQL's official repository.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 python3-venv python3-pip \
+ && apt-get install -y --no-install-recommends python3 python3-venv python3-pip ca-certificates curl gnupg \
+ && install -d /usr/share/postgresql-common/pgdg \
+ && curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+ && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends postgresql-client-18 \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

@@ -21,7 +21,11 @@ const envSchema = z.object({
   // When true (default), the API spawns and manages its own Cloudflare quick tunnel and uses
   // its live URL instead of the static PUBLIC_BASE_URL above — see lib/tunnelManager.ts. Set
   // to false once a real permanent public URL (named tunnel / real hosting) is in place.
-  AUTO_TUNNEL: z.coerce.boolean().default(true),
+  // (Parsed as text: z.coerce.boolean() turned "false" into true, so this could never be switched off.)
+  AUTO_TUNNEL: z
+    .string()
+    .default("true")
+    .transform((v) => v.trim().toLowerCase() !== "false"),
   WEB_ORIGIN: z.string().default("http://localhost:3000"),
 
   ZOHO_MOCK: z
@@ -90,6 +94,14 @@ const envSchema = z.object({
   // what local development uses; on a server, point these at a persistent volume.
   EMAIL_TRACKER_DATA_DIR: z.string().default(""),
   DISTRIBUTOR_DATA_DIR: z.string().default(""),
+  // One-time "Import data" page for moving everything onto a new, empty server (routes/
+  // dataImport.ts). Set to true for go-live only, then remove it.
+  DATA_IMPORT_ENABLED: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true"),
+  // psql (PostgreSQL client, version 18) used by the import; found on PATH if unset.
+  PSQL_BIN: z.string().default(""),
   // Claude is the primary model for stock-card extraction and the content check; Gemini is the
   // backup (Claude unavailable/declined) and takes over when the monthly budget is reached — see
   // services/aiBudget.ts. Postpaid key, so spend is capped: AI_MONTHLY_CAP_INR per calendar month
