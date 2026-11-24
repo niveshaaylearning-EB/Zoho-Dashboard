@@ -51,6 +51,10 @@ export const DEFAULT_CONFIG: ExpoConfig = {
     additional: ["Jaipur", "Indore", "Chandigarh", "Lucknow", "Kochi", "Coimbatore", "Nagpur"],
   },
   queries: [
+    // {month} = this month and next ("November 2026", "December 2026"): catches events happening
+    // soon that general "upcoming" searches miss. These run first in every core/manual run.
+    ...CORE("financial_distribution", ["financial distributors expo India {month}"]),
+    ...CORE("retail_investor", ["finance investment expo conference India {month}"]),
     ...CORE("financial_distribution", ["IFA conference India upcoming", "mutual fund distributor conference India", "MFD convention India upcoming", "financial advisor summit India"]),
     ...CORE("retail_investor", ["retail investor expo India upcoming", "stock market expo India", "investor conference India upcoming"]),
     ...CORE("wealth_management", ["wealth management summit India upcoming", "family office summit India", "HNI investment conference India"]),
@@ -60,6 +64,7 @@ export const DEFAULT_CONFIG: ExpoConfig = {
     { text: "wealth conference India sponsorship", category: "wealth_management", tier: "rotation" },
     { text: "investment expo {city} 2027", category: "retail_investor", tier: "rotation" },
     { text: "financial advisors meet {city}", category: "financial_distribution", tier: "rotation" },
+    { text: "MFD IFA expo {city}", category: "financial_distribution", tier: "rotation" },
     { text: "wealth management event {city}", category: "wealth_management", tier: "rotation" },
     { text: "financial planner conference India", category: "financial_distribution", tier: "rotation" },
     { text: "trading and investing conference India", category: "retail_investor", tier: "rotation" },

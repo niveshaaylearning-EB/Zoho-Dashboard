@@ -48,9 +48,18 @@ function planQueries(type: RunType, cfg: ExpoConfig): { text: string; category: 
   const cities = [...cfg.cities.tier1, ...cfg.cities.gujarat, ...cfg.cities.additional];
   const dayOfYear = Math.floor((Date.now() - Date.UTC(new Date().getUTCFullYear(), 0, 0)) / 86_400_000);
   const fill = (q: { text: string; category: string }, city: string | null, horizon: string) => ({ text: q.text.replace("{city}", city ?? "India"), category: q.category, city, horizon });
-  if (type === "long_horizon") return cfg.queries.filter((q) => q.tier === "long").map((q) => fill(q, null, "181-365 days"));
+  // "{month}" queries expand to this month and next, e.g. "… November 2026" and "… December 2026".
+  const monthName = (offset: number) => {
+    const d = new Date(Date.now() + 5.5 * 3600_000);
+    d.setUTCDate(1);
+    d.setUTCMonth(d.getUTCMonth() + offset);
+    return d.toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+  };
+  const expandMonth = (qs: { text: string; category: string; tier: string }[]) =>
+    qs.flatMap((q) => (q.text.includes("{month}") ? [0, 1].map((o) => ({ ...q, text: q.text.replace("{month}", monthName(o)) })) : [q]));
+  if (type === "long_horizon") return expandMonth(cfg.queries.filter((q) => q.tier === "long")).map((q) => fill(q, null, "181-365 days"));
   if (type === "rotation") {
-    const rot = cfg.queries.filter((q) => q.tier === "rotation");
+    const rot = expandMonth(cfg.queries.filter((q) => q.tier === "rotation"));
     // A different slice of cities and queries each day, so all get covered without daily spend.
     return rot.map((q, i) => {
       const city = q.text.includes("{city}") ? cities[(dayOfYear * 3 + i) % cities.length] : null;
@@ -58,9 +67,12 @@ function planQueries(type: RunType, cfg: ExpoConfig): { text: string; category: 
     }).sort((a, b) => ((a.text.length + dayOfYear) % 7) - ((b.text.length + dayOfYear) % 7));
   }
   // core and manual: the core bank, rotated so a small daily budget still covers it over a few days.
-  const core = cfg.queries.filter((q) => q.tier === "core");
-  const offset = core.length ? (dayOfYear * cfg.budgets.maxSearchesPerRun) % core.length : 0;
-  return [...core.slice(offset), ...core.slice(0, offset)].map((q) => fill(q, null, "0-180 days"));
+  // Time-sensitive "{month}" queries always go first; the rest rotate.
+  const pinned = expandMonth(cfg.queries.filter((q) => q.tier === "core" && q.text.includes("{month}")));
+  const core = cfg.queries.filter((q) => q.tier === "core" && !q.text.includes("{month}"));
+  const room = Math.max(1, cfg.budgets.maxSearchesPerRun - pinned.length);
+  const offset = core.length ? (dayOfYear * room) % core.length : 0;
+  return [...pinned.map((q) => fill(q, null, "0-60 days")), ...[...core.slice(offset), ...core.slice(0, offset)].map((q) => fill(q, null, "0-180 days"))];
 }
 
 interface Candidate {
