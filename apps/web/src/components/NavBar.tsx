@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import { api } from "@/lib/apiClient";
 import type { AuthUser } from "@/lib/types";
 
@@ -77,9 +78,9 @@ export function NavBar() {
   }
 
   return (
-    <header className="border-b border-ink-150 bg-white">
-      <div className="mx-auto flex min-h-14 max-w-7xl flex-wrap items-center justify-between gap-y-1.5 px-8 py-2">
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5">
+    <header className="border-b border-ink-150 bg-surface">
+      <div className="mx-auto flex min-h-14 max-w-[1440px] flex-wrap items-center justify-between gap-y-1.5 px-6 py-2">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
           <Link href="/" className="flex items-center gap-2">
             <span className="flex h-5 w-5 items-center justify-center rounded-[5px] bg-accent-500 text-[10px] font-semibold text-white">
               N
@@ -98,7 +99,7 @@ export function NavBar() {
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={`whitespace-nowrap rounded-md px-2.5 py-1.5 text-[12.5px] font-medium transition-colors ${
+                  className={`whitespace-nowrap rounded-md px-2 py-1.5 text-[12.5px] font-medium transition-colors ${
                     active ? "bg-ink-100 text-ink-950" : "text-ink-500 hover:text-ink-900"
                   }`}
                 >
@@ -129,10 +130,11 @@ export function NavBar() {
             </Link>
           )}
           {user && (
-            <Link href="/profile" className="hover:text-ink-700">
-              {user.email} <span className="text-ink-300">·</span> {user.role}
+            <Link href="/profile" className="hover:text-ink-700" title={`${user.email} · ${user.role} — your profile`}>
+              {user.email.split("@")[0]}
             </Link>
           )}
+          <ThemeToggle />
           <button onClick={logout} className="btn btn-secondary btn-sm">
             Log out
           </button>

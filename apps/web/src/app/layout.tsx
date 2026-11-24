@@ -1,21 +1,28 @@
 import type { Metadata } from "next";
-import { Fraunces, Plus_Jakarta_Sans } from "next/font/google";
+import { Gilda_Display, Outfit } from "next/font/google";
+import "./theme.css";
 import "./globals.css";
 
-// Brand fonts (brandbook.pdf, Aug 2026): Fraunces is the closest Google Fonts match to the
-// brandbook's rounded display serif used for headlines; Plus Jakarta Sans matches its rounded
-// geometric body sans. Both load as CSS vars and are wired into tailwind's font-sans/font-display.
-const jakarta = Plus_Jakarta_Sans({ subsets: ["latin"], variable: "--font-sans", display: "swap" });
-const fraunces = Fraunces({ subsets: ["latin"], variable: "--font-display", display: "swap" });
+// Brand fonts (brandbook.pdf): OV Soge (rounded geometric sans) for text and LT Serif (tall, elegant
+// display serif) for headings. They're licensed fonts, so they're used where installed (see
+// tailwind.config.ts); everyone else gets the closest free matches: Outfit and Gilda Display.
+const outfit = Outfit({ subsets: ["latin"], variable: "--font-sans", display: "swap" });
+const gilda = Gilda_Display({ subsets: ["latin"], weight: "400", variable: "--font-display", display: "swap" });
 
 export const metadata: Metadata = {
-  title: "Niveshaay · Communication Control Center",
-  description: "Internal control center for client communications via Zoho Marketing Automation",
+  title: "Niveshaay · Control Center",
+  description: "Niveshaay's internal dashboard",
 };
+
+// Apply the saved light/dark choice before the page paints, so it never flashes the wrong theme.
+const themeScript = `try{if(localStorage.getItem("theme")==="dark")document.documentElement.classList.add("dark")}catch(e){}`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${jakarta.variable} ${fraunces.variable}`}>
+    <html lang="en" suppressHydrationWarning className={`${outfit.variable} ${gilda.variable}`}>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+      </head>
       <body>{children}</body>
     </html>
   );

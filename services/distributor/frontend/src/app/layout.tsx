@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Geist_Mono, Gilda_Display, Outfit } from "next/font/google";
 import { Toaster } from "@/components/ui/sonner";
 import "./globals.css";
 
-const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
+// Brand fonts (brandbook.pdf): OV Soge / LT Serif where installed, else Outfit / Gilda Display.
+const outfit = Outfit({ variable: "--font-outfit", subsets: ["latin"] });
+const gilda = Gilda_Display({ variable: "--font-gilda", subsets: ["latin"], weight: "400" });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
 export const metadata: Metadata = {
@@ -11,12 +13,13 @@ export const metadata: Metadata = {
   description: "Evidence-backed distributor discovery, verification and pipeline management",
 };
 
-// Follow the OS colour scheme (shadcn tokens switch on the .dark class).
-const themeScript = `try{var m=window.matchMedia('(prefers-color-scheme: dark)');var a=function(){document.documentElement.classList.toggle('dark',m.matches)};a();m.addEventListener('change',a)}catch(e){}`;
+// Light/dark follows the Niveshaay app around it: ?theme= on first load, then its messages;
+// remembered so pages opened inside the frame keep it. Light (brand default) otherwise.
+const themeScript = `try{var d=document.documentElement,set=function(t){d.classList.toggle('dark',t==='dark');try{localStorage.setItem('theme',t==='dark'?'dark':'light')}catch(e){}};var q=new URLSearchParams(location.search).get('theme'),s=null;try{s=localStorage.getItem('theme')}catch(e){}set(q||s||'light');addEventListener('message',function(e){if(e.data&&e.data.type==='niveshaay-theme')set(e.data.theme)})}catch(e){}`;
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" suppressHydrationWarning className={`${geistSans.variable} ${geistMono.variable}`}>
+    <html lang="en" suppressHydrationWarning className={`${outfit.variable} ${gilda.variable} ${geistMono.variable}`}>
       <head>
         {/* Browser extensions sometimes rewrite head scripts before hydration; ignore those attribute diffs. */}
         <script suppressHydrationWarning dangerouslySetInnerHTML={{ __html: themeScript }} />

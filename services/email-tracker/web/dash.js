@@ -43,7 +43,8 @@ window.dash = (() => {
   document.addEventListener('DOMContentLoaded', load);
 
   return {
-    colors: ['#2f6fdb', '#d9822b', '#2e9e6b', '#a65bd6', '#d6455b'],
+    // Brand chart colours (cobalt, terracotta, green, gold, brown) — readable on both themes.
+    colors: ['#3B7DD8', '#C0574A', '#6F9B54', '#D9A834', '#8A5A44'],
     data: (id) => state[id] || { status: 'loading', data: [] },
     calc: (id, spec) => { calcs.push({ id, inputs: spec.inputs, fn: spec.fn }); },
     loader: () => {},

@@ -4,14 +4,29 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
+<script>
+/* Light/dark follows the dashboard: ?theme= on first load, then messages from the page around it;
+   remembered here so pages opened inside the frame keep it. Light (brand default) otherwise. */
+(function () {
+  var d = document.documentElement, set = function (t) { d.setAttribute('data-theme', t === 'dark' ? 'dark' : 'light'); try { localStorage.setItem('theme', d.getAttribute('data-theme')); } catch (e) {} };
+  var q = new URLSearchParams(location.search).get('theme'), saved = null;
+  try { saved = localStorage.getItem('theme'); } catch (e) {}
+  set(q || saved || 'light');
+  addEventListener('message', function (e) { if (e.data && e.data.type === 'niveshaay-theme') set(e.data.theme); });
+})();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Gilda+Display&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+
 <title>Tracker admin</title>
 <style>
-:root { color-scheme: light dark; --bg: #f6f6f3; --panel: #fff; --fg: #1d1d1b; --muted: #6b6b66; --line: #e2e1dc; }
-@media (prefers-color-scheme: dark) { :root { --bg: #1b1b1a; --panel: #252524; --fg: #ecebe6; --muted: #a3a29c; --line: #3a3a38; } }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+:root { color-scheme: light; --bg: #FFEFD8; --panel: #FFFFFF; --fg: #1E1E1E; --muted: #75726D; --line: #E9E5DC; }
+:root[data-theme="dark"] { color-scheme: dark; --bg: #181614; --panel: #211E1B; --fg: #F7F0E4; --muted: #968D7F; --line: #38332E; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 "OV Soge", Outfit, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 main { max-width: 640px; margin: 0 auto; padding: 32px 16px; display: flex; flex-direction: column; gap: 16px; }
 section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px; display: flex; flex-direction: column; gap: 10px; }
-h1 { font: 400 1.6rem Georgia, serif; margin: 0; } h2 { font-size: 1.05rem; margin: 0; }
+h1 { font: 400 1.6rem "LT Serif", "Gilda Display", Georgia, serif; margin: 0; } h2 { font-size: 1.05rem; margin: 0; }
 p { margin: 0; color: var(--muted); } button, input { font: inherit; }
 button { align-self: start; padding: 6px 14px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--fg); cursor: pointer; }
 pre { margin: 0; white-space: pre-wrap; font-size: 13px; color: var(--muted); }

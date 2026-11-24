@@ -17,14 +17,14 @@ export default function LoginPage() {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-cream-50 px-4">
-      <div className="w-full max-w-[380px] space-y-5 rounded-lg border border-ink-150 bg-white p-8 shadow-subtle">
+      <div className="w-full max-w-[380px] space-y-5 rounded-lg border border-ink-150 bg-surface p-8 shadow-subtle">
         <div className="flex items-center gap-2">
           <span className="flex h-6 w-6 items-center justify-center rounded-[6px] bg-accent-500 text-xs font-semibold text-white">
             N
           </span>
           <div>
             <p className="heading-display text-base text-ink-950">Niveshaay</p>
-            <p className="text-xs text-ink-400">Communication Control Center</p>
+            <p className="text-xs text-ink-400">Control Center</p>
           </div>
         </div>
 

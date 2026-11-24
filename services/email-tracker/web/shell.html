@@ -4,37 +4,53 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
+<script>
+/* Light/dark follows the dashboard: ?theme= on first load, then messages from the page around it;
+   remembered here so pages opened inside the frame keep it. Light (brand default) otherwise. */
+(function () {
+  var d = document.documentElement, set = function (t) { d.setAttribute('data-theme', t === 'dark' ? 'dark' : 'light'); try { localStorage.setItem('theme', d.getAttribute('data-theme')); } catch (e) {} };
+  var q = new URLSearchParams(location.search).get('theme'), saved = null;
+  try { saved = localStorage.getItem('theme'); } catch (e) {}
+  set(q || saved || 'light');
+  addEventListener('message', function (e) { if (e.data && e.data.type === 'niveshaay-theme') set(e.data.theme); });
+})();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Gilda+Display&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+
 <title>Mailbox tracker</title>
 <style>
 :root {
-  color-scheme: light dark;
-  --font-anthropic-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-anthropic-serif: Georgia, "Times New Roman", serif;
+  color-scheme: light;
+  /* Brand fonts (brandbook.pdf): OV Soge / LT Serif where installed, else Outfit / Gilda Display. */
+  --font-anthropic-sans: "OV Soge", Outfit, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-anthropic-serif: "LT Serif", "Gilda Display", Georgia, "Times New Roman", serif;
   --cds-font-size-title: 1.75rem; --cds-font-size-heading: 1.05rem; --cds-font-size-body: .9375rem; --cds-font-size-caption: .8125rem;
   --cds-font-weight-medium: 600;
   --cds-gap-xs: 4px; --cds-gap-sm: 8px; --cds-gap-md: 16px; --cds-gap-lg: 24px;
   --cds-pad-xs: 4px; --cds-pad-sm: 8px; --cds-pad-md: 14px; --cds-pad-lg: 18px;
   --cds-radius: 8px; --cds-dur-fast: .15s; --cds-dur-slow: .3s; --cds-ease-out: cubic-bezier(.2, .8, .2, 1);
-  --color-bg: #f6f6f3; --color-panel: #ffffff; --color-fg: #1d1d1b; --color-fg-muted: #6b6b66; --color-border-line: #e2e1dc;
-  --color-ok: #1f8a4c; --color-bad: #c43c3c;
-  --cds-surface-popover: #ffffff; --cds-border: #e2e1dc; --cds-shadow-popover: 0 6px 24px rgba(0,0,0,.12); --cds-text-secondary: #6b6b66;
-  --cds-chart-grid: #ecebe6; --cds-chart-axis: #c9c8c2; --cds-chart-reference: #8a8a84; --cds-chart-status-critical: #d6455b; --cds-chart-muted: #d5d4cf;
+  /* Brand palette (brandbook.pdf): peach cream, terracotta, olive, gold, cobalt, ink. */
+  --color-bg: #FFEFD8; --color-panel: #FFFFFF; --color-fg: #1E1E1E; --color-fg-muted: #75726D; --color-border-line: #E9E5DC;
+  --color-ok: #456233; --color-bad: #B23A2E; --color-accent: #AD4C3C; --color-accent-hover: #8A3B2D;
+  --cds-surface-popover: #FFFFFF; --cds-border: #E9E5DC; --cds-shadow-popover: 0 6px 24px rgba(30,30,30,.12); --cds-text-secondary: #75726D;
+  --cds-chart-grid: #F0EAE0; --cds-chart-axis: #CFC8BC; --cds-chart-reference: #96938D; --cds-chart-status-critical: #B23A2E; --cds-chart-muted: #DEDAD2;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --color-bg: #1b1b1a; --color-panel: #252524; --color-fg: #ecebe6; --color-fg-muted: #a3a29c; --color-border-line: #3a3a38;
-    --color-ok: #4cc283; --color-bad: #ef6b6b;
-    --cds-surface-popover: #2c2c2b; --cds-border: #3a3a38; --cds-shadow-popover: 0 6px 24px rgba(0,0,0,.5); --cds-text-secondary: #a3a29c;
-    --cds-chart-grid: #333331; --cds-chart-axis: #4a4a47; --cds-chart-reference: #8f8e88; --cds-chart-muted: #4a4a47;
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-bg: #181614; --color-panel: #211E1B; --color-fg: #F7F0E4; --color-fg-muted: #968D7F; --color-border-line: #38332E;
+  --color-ok: #9CC77F; --color-bad: #EF8577; --color-accent: #C9604E; --color-accent-hover: #D9715F;
+  --cds-surface-popover: #2E2A26; --cds-border: #38332E; --cds-shadow-popover: 0 6px 24px rgba(0,0,0,.5); --cds-text-secondary: #968D7F;
+  --cds-chart-grid: #2E2A26; --cds-chart-axis: #45403A; --cds-chart-reference: #7A7266; --cds-chart-status-critical: #EF8577; --cds-chart-muted: #45403A;
 }
 html, body { margin: 0; background: var(--color-bg); color: var(--color-fg); }
 #dash-root { max-width: 1240px; margin: 0 auto; padding: 24px 16px 48px; box-sizing: border-box; }
 .dash-skeleton { color: transparent !important; background: var(--color-border-line); border-radius: 4px; }
 .sv-status { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; font: var(--cds-font-size-caption)/1.4 var(--font-anthropic-sans); color: var(--color-fg-muted); margin-bottom: 12px; }
 .sv-status a { color: inherit; }
-.sv-btn { font: 600 var(--cds-font-size-body) var(--font-anthropic-sans); color: #fff; background: #2f6fdb; border: 0; border-radius: var(--cds-radius); padding: 7px 16px; cursor: pointer; }
-.sv-btn:hover { background: #2559b3; } .sv-btn:disabled { opacity: .6; cursor: progress; }
+.sv-btn { font: 600 var(--cds-font-size-body) var(--font-anthropic-sans); color: #fff; background: var(--color-accent); border: 0; border-radius: var(--cds-radius); padding: 7px 16px; cursor: pointer; }
+.sv-btn:hover { background: var(--color-accent-hover); } .sv-btn:disabled { opacity: .6; cursor: progress; }
 .sv-btn:focus-visible { outline: 2px solid var(--color-fg); outline-offset: 2px; }
 .sv-err { color: var(--color-bad); }
 </style>

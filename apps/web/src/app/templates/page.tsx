@@ -142,7 +142,7 @@ export default function TemplatesPage() {
                   Sync from Zoho
                 </Button>
               )}
-              <div className="flex rounded-md border border-ink-200 bg-white p-0.5 text-xs">
+              <div className="flex rounded-md border border-ink-200 bg-surface p-0.5 text-xs">
                 {(["EMAIL", "WHATSAPP"] as Channel[]).map((c) => (
                   <button
                     key={c}

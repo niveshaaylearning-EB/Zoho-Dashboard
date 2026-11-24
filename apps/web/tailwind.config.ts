@@ -1,57 +1,36 @@
 import type { Config } from "tailwindcss";
 
+const c = (v: string) => `rgb(var(${v}) / <alpha-value>)`;
+
 const config: Config = {
+  darkMode: "class",
   content: ["./src/**/*.{ts,tsx}"],
   theme: {
     extend: {
+      // Every colour is a CSS variable (src/app/theme.css) so the light/dark switch flips the whole
+      // app at once. Palette from brandbook.pdf: peach cream #FFEFD8, cream #F0E2BA, sand #F0D88E,
+      // gold #F0C257, terracotta #AD4C3C, deep brown #3A0B01, olive #456233, green #6F9B54,
+      // sky #CFE3ED, cobalt #014CAE, navy #133767, ink #1E1E1E. red/emerald/amber/green are
+      // remapped to brand-toned versions so status colours also suit both themes.
       colors: {
-        ink: {
-          950: "#0A0B0E",
-          900: "#15171C",
-          800: "#22242B",
-          700: "#33363F",
-          600: "#484B57",
-          500: "#666A76",
-          400: "#8A8D98",
-          300: "#B2B4BD",
-          200: "#DDDEE3",
-          150: "#E8E9ED",
-          100: "#F0F0F3",
-          50: "#F9F9FB",
-        },
-        // Brand palette (brandbook.pdf, Aug 2026) — terracotta as the primary accent, with
-        // cream page backgrounds and olive/gold/navy as secondary accents for status/chart
-        // variety. `ink` stays grayscale for body text/borders — dense data tables need that
-        // neutral contrast more than they need brand color on every line.
-        accent: {
-          600: "#8A3B2D",
-          500: "#AC4B3B",
-          100: "#F5E1DC",
-        },
-        cream: {
-          200: "#F0E2BA",
-          100: "#F7EDD2",
-          50: "#FCF6E7",
-        },
-        olive: {
-          600: "#374F29",
-          500: "#446132",
-          100: "#E4EBDC",
-        },
-        gold: {
-          600: "#C99A2E",
-          500: "#F0C156",
-          100: "#FBF0D9",
-        },
-        navy: {
-          600: "#0F2A52",
-          500: "#133667",
-          100: "#DEE7F2",
-        },
+        ink: { '950': c("--c-ink-950"), '900': c("--c-ink-900"), '800': c("--c-ink-800"), '700': c("--c-ink-700"), '600': c("--c-ink-600"), '500': c("--c-ink-500"), '400': c("--c-ink-400"), '300': c("--c-ink-300"), '200': c("--c-ink-200"), '150': c("--c-ink-150"), '100': c("--c-ink-100"), '50': c("--c-ink-50") },
+        surface: { DEFAULT: c("--c-surface") },
+        cream: { '200': c("--c-cream-200"), '100': c("--c-cream-100"), '50': c("--c-cream-50") },
+        accent: { '900': c("--c-accent-900"), '700': c("--c-accent-700"), '600': c("--c-accent-600"), '500': c("--c-accent-500"), '100': c("--c-accent-100") },
+        olive: { '600': c("--c-olive-600"), '500': c("--c-olive-500"), '400': c("--c-olive-400"), '100': c("--c-olive-100") },
+        gold: { '600': c("--c-gold-600"), '500': c("--c-gold-500"), '300': c("--c-gold-300"), '100': c("--c-gold-100") },
+        navy: { '600': c("--c-navy-600"), '500': c("--c-navy-500"), '100': c("--c-navy-100") },
+        cobalt: { '500': c("--c-cobalt-500"), '100': c("--c-cobalt-100") },
+        sky: { '100': c("--c-sky-100") },
+        red: { '50': c("--c-red-50"), '200': c("--c-red-200"), '500': c("--c-red-500"), '600': c("--c-red-600"), '700': c("--c-red-700") },
+        emerald: { '50': c("--c-emerald-50"), '200': c("--c-emerald-200"), '600': c("--c-emerald-600"), '700': c("--c-emerald-700"), '900': c("--c-emerald-900") },
+        green: { '700': c("--c-green-700") },
+        amber: { '500': c("--c-amber-500"), '600': c("--c-amber-600") },
       },
       fontFamily: {
-        sans: ["var(--font-sans)", "-apple-system", "BlinkMacSystemFont", "sans-serif"],
-        display: ["var(--font-display)", "Georgia", "serif"],
+        // Brand fonts first (used wherever they're installed); then the closest free matches.
+        sans: ['"OV Soge"', "var(--font-sans)", "-apple-system", "BlinkMacSystemFont", "sans-serif"],
+        display: ['"LT Serif"', "var(--font-display)", "Georgia", "serif"],
       },
       fontSize: {
         xs: ["0.75rem", { lineHeight: "1.1rem" }],
@@ -59,7 +38,7 @@ const config: Config = {
         base: ["0.875rem", { lineHeight: "1.4rem" }],
       },
       boxShadow: {
-        subtle: "0 1px 2px 0 rgb(10 11 14 / 0.04)",
+        subtle: "0 1px 2px 0 rgb(30 30 30 / 0.05)",
       },
     },
   },
