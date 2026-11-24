@@ -39,7 +39,62 @@ const envSchema = z.object({
   // Optional override; if unset, the account's first topic (via GET /api/v1/topics) is used.
   ZOHO_DEFAULT_TOPIC_ID: z.string().default(""),
 
+  // Sign-in (see routes/auth.ts): only @ALLOWED_EMAIL_DOMAIN addresses; ADMIN_EMAIL is always an
+  // approved ADMIN and is the one who approves everyone else's access requests.
+  ADMIN_EMAIL: z.string().default("jay.chaudhari@niveshaay.com").transform((v) => v.trim().toLowerCase()),
+  ALLOWED_EMAIL_DOMAIN: z.string().default("niveshaay.com").transform((v) => v.trim().toLowerCase()),
+  // One-time code delivery. Email goes out via Outlook SMTP (SMTP_FROM / SMTP_PASSWORD), falling
+  // back to Zoho CPaaS's email API (the key is tied to one CPaaS mail agent — the alias is kept
+  // for reference, the API doesn't need it); WhatsApp via DoubleTick using the already-approved
+  // "otp_login_pf_dashboard" Authentication template, same as the PF performance dashboard.
+  SMTP_FROM: z.string().default(""),
+  SMTP_PASSWORD: z.string().default(""),
+  ZOHO_CPAAS_HOST: z.string().default("cpaas.zoho.in"),
+  ZOHO_CPAAS_AGENT_ALIAS: z.string().default(""),
+  // Full Authorization header value: "Zoho-enczapikey <send mail token>".
+  ZOHO_CPAAS_API_KEY: z.string().default(""),
+  DOUBLETICK_API_KEY: z.string().default(""),
+  DOUBLETICK_WABA_NUMBER: z.string().default("+917859870559"),
+  WHATSAPP_OTP_TEMPLATE: z.string().default("otp_login_pf_dashboard"),
+
   ANTHROPIC_API_KEY: z.string().default(""),
+
+  // Section engines behind this app (see lib/emailTrackerEngine.ts, routes/emailTracker.ts).
+  // INTERNAL_SECRET: engines use it to reach /internal (shared AI budget); never sent to browsers.
+  INTERNAL_SECRET: z.string().default(""),
+  EMAIL_TRACKER_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  EMAIL_TRACKER_PORT: z.coerce.number().default(4100),
+  // The engine's own password; only this API knows it and adds it when forwarding a request
+  // that already passed login + the Email tracker section check.
+  EMAIL_TRACKER_SECRET: z.string().default(""),
+  // The mailbox sorter (Claude Opus, copies emails into Complaints/Queries). Off until confirmed it
+  // isn't also running somewhere else — two sorters on one mailbox would double the work and cost.
+  EMAIL_TRACKER_SORTER_ENABLED: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true"),
+  PYTHON_BIN: z.string().default("python"),
+  // Distributor section engine (lib/distributorEngine.ts, routes/distributor.ts): its server and
+  // its screens, both local only. DISTRIBUTOR_SECRET is what the engine requires on every request.
+  DISTRIBUTOR_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  DISTRIBUTOR_API_PORT: z.coerce.number().default(8100),
+  DISTRIBUTOR_WEB_PORT: z.coerce.number().default(3100),
+  DISTRIBUTOR_SECRET: z.string().default(""),
+  // Claude is the primary model for stock-card extraction and the content check; Gemini is the
+  // backup (Claude unavailable/declined) and takes over when the monthly budget is reached — see
+  // services/aiBudget.ts. Postpaid key, so spend is capped: AI_MONTHLY_CAP_INR per calendar month
+  // (India time), resetting on the 1st; the admin decides what happens once it's reached.
+  CLAUDE_MODEL: z.string().default("claude-sonnet-5-5"),
+  AI_MONTHLY_CAP_INR: z.coerce.number().default(1500),
+  // Anthropic bills in USD; costs are converted at this rate for the ₹ budget. Update it if the
+  // rupee moves a lot — it only affects how the cap is counted, not what Anthropic charges.
+  USD_INR_RATE: z.coerce.number().default(88),
   GEMINI_API_KEY: z.string().default(""),
 
   // WhatsApp batch-sending queue (BullMQ). Optional so the app still boots

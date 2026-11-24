@@ -5,6 +5,9 @@ import { startWhatsAppWorker } from "./queue/whatsappWorker.js";
 import { closeRedisConnection } from "./queue/connection.js";
 import { syncEmailTemplatesFromZoho } from "./services/templateSyncService.js";
 import { startTunnelManager, stopTunnelManager } from "./lib/tunnelManager.js";
+import { startEmailTrackerEngine } from "./lib/emailTrackerEngine.js";
+import { startDistributorEngine } from "./lib/distributorEngine.js";
+import { stopAllEngines } from "./lib/engineSupervisor.js";
 
 const app = createApp();
 const server = app.listen(env.PORT, () => {
@@ -23,6 +26,11 @@ const contentServer = contentApp.listen(env.CONTENT_PORT, () => {
 // content stays reachable by Zoho without anyone having to notice it died and fix it by hand.
 // Tunnels CONTENT_PORT only — see lib/tunnelManager.ts.
 void startTunnelManager();
+
+// The Email tracker section's Python engine — local only, reached through /api/email-tracker.
+startEmailTrackerEngine();
+// The Distributor section's server and screens — local only, reached through /distributor-app.
+startDistributorEngine();
 
 const worker = env.REDIS_URL ? startWhatsAppWorker() : null;
 if (worker) {
@@ -59,6 +67,7 @@ async function shutdown() {
   server.close();
   contentServer.close();
   stopTunnelManager();
+  stopAllEngines();
   if (worker) await worker.close();
   if (syncInterval) clearInterval(syncInterval);
   await closeRedisConnection();

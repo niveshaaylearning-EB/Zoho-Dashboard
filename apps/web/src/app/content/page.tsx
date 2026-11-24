@@ -10,6 +10,10 @@ import type { CommunicationJob, CommunicationTemplate, StockCard } from "@/lib/t
 import { portfolioCodeToName } from "@crm/shared";
 
 const EMPTY_CARD: StockCard = { badge: "", title: "", description: "" };
+// Cards are asked for under 350 characters (see SYSTEM_PROMPT in stockCardExtractor.ts); anything
+// past this gets flagged so a long card is never approved unnoticed. Flag only — never auto-trimmed,
+// since cutting text could change its meaning or figures.
+const LONG_CARD_CHARS = 400;
 
 // Structured form for the "New Additions" (and, reused, the "Removals") cards on a Day 2 Rebalance email — replaces hand-typed
 // HTML so anyone running a live send can fill this in without writing markup. The server compiles
@@ -117,6 +121,10 @@ function StockCardsEditor({
                   disabled={!editable}
                   onChange={(e) => updateCard(index, "description", e.target.value)}
                 />
+                <p className={`mt-1 text-xs ${card.description.length > LONG_CARD_CHARS ? "font-medium text-red-600" : "text-ink-400"}`}>
+                  {card.description.length} characters
+                  {card.description.length > LONG_CARD_CHARS && " — this card is long; trim it before approving (aim for under 350)."}
+                </p>
               </Field>
             </div>
           </div>

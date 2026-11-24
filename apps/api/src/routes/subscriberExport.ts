@@ -6,7 +6,8 @@ import { requireAuth, requirePermission } from "../middleware/auth.js";
 import { buildSubscriberExportWorkbook, SUBSCRIBER_STATUS_FILTERS } from "../services/subscriberExportService.js";
 
 const bodySchema = z.object({
-  portfolioCodes: z.array(z.string()).min(1, "Select at least one basket"),
+  // Empty is allowed only with ALL — that means every client on file (see buildSubscriberExportWorkbook).
+  portfolioCodes: z.array(z.string()),
   statusFilter: z.enum(SUBSCRIBER_STATUS_FILTERS),
 });
 
@@ -20,7 +21,10 @@ subscriberExportRouter.post(
     const body = bodySchema.parse(req.body);
     const validCodes = new Set(PORTFOLIOS.map((p) => p.code));
     const portfolioCodes = body.portfolioCodes.filter((c): c is PortfolioCode => validCodes.has(c as PortfolioCode));
-    if (portfolioCodes.length === 0) {
+    if (body.portfolioCodes.length === 0 && body.statusFilter !== "ALL") {
+      throw new HttpError(400, "Select at least one basket");
+    }
+    if (body.portfolioCodes.length > 0 && portfolioCodes.length === 0) {
       throw new HttpError(400, "None of the given baskets are recognized");
     }
 

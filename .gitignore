@@ -6,3 +6,17 @@ dist/
 *.log
 .DS_Store
 .zoho-browser-profile/
+
+# Email tracker engine: client emails, mailbox sign-in token and Python caches never go to git
+services/email-tracker/data/
+services/email-tracker/**/__pycache__/
+
+# Distributor engine: its database, uploads/exports, Python env and frontend build never go to git
+services/distributor/data/
+services/distributor/backend/.venv/
+services/distributor/backend/.env
+services/distributor/frontend/node_modules/
+services/distributor/frontend/.next/
+services/**/__pycache__/
+services/**/.pytest_cache/
+services/distributor/frontend/tsconfig.tsbuildinfo

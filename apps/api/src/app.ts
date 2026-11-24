@@ -3,19 +3,29 @@ import cors from "cors";
 import cookieParser from "cookie-parser";
 import { env } from "./config/env.js";
 import { authRouter } from "./routes/auth.js";
+import { accessRequestsRouter } from "./routes/accessRequests.js";
+import { aiBudgetRouter } from "./routes/aiBudget.js";
 import { communicationsRouter } from "./routes/communications.js";
 import { zohoRouter } from "./routes/zoho.js";
 import { templatesRouter } from "./routes/templates.js";
 import { audienceFileRouter } from "./routes/audienceFile.js";
 import { testRecipientsRouter } from "./routes/testRecipients.js";
 import { subscriberExportRouter } from "./routes/subscriberExport.js";
+import { emailTrackerRouter } from "./routes/emailTracker.js";
+import { internalRouter } from "./routes/internal.js";
+import { distributorRouter } from "./routes/distributor.js";
 import { errorHandler } from "./middleware/errorHandler.js";
+import { requireAuth, requireSection } from "./middleware/auth.js";
 
 export function createApp() {
   const app = express();
 
   app.use(cors({ origin: env.WEB_ORIGIN, credentials: true }));
   app.use(cookieParser());
+
+  // Distributor section: login + section check, then streamed to its engine. Mounted before the
+  // JSON body parser on purpose, so uploads and request bodies reach the engine untouched.
+  app.use("/distributor-app", requireAuth, requireSection("DISTRIBUTOR"), distributorRouter);
   // 10mb covers a phone-number CSV import at real list sizes (tens of thousands of rows).
   app.use(express.json({ limit: "10mb" }));
 
@@ -25,12 +35,22 @@ export function createApp() {
   // contentApp.ts) — it's the only thing the public tunnel ever exposes; this main app (auth,
   // client PII, real-send actions) is never tunneled.
   app.use("/api/auth", authRouter);
-  app.use("/api/communications", communicationsRouter);
-  app.use("/api/zoho", zohoRouter);
-  app.use("/api/templates", templatesRouter);
-  app.use("/api/audience-file", audienceFileRouter);
-  app.use("/api/test-recipients", testRecipientsRouter);
-  app.use("/api/subscriber-export", subscriberExportRouter);
+  app.use("/api/access-requests", accessRequestsRouter);
+  app.use("/api/ai-budget", aiBudgetRouter);
+  // Everything in the Communication section — only for users given that section.
+  const communication = [requireAuth, requireSection("COMMUNICATION")];
+  app.use("/api/communications", ...communication, communicationsRouter);
+  app.use("/api/zoho", ...communication, zohoRouter);
+  app.use("/api/templates", ...communication, templatesRouter);
+  app.use("/api/audience-file", ...communication, audienceFileRouter);
+  app.use("/api/test-recipients", ...communication, testRecipientsRouter);
+  app.use("/api/subscriber-export", ...communication, subscriberExportRouter);
+
+  // Email tracker section: login + section check here, then forwarded to its engine.
+  app.use("/api/email-tracker", requireAuth, requireSection("EMAIL_TRACKER"), emailTrackerRouter);
+
+  // Engine-to-app only (same machine + INTERNAL_SECRET) — see routes/internal.ts.
+  app.use("/internal", internalRouter);
 
   app.use(errorHandler);
 

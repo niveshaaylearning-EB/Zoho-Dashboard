@@ -1,5 +1,8 @@
+import { z } from "zod/v4";
 import type { ValidationResult } from "@crm/shared";
 import { env } from "../config/env.js";
+import { callClaudeStructured } from "./claudeClient.js";
+import { claudeAllowed, recordGeminiUsage } from "../services/aiBudget.js";
 
 const MODEL = "gemini-3.6-flash";
 const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
@@ -42,17 +45,35 @@ const RESPONSE_FUNCTION = {
   },
 } as const;
 
+const Issue = z.object({ code: z.string(), message: z.string() });
+const ClaudeResult = z.object({ passed: z.boolean(), errors: z.array(Issue), warnings: z.array(Issue) });
+
 /**
- * Supplementary content check (spec Section 14), backed by Gemini's free-tier API instead of
- * Claude (no ongoing Anthropic API cost). This is additive/advisory only — it never gates the
- * DRAFT/APPROVAL state machine (that stays deterministic, see validationService.ts) and it never
- * sends anything. If no API key is configured, skip silently rather than blocking the workflow on
- * an optional check.
+ * Supplementary content check (spec Section 14). Claude (CLAUDE_MODEL) runs it while this month's
+ * budget allows (services/aiBudget.ts); Gemini otherwise, or whenever Claude fails or declines.
+ * Additive/advisory only — it never gates the DRAFT/APPROVAL state machine (that stays
+ * deterministic, see validationService.ts) and it never sends anything. With neither key
+ * configured it's skipped silently rather than blocking the workflow on an optional check.
  */
 export async function runClaudeContentValidation(input: ClaudeValidationInput): Promise<ValidationResult | null> {
-  if (!env.GEMINI_API_KEY) return null;
+  const prompt = buildPrompt(input);
+  if (await claudeAllowed()) {
+    try {
+      return await callClaudeStructured({
+        feature: "content-check",
+        system: "You review rendered client communications for problems before a human approves them. Report issues only; never rewrite content.",
+        content: [{ type: "text", text: prompt }],
+        schema: ClaudeResult,
+      });
+    } catch (err) {
+      console.error("[content-check] Claude failed, using Gemini instead:", err);
+    }
+  }
+  return runWithGemini(prompt);
+}
 
-  const prompt = `You are reviewing a rendered client communication before a human approves it for sending.
+function buildPrompt(input: ClaudeValidationInput): string {
+  return `You are reviewing a rendered client communication before a human approves it for sending.
 Check for: date mismatch (does the communication date make sense and match any dates mentioned in the copy),
 portfolio mismatch (does the content refer to the right portfolio), missing personalization (unresolved or
 generic placeholders like "there" instead of a name), broken placeholders (literal {{...}} left in the text),
@@ -70,7 +91,10 @@ ${input.emailHtml ?? "(none)"}
 
 WhatsApp content:
 ${input.whatsappContent ?? "(none)"}`;
+}
 
+async function runWithGemini(prompt: string): Promise<ValidationResult | null> {
+  if (!env.GEMINI_API_KEY) return null;
   const response = await fetch(`${API_URL}?key=${env.GEMINI_API_KEY}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -85,6 +109,7 @@ ${input.whatsappContent ?? "(none)"}`;
     throw new Error(`Gemini content validation failed: ${response.status} ${await response.text()}`);
   }
 
+  await recordGeminiUsage("content-check", MODEL);
   const data = await response.json();
   const call = data.candidates?.[0]?.content?.parts?.find((p: { functionCall?: unknown }) => p.functionCall)
     ?.functionCall as { args?: ValidationResult } | undefined;

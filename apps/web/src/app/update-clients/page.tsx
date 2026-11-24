@@ -9,6 +9,7 @@ interface ParsedContact {
   email: string;
   firstName: string;
   phone: string;
+  pan: string;
   cycleStatus: string;
 }
 

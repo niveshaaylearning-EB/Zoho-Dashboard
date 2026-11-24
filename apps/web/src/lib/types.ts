@@ -94,4 +94,11 @@ export interface AuthUser {
   email: string;
   name: string;
   role: string;
+  // From GET /api/auth/me — null until the user has added and verified a WhatsApp number.
+  whatsappPhone?: string | null;
+  // The one admin (ADMIN_EMAIL) who approves access requests.
+  isAdmin?: boolean;
+  // Home-page sections this user may open (SECTION_KEYS). Display only — the server checks every
+  // section's API itself, so editing this in the browser grants nothing.
+  sections?: string[];
 }

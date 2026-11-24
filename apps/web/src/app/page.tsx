@@ -1,43 +1,55 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
+import { SECTIONS } from "@crm/shared";
+import { api } from "@/lib/apiClient";
 import { NavBar } from "@/components/NavBar";
-import { PageHeader } from "@/components/ui";
+import { EmptyState, PageHeader } from "@/components/ui";
+import type { AuthUser } from "@/lib/types";
 
-// One tile per communication type. Rebalance is the first; more will be added here as they're
-// defined — each just needs a label, description, and a destination route.
-const COMMUNICATION_OPTIONS = [
-  {
-    label: "Rebalance",
-    description: "Portfolio rebalance notifications — the existing Communication Control Center.",
-    href: "/overview",
-  },
-  {
-    label: "Day 2 Rebalance",
-    description: "\"New additions\" nudge for not-yet-invested subscribers — new stock cards and portfolio report each time.",
-    href: "/communications/new?type=Day%202%20Rebalance&portfolioCode=MAKE_IN_INDIA",
-  },
-];
+// Main home page — one card per section the signed-in user has been given (Access requests).
+// Hiding a card is only for tidiness: each section's server routes refuse anyone without it.
+const SECTION_HREF: Record<string, string> = {
+  COMMUNICATION: "/communication",
+  EMAIL_TRACKER: "/email-tracker",
+  DISTRIBUTOR: "/distributor",
+};
 
 export default function HomePage() {
+  const [allowed, setAllowed] = useState<string[] | null>(null);
+
+  useEffect(() => {
+    api
+      .get<{ user: AuthUser }>("/api/auth/me")
+      .then((d) => setAllowed(d.user.sections ?? []))
+      .catch(() => setAllowed([]));
+  }, []);
+
+  const visible = SECTIONS.filter((s) => allowed?.includes(s.key));
+
   return (
     <div>
       <NavBar />
-      <main className="page-shell max-w-2xl">
-        <PageHeader title="What would you like to do?" description="Pick a communication type to get started." />
+      <main className="page-shell max-w-4xl">
+        <PageHeader title="Welcome" description="Pick an area to get started." />
 
-        <div className="flex flex-col gap-3">
-          {COMMUNICATION_OPTIONS.map((option) => (
-            <Link
-              key={option.href}
-              href={option.href}
-              className="card block px-5 py-4 transition-colors hover:border-ink-300"
-            >
-              <p className="text-[15px] font-semibold text-ink-950">{option.label}</p>
-              <p className="mt-1 text-sm text-ink-500">{option.description}</p>
-            </Link>
-          ))}
-        </div>
+        {allowed && visible.length === 0 ? (
+          <EmptyState>You don't have access to any section yet. Ask the admin to add one for you.</EmptyState>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {visible.map((section) => (
+              <Link
+                key={section.key}
+                href={SECTION_HREF[section.key]}
+                className="card flex min-h-36 flex-col justify-between px-5 py-5 transition-colors hover:border-ink-300"
+              >
+                <p className="text-lg font-semibold text-ink-950">{section.label}</p>
+                <p className="mt-3 text-sm text-ink-500">{section.description}</p>
+              </Link>
+            ))}
+          </div>
+        )}
       </main>
     </div>
   );

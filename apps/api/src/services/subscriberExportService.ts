@@ -3,25 +3,34 @@ import { and, eq, inArray } from "drizzle-orm";
 import { db, clients, clientPortfolios } from "@crm/db";
 import type { PortfolioCode } from "@crm/shared";
 import { ACTIVE_CYCLE_STATUSES } from "../config/smallcaseNameMap.js";
+import { toGreetingFirstName } from "./audienceFileImportService.js";
 
-export const SUBSCRIBER_STATUS_FILTERS = ["ACTIVE", "UNSUB", "ALL"] as const;
+export const SUBSCRIBER_STATUS_FILTERS = ["ACTIVE", "UNSUB", "REQUESTED", "ALL"] as const;
 export type SubscriberStatusFilter = (typeof SUBSCRIBER_STATUS_FILTERS)[number];
 
 /**
  * Builds an .xlsx workbook of subscribers for the given basket(s), filtered by status:
  * ACTIVE (SUBSCRIBED / GRACE PERIOD / SUBSCRIBED_USER_CANCELLED — see ACTIVE_CYCLE_STATUSES,
- * matching who actually gets pushed to Zoho), UNSUB (raw status "UNSUBSCRIBED" only), or ALL
+ * matching who actually gets pushed to Zoho), UNSUB (raw status "UNSUBSCRIBED" only), REQUESTED
+ * (raw status "REQUESTED_ACCESS" only — asked for access but never subscribed), or ALL
  * (every stored status, including REQUESTED_ACCESS and anything else — the full history).
+ *
+ * ALL with no baskets selected means every client on file, basket or not — including anyone whose
+ * basket has since closed, or who dropped out of a later subscription file (their client record
+ * stays even after their basket link is replaced). Asked for by the user directly.
  */
 export async function buildSubscriberExportWorkbook(
   portfolioCodes: PortfolioCode[],
   statusFilter: SubscriberStatusFilter,
 ): Promise<Buffer> {
-  const conditions = [inArray(clientPortfolios.portfolioCode, portfolioCodes)];
+  const everyClient = statusFilter === "ALL" && portfolioCodes.length === 0;
+  const conditions = everyClient ? [] : [inArray(clientPortfolios.portfolioCode, portfolioCodes)];
   if (statusFilter === "ACTIVE") {
     conditions.push(inArray(clientPortfolios.subscriptionStatus, [...ACTIVE_CYCLE_STATUSES]));
   } else if (statusFilter === "UNSUB") {
     conditions.push(eq(clientPortfolios.subscriptionStatus, "UNSUBSCRIBED"));
+  } else if (statusFilter === "REQUESTED") {
+    conditions.push(eq(clientPortfolios.subscriptionStatus, "REQUESTED_ACCESS"));
   }
 
   const rows = await db
@@ -29,28 +38,36 @@ export async function buildSubscriberExportWorkbook(
       firstName: clients.firstName,
       email: clients.email,
       phone: clients.phone,
+      pan: clients.pan,
+      status: clientPortfolios.subscriptionStatus,
     })
-    .from(clientPortfolios)
-    .innerJoin(clients, eq(clients.id, clientPortfolios.clientId))
-    .where(and(...conditions))
+    .from(clients)
+    // Left join only for "every client": keeps clients with no basket link at all.
+    [everyClient ? "leftJoin" : "innerJoin"](clientPortfolios, eq(clients.id, clientPortfolios.clientId))
+    .where(conditions.length > 0 ? and(...conditions) : undefined)
     .orderBy(clients.firstName);
 
-  // Dedupe by email — with multiple baskets selected and no per-basket column in the export,
-  // the same person appearing in two selected baskets would otherwise show up as an identical
-  // duplicate row.
-  const seen = new Set<string>();
-  const sheetRows = rows
-    .filter((r) => {
-      const key = r.email ?? "";
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
+  // Dedupe by person: PAN when we have one (the same person can be on file under more than one
+  // email — 314 duplicates in the 05-11-2026 file), otherwise email. Also covers the same person
+  // appearing in several selected baskets. When a person has several rows, an active-status row
+  // wins, so their kept email/phone is the one they're actually subscribed under.
+  const byPerson = new Map<string, (typeof rows)[number]>();
+  for (const r of rows) {
+    const key = r.pan ? `pan:${r.pan}` : `email:${(r.email ?? "").toLowerCase()}`;
+    const kept = byPerson.get(key);
+    if (!kept || (!ACTIVE_CYCLE_STATUSES.has(kept.status ?? "") && ACTIVE_CYCLE_STATUSES.has(r.status ?? ""))) {
+      byPerson.set(key, r);
+    }
+  }
+  const sheetRows = [...byPerson.values()]
+    // Re-applied here (not just at import) so names stored by uploads from before the
+    // single-letter rule existed still come out as "Investor" without needing a re-upload.
     .map((r) => ({
-      "First Name": r.firstName,
+      "First Name": toGreetingFirstName(r.firstName),
       Email: r.email ?? "",
       Phone: r.phone ?? "",
-    }));
+    }))
+    .sort((a, b) => a["First Name"].localeCompare(b["First Name"]));
 
   const workbook = XLSX.utils.book_new();
   const worksheet = XLSX.utils.json_to_sheet(sheetRows, {

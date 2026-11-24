@@ -11,6 +11,8 @@ export interface ParsedContact {
   email: string;
   firstName: string;
   phone: string;
+  /** PAN, uppercased — blank when the file has none. The subscriber export dedupes on it. */
+  pan: string;
   /** Raw "Cycle Level Status" value from the file (SUBSCRIBED, GRACE PERIOD, UNSUBSCRIBED, etc.) */
   cycleStatus: string;
 }
@@ -20,27 +22,70 @@ function toTitleCase(word: string): string {
   return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
 }
 
+// Leading titles/honorifics skipped so the greeting uses the actual name ("Dr. Mehta" -> "Mehta").
+// Beyond the standard English ones, these are the title-like first words actually found in the
+// stored client data: Md (Mohammed), Sri/Shri/Shree, Kumari/Km. Compared letters-only, lowercased.
+const NAME_TITLES = new Set([
+  "dr", "mr", "mrs", "ms", "miss", "mx", "prof",
+  "md", "sri", "shri", "shree", "smt", "kumari", "km",
+]);
+
+// Letters plus combining marks, so a short Devanagari name like "रा" (consonant + vowel sign)
+// isn't mistaken for a single-letter initial.
+function lettersOnly(word: string): string {
+  return word.replace(/[^\p{L}\p{M}]/gu, "");
+}
+
+/**
+ * First word of a full name after any leading titles (see NAME_TITLES), title-cased — or
+ * "Investor" when there's nothing usable: a blank name, a name that's only titles, or a word
+ * that's just a single letter once punctuation is ignored ("A Kumar", "R. Shah") — an initial,
+ * not a name to greet someone by. Confirmed with the user directly.
+ */
+export function toGreetingFirstName(fullName: string | null | undefined): string {
+  const words = String(fullName ?? "").trim().split(/\s+/).filter(Boolean);
+  const firstWord = words.find((w) => !NAME_TITLES.has(lettersOnly(w).toLowerCase())) ?? "";
+  return lettersOnly(firstWord).length > 1 ? toTitleCase(firstWord) : "Investor";
+}
+
 const REQUIRED_COLUMNS = ["smallcase Name", "Cycle Level Status", "Latest Cycle?", "Email", "Contact", "Name"];
 
 /**
  * Parses the real subscription/billing-cycle export (confirmed structure, 2026-08-17 file) into
  * every basket at once — one row per billing cycle per client, so the same person can appear
- * many times; only each client's most recent cycle ("Latest Cycle?" === true) is kept. Every
+ * many times; only each client's most recent cycle is kept ("Latest Cycle?" === true, or for
+ * clients with no such row — everyone who has unsubscribed — their most recent row). Every
  * status is kept (not just "active" ones) along with the raw status string, so downstream
  * consumers can decide who counts as active (ACTIVE_CYCLE_STATUSES: SUBSCRIBED, GRACE PERIOD,
  * SUBSCRIBED_USER_CANCELLED — confirmed with the user directly) versus who's kept only for the
  * subscriber-status export (REQUESTED_ACCESS, UNSUBSCRIBED, or anything else). Rows missing an
- * email or phone are dropped rather than guessed at. Only the first word of the Name column is
- * kept (title-cased); a blank name becomes "Investor" rather than being guessed from the email —
- * both confirmed with the user directly.
+ * email are dropped rather than guessed at; rows missing a phone are kept with a blank phone (the
+ * user wants "All clients" to include everyone — 811 REQUESTED_ACCESS clients in the 05-11-2026
+ * file had no phone at all). Only the first word of the Name column is
+ * kept (title-cased); a blank name or a single-letter first word becomes "Investor" rather than
+ * being guessed from the email — see toGreetingFirstName, confirmed with the user directly.
  */
 export function parseAllActiveSubscribersFromWorkbook(buffer: Buffer): {
   contactsByPortfolio: Record<PortfolioCode, ParsedContact[]>;
   totalRowsInFile: number;
 } {
-  const wb = XLSX.read(buffer, { type: "buffer" });
-  const sheet = wb.Sheets["FlatFee"] ?? wb.Sheets[wb.SheetNames[0]];
-  const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" }) as unknown[][];
+  // Lean read — measured on the real 40 MB / 210k-row 05-11-2026 file: half the time and half the
+  // peak memory (11.6s / 1.2 GB vs 24.4s / 2.4 GB) of a default read, same values. Reading only
+  // the one sheet needed, in dense mode, without building formatted-text/number-format/HTML
+  // copies of every cell. The default read pushed the worker into endless garbage collection on
+  // a machine with little free RAM, leaving the upload stuck on "Reading your file…".
+  const sheetNames = XLSX.read(buffer, { type: "buffer", bookSheets: true }).SheetNames;
+  const sheetName = sheetNames.includes("FlatFee") ? "FlatFee" : sheetNames[0];
+  const wb = XLSX.read(buffer, {
+    type: "buffer",
+    sheets: [sheetName],
+    dense: true,
+    cellText: false,
+    cellNF: false,
+    cellHTML: false,
+    cellStyles: false,
+  });
+  const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, defval: "", raw: true }) as unknown[][];
   const header = (rows[0] ?? []) as string[];
   const idx = (name: string) => header.indexOf(name);
 
@@ -55,29 +100,62 @@ export function parseAllActiveSubscribersFromWorkbook(buffer: Buffer): {
   const iEmail = idx("Email");
   const iContact = idx("Contact");
   const iName = idx("Name");
+  // Optional — only used to pick the most recent row for clients with no "Latest Cycle?" row.
+  const iCycleNo = idx("Cycle No");
+  const iStartDate = idx("Start Date");
+  // Optional too, so an older file without it still imports (PAN just stays blank).
+  const iPan = idx("PAN");
 
   const byPortfolioByEmail: Record<string, Map<string, ParsedContact>> = {};
-  for (const p of PORTFOLIOS) byPortfolioByEmail[p.code] = new Map();
+  // Confirmed against the real 05-11-2026 file: clients who have unsubscribed have NO row with
+  // "Latest Cycle?" === true — all their rows are false (13,875 of 42,735 clients). Keeping only
+  // latest-cycle rows silently dropped every one of them, so "All clients" came out ~28k and
+  // "Unsubscribed" was always empty. For a client + basket with no latest-cycle row, fall back to
+  // their most recent row (highest Cycle No, then latest Start Date) and keep its status.
+  const fallbackByPortfolioByEmail: Record<string, Map<string, { rank: [number, number]; contact: ParsedContact }>> = {};
+  for (const p of PORTFOLIOS) {
+    byPortfolioByEmail[p.code] = new Map();
+    fallbackByPortfolioByEmail[p.code] = new Map();
+  }
 
   for (let i = 1; i < rows.length; i++) {
     const r = rows[i];
-    if (r[iLatestCycle] !== true) continue;
 
     const portfolioCode = SMALLCASE_NAME_TO_PORTFOLIO_CODE[String(r[iSmallcase])];
     if (!portfolioCode) continue;
 
     const email = String(r[iEmail] ?? "").trim();
     const phone = String(r[iContact] ?? "").trim();
-    if (!email || !phone) continue;
+    if (!email) continue;
 
-    const fullName = String(r[iName] ?? "").trim();
-    const [firstWord] = fullName.split(/\s+/).filter(Boolean);
-    byPortfolioByEmail[portfolioCode].set(email, {
+    const contact: ParsedContact = {
       email,
-      firstName: firstWord ? toTitleCase(firstWord) : "Investor",
+      firstName: toGreetingFirstName(String(r[iName] ?? "")),
       phone,
+      pan: iPan === -1 ? "" : String(r[iPan] ?? "").trim().toUpperCase(),
       cycleStatus: String(r[iCycleStatus] ?? "").trim(),
-    });
+    };
+
+    if (r[iLatestCycle] === true) {
+      byPortfolioByEmail[portfolioCode].set(email, contact);
+      continue;
+    }
+
+    const rank: [number, number] = [
+      iCycleNo === -1 ? 0 : Number(r[iCycleNo]) || 0,
+      iStartDate === -1 ? 0 : Number(r[iStartDate]) || 0,
+    ];
+    const current = fallbackByPortfolioByEmail[portfolioCode].get(email);
+    if (!current || rank[0] > current.rank[0] || (rank[0] === current.rank[0] && rank[1] >= current.rank[1])) {
+      fallbackByPortfolioByEmail[portfolioCode].set(email, { rank, contact });
+    }
+  }
+
+  for (const p of PORTFOLIOS) {
+    const latest = byPortfolioByEmail[p.code];
+    for (const [email, { contact }] of fallbackByPortfolioByEmail[p.code]) {
+      if (!latest.has(email)) latest.set(email, contact);
+    }
   }
 
   const contactsByPortfolio = Object.fromEntries(
@@ -114,8 +192,22 @@ export function parseAllActiveSubscribersInWorker(
     );
     worker.once("error", (err) => {
       worker.terminate();
-      reject(err);
+      reject(
+        (err as NodeJS.ErrnoException).code === "ERR_WORKER_OUT_OF_MEMORY"
+          ? new Error("Ran out of memory reading this file — close other programs and try again.")
+          : err,
+      );
     });
+    // Before this, a worker that died without posting a message (e.g. killed) left the request —
+    // and the page's "Reading your file…" — waiting forever. Settling twice is a no-op.
+    worker.once("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`Reading the file stopped unexpectedly (exit code ${code}) — try again.`));
+    });
+    const timer = setTimeout(() => {
+      reject(new Error("Reading the file took longer than 5 minutes — try again, or close other programs first."));
+      worker.terminate();
+    }, 5 * 60 * 1000);
   });
 }
 
@@ -175,7 +267,8 @@ export async function replacePortfolioAudience(portfolioCode: PortfolioCode, con
           clientCode: `CL-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
           firstName: c.firstName,
           email: c.email,
-          phone: c.phone,
+          phone: c.phone || null,
+          pan: c.pan || null,
         })
         .onConflictDoNothing({ target: clients.email })
         .returning();
@@ -183,7 +276,15 @@ export async function replacePortfolioAudience(portfolioCode: PortfolioCode, con
       if (client) clientsCreated++;
       else client = (await db.select().from(clients).where(eq(clients.email, c.email)).limit(1))[0];
     } else {
-      await db.update(clients).set({ firstName: c.firstName, phone: c.phone }).where(eq(clients.id, client.id));
+      // A blank phone/PAN never overwrites one already on file for this client.
+      await db
+        .update(clients)
+        .set({
+          firstName: c.firstName,
+          ...(c.phone ? { phone: c.phone } : {}),
+          ...(c.pan ? { pan: c.pan } : {}),
+        })
+        .where(eq(clients.id, client.id));
       clientsUpdated++;
     }
     if (!client) continue;

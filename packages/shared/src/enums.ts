@@ -108,3 +108,14 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
 export function roleHasPermission(role: UserRole, permission: Permission): boolean {
   return ROLE_PERMISSIONS[role]?.includes(permission) ?? false;
 }
+
+// Areas of the app shown as cards on the home page. Each user is given access to some of them
+// (users.sections); the admin (ADMIN_EMAIL) always has all of them. The server blocks every API
+// route of a section the user doesn't have — hiding the card alone isn't the protection.
+export const SECTIONS = [
+  { key: "COMMUNICATION", label: "Communication", description: "Rebalance and Day 2 Rebalance emails and WhatsApp messages to subscribers." },
+  { key: "EMAIL_TRACKER", label: "Email tracker", description: "Client emails to research.smallcase@: reply times, pending replies, query types and the weekly review." },
+  { key: "DISTRIBUTOR", label: "Distributor", description: "MF/PMS/AIF distributor prospects: discovery, verification, scoring, pipeline and outreach." },
+] as const;
+export type SectionKey = (typeof SECTIONS)[number]["key"];
+export const SECTION_KEYS = SECTIONS.map((s) => s.key) as SectionKey[];

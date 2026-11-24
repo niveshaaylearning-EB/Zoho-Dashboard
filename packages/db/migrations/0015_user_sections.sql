@@ -1,0 +1,1 @@
+ALTER TABLE "users" ADD COLUMN "sections" jsonb DEFAULT '["COMMUNICATION"]'::jsonb NOT NULL;

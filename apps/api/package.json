@@ -12,7 +12,7 @@
     "launch-zoho-browser": "tsx scripts/launch-zoho-browser.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.27.3",
+    "@anthropic-ai/sdk": "^1.10.0",
     "@crm/db": "*",
     "@crm/shared": "*",
     "bcryptjs": "^2.4.3",
@@ -26,6 +26,7 @@
     "ioredis": "^5.4.1",
     "jsonwebtoken": "^9.0.2",
     "multer": "^2.2.0",
+    "nodemailer": "^10.3.1",
     "playwright": "^1.47.0",
     "xlsx": "^0.18.5",
     "zod": "^3.23.8"
@@ -38,6 +39,7 @@
     "@types/jsonwebtoken": "^9.0.6",
     "@types/multer": "^2.2.0",
     "@types/node": "^20.14.0",
+    "@types/nodemailer": "^8.0.2",
     "tsx": "^4.19.0",
     "typescript": "^5.5.4"
   }

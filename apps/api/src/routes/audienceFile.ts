@@ -75,10 +75,13 @@ audienceFileRouter.post(
             email: typeof row.email === "string" ? row.email.trim() : "",
             firstName: typeof row.firstName === "string" ? row.firstName.trim() : "",
             phone: typeof row.phone === "string" ? row.phone.trim() : "",
+            pan: typeof row.pan === "string" ? row.pan.trim().toUpperCase() : "",
             cycleStatus: typeof row.cycleStatus === "string" ? row.cycleStatus.trim() : "",
           };
         })
-        .filter((c) => c.email && c.firstName && c.phone);
+        // Phone is optional — clients with none (mostly REQUESTED_ACCESS) are kept so "All
+        // clients" includes everyone; see parseAllActiveSubscribersFromWorkbook.
+        .filter((c) => c.email && c.firstName);
     }
 
     const results = await replaceAllPortfolioAudiences(contactsByPortfolio);

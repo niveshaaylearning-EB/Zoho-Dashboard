@@ -5,6 +5,7 @@ import {
   text,
   date,
   integer,
+  doublePrecision,
   boolean,
   jsonb,
   timestamp,
@@ -30,9 +31,36 @@ export const whatsappBatchStatusEnum = pgEnum("whatsapp_batch_status", WHATSAPP_
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
   email: text("email").notNull().unique(),
-  passwordHash: text("password_hash").notNull(),
+  // Legacy — sign-in is email + one-time code (email and WhatsApp) now, never a password.
+  passwordHash: text("password_hash"),
   name: text("name").notNull(),
   role: userRoleEnum("role").notNull().default("VIEWER"),
+  // PENDING until the admin (ADMIN_EMAIL) approves a self-requested account; only APPROVED users
+  // can sign in. Existing accounts default to APPROVED.
+  status: text("status").notNull().default("APPROVED"),
+  // International format, e.g. +919876543210 — verified with a WhatsApp code before it's saved.
+  whatsappPhone: text("whatsapp_phone"),
+  // Home-page sections this user may open (SECTION_KEYS in @crm/shared) — set by the admin when
+  // approving access. The admin (ADMIN_EMAIL) always has every section regardless of this list.
+  sections: jsonb("sections").$type<string[]>().notNull().default(["COMMUNICATION"]),
+  approvedBy: uuid("approved_by"),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// One-time 6-digit codes: LOGIN (sent to email + WhatsApp) and PHONE_VERIFY (sent to the WhatsApp
+// number being added — at access request, or when changing it on the profile). Only a hash of the
+// code is stored; each code expires, allows a few wrong guesses, and can be used once.
+export const authCodes = pgTable("auth_codes", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  email: text("email").notNull(),
+  purpose: text("purpose").notNull(),
+  // PHONE_VERIFY only: the number the code was sent to, so it can't be swapped after verifying.
+  phone: text("phone"),
+  codeHash: text("code_hash").notNull(),
+  attempts: integer("attempts").notNull().default(0),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  usedAt: timestamp("used_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -55,6 +83,9 @@ export const clients = pgTable("clients", {
   lastName: text("last_name"),
   email: text("email").unique(),
   phone: text("phone"),
+  // From the subscription file's PAN column. Not unique: the same person can appear under more
+  // than one email (286 PANs in the 05-11-2026 file) — the subscriber export dedupes on it.
+  pan: text("pan"),
   state: text("state"),
   riskProfile: text("risk_profile"),
   startDate: date("start_date"),
@@ -237,4 +268,35 @@ export const auditLogs = pgTable("audit_logs", {
   entityId: text("entity_id"),
   details: jsonb("details"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// One row per AI call — Claude calls carry their real token counts and ₹ cost (priced from the
+// model's per-token rate at USD_INR_RATE), so the month's spend is exact, not estimated. Gemini
+// calls are logged too (cost 0) so it's visible which provider handled what.
+export const aiUsage = pgTable("ai_usage", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  // Calendar month in India time, "YYYY-MM" — the budget period this call counts against.
+  month: text("month").notNull(),
+  feature: text("feature").notNull(),
+  provider: text("provider").notNull(),
+  model: text("model").notNull(),
+  inputTokens: integer("input_tokens").notNull().default(0),
+  outputTokens: integer("output_tokens").notNull().default(0),
+  costInr: doublePrecision("cost_inr").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// The Claude budget for one calendar month (India time). Starts at AI_MONTHLY_CAP_INR (₹1,200) in
+// CLAUDE mode; reaching the cap flips it to PAUSED (Gemini handles everything) until the admin
+// either raises the cap for the rest of the month (back to CLAUDE) or picks GEMINI until month end.
+// A new month gets a fresh row, so it always starts again at ₹1,200 on Claude.
+export const aiBudgetMonths = pgTable("ai_budget_months", {
+  month: text("month").primaryKey(),
+  capInr: doublePrecision("cap_inr").notNull(),
+  mode: text("mode").notNull().default("CLAUDE"),
+  // Alert emails already sent for the CURRENT cap — cleared when the cap is raised.
+  alertedNearAt: timestamp("alerted_near_at", { withTimezone: true }),
+  alertedCapAt: timestamp("alerted_cap_at", { withTimezone: true }),
+  updatedBy: uuid("updated_by"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

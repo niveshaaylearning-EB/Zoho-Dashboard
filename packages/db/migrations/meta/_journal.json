@@ -85,6 +85,34 @@
       "when": 1788242788285,
       "tag": "0011_cheerful_dakota_north",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1793866940601,
+      "tag": "0012_add_client_pan",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1793872769536,
+      "tag": "0013_otp_login_and_access_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1795151067865,
+      "tag": "0014_ai_budget",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1795500251473,
+      "tag": "0015_user_sections",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,9 @@
 import { chromium } from "playwright";
+import { z } from "zod/v4";
 import { env } from "../config/env.js";
 import type { StockCard } from "@crm/shared";
+import { callClaudeStructured } from "../ai/claudeClient.js";
+import { claudeAllowed, recordGeminiUsage } from "./aiBudget.js";
 
 // Tried in order. The free tier regularly answers 503 "model is currently experiencing high
 // demand" (confirmed live — that's what left a Make in India job with no cards at all), so a
@@ -18,7 +21,7 @@ const MAX_PAGES = 10;
  * renders on screen under that permission — confirmed live this session — so a headless browser
  * reading the rendered pages works where a plain fetch() of the file bytes would 403.
  */
-async function screenshotPdfPages(driveUrl: string): Promise<Buffer[]> {
+export async function screenshotPdfPages(driveUrl: string): Promise<Buffer[]> {
   const viewUrl = driveUrl.replace(/\/(edit|preview)?(\?.*)?$/, "/view");
   const browser = await chromium.launch({ headless: true });
   try {
@@ -67,7 +70,7 @@ const CARDS_FUNCTION = {
             title: { type: "string", description: "Descriptive positioning headline — never the company's real name" },
             description: {
               type: "string",
-              description: "2-4 sentence investment rationale synthesized from the document, ~250-350 characters",
+              description: "2-3 short sentences, under 350 characters, written for the client",
             },
           },
           required: ["badge", "title", "description"],
@@ -83,7 +86,7 @@ const CARDS_FUNCTION = {
             title: { type: "string", description: "Descriptive positioning headline — never the company's real name" },
             description: {
               type: "string",
-              description: "The exit reason the document gives, paraphrased in 1-2 sentences — nothing invented",
+              description: "One sentence giving the exit reason the document states — nothing invented",
             },
           },
           required: ["badge", "title", "description"],
@@ -94,18 +97,20 @@ const CARDS_FUNCTION = {
   },
 } as const;
 
-const SYSTEM_PROMPT = `You extract content from a client-facing portfolio rebalance rationale PDF (screenshotted page by page) to build email cards: one card per newly-added stock ("cards") and one card per removed stock ("removals").
+export const SYSTEM_PROMPT = `You extract content from a client-facing portfolio rebalance rationale PDF (screenshotted page by page) to build email cards: one card per newly-added stock ("cards") and one card per removed stock ("removals").
 
 Use the section titled "Additions" (or similar) for cards and the section titled "Removals" (or "Exits", or similar) for removals. Ignore all boilerplate/disclosure/disclaimer pages (SEBI registration numbers, terms and conditions, etc.).
 
-CRITICAL COMPLIANCE RULE (SEBI): the actual company name must NEVER appear anywhere in your output — not in badge, title, or description, for additions and removals alike. Describe the sector, business model and competitive positioning instead. For example, if the document names "Sanghvi Movers Ltd", write something like "Asia's Largest Crane Rental Operator" as the title, never the real name. If you are unsure whether a phrase reveals the company's identity too specifically, prefer a more generic sector description.
+CRITICAL COMPLIANCE RULE (SEBI): the actual company name must NEVER appear anywhere in your output — not in badge, title, or description, for additions and removals alike. Describe the sector, business model and competitive positioning instead. For example, if the document names "Sanghvi Movers Ltd", write something like "Asia's Largest Crane Rental Operator" as the title, never the real name. Never reuse distinctive words from the company's name either, even as a description: for "Krishna Defence & Allied Industries" don't write "Defence & Allied Industries Manufacturer" — write "Defence Equipment Manufacturer". Avoid niche product descriptions that point to a single listed company (e.g. "glass-lined equipment" when only one or two companies make it); use the broader category instead ("Process Equipment Manufacturer"). When unsure, prefer the more generic sector description.
+
+These cards go straight into an email to clients, so write as the portfolio manager speaking to the client. Never refer to the source — no "the document states", "according to the report", "the PDF says", "no further reason is given".
 
 For each addition, write:
 - badge: a short sector/category label (2-4 words)
-- title: a descriptive positioning headline (not the company name)
-- description: 2-4 sentences synthesizing the investment rationale from the document (market position, growth drivers, financials mentioned) — do not just copy sentences verbatim, paraphrase while keeping the real numbers/facts. Only use figures the document actually states — never add up or derive new totals.
+- title: a descriptive positioning headline (not the company name), under 70 characters
+- description: 2-3 short sentences, UNDER 350 CHARACTERS in total. Pick only the 2-3 strongest points (market position, the key growth driver, one or two headline figures) — do not try to cover everything in the document. Paraphrase rather than copy, keeping the real numbers/facts. Only use figures the document actually states — never add up or derive new totals.
 
-For each removal, use the same badge/title/description format and the same anonymization. Removals usually get only a line or two in the document, so the description should state the exit reason the document gives (paraphrased, 1-2 sentences, referring to the company only by its description, e.g. "this cables & wires manufacturer"). Do not invent reasons, figures or rationale the document does not give.
+For each removal, use the same badge/title format and the same anonymization. The description is ONE sentence giving the exit reason the document states, in client-facing words, e.g. "We have exited this position to reallocate capital towards better opportunities." or "We have exited this position to book profits." Do not invent reasons, figures or rationale the document does not give, and do not embellish the stated reason.
 
 If the document has no "Additions" section return an empty cards array; if it has no "Removals" section return an empty removals array.`;
 
@@ -115,15 +120,48 @@ If the document has no "Additions" section return an empty cards array; if it ha
  * hand-type each card. Called automatically when a Day 2 Rebalance job's portfolio_report_url is
  * saved with no cards yet (see routes/communications.ts); the result lands in the same structured
  * form (StockCardsEditor) so it's still visible and editable, never silently trusted unreviewed.
- * Backed by Gemini's free-tier API instead of Claude (no ongoing Anthropic API cost).
+ * Claude (CLAUDE_MODEL) reads the pages while this month's budget allows (services/aiBudget.ts);
+ * Gemini does it otherwise, and also whenever Claude fails or declines — so the cards always get
+ * filled. Tested side by side on 4 real PDFs (2026-11-19): Claude kept to the PDF's figures and
+ * exit reasons where Gemini embellished them.
  */
 export async function extractStockCardsFromPdfUrl(
   driveUrl: string,
 ): Promise<{ additions: StockCard[]; removals: StockCard[] }> {
-  if (!env.GEMINI_API_KEY) throw new Error("GEMINI_API_KEY is not configured — cannot auto-extract stock cards.");
-
   const screenshots = await screenshotPdfPages(driveUrl);
   if (screenshots.length === 0) return { additions: [], removals: [] };
+
+  if (await claudeAllowed()) {
+    try {
+      return await extractWithClaude(screenshots);
+    } catch (err) {
+      console.error("[stock-cards] Claude failed, using Gemini instead:", err);
+    }
+  }
+  return extractWithGemini(screenshots);
+}
+
+const ClaudeCard = z.object({ badge: z.string(), title: z.string(), description: z.string() });
+const ClaudeCards = z.object({ cards: z.array(ClaudeCard), removals: z.array(ClaudeCard) });
+
+async function extractWithClaude(screenshots: Buffer[]): Promise<{ additions: StockCard[]; removals: StockCard[] }> {
+  const result = await callClaudeStructured({
+    feature: "stock-cards",
+    system: SYSTEM_PROMPT,
+    content: [
+      ...screenshots.map((buf) => ({
+        type: "image" as const,
+        source: { type: "base64" as const, media_type: "image/png" as const, data: buf.toString("base64") },
+      })),
+      { type: "text" as const, text: "Extract the Additions and Removals cards from these PDF pages, following the rules above." },
+    ],
+    schema: ClaudeCards,
+  });
+  return { additions: result.cards, removals: result.removals };
+}
+
+async function extractWithGemini(screenshots: Buffer[]): Promise<{ additions: StockCard[]; removals: StockCard[] }> {
+  if (!env.GEMINI_API_KEY) throw new Error("GEMINI_API_KEY is not configured — cannot auto-extract stock cards.");
 
   const requestBody = JSON.stringify({
     systemInstruction: { role: "system", parts: [{ text: SYSTEM_PROMPT }] },
@@ -141,6 +179,7 @@ export async function extractStockCardsFromPdfUrl(
   });
 
   let response: Response | null = null;
+  let usedModel = "";
   let lastError = "";
   outer: for (const model of MODELS) {
     for (let attempt = 0; attempt < ATTEMPTS_PER_MODEL; attempt++) {
@@ -151,6 +190,7 @@ export async function extractStockCardsFromPdfUrl(
       });
       if (res.ok) {
         response = res;
+        usedModel = model;
         break outer;
       }
       lastError = `${model}: ${res.status} ${await res.text()}`;
@@ -163,6 +203,7 @@ export async function extractStockCardsFromPdfUrl(
     throw new Error(`Gemini stock card extraction failed — the AI service is busy right now, try "Read PDF now" again in a minute. (${lastError.slice(0, 300)})`);
   }
 
+  await recordGeminiUsage("stock-cards", usedModel);
   const data = await response.json();
   const call = data.candidates?.[0]?.content?.parts?.find((p: { functionCall?: unknown }) => p.functionCall)
     ?.functionCall as { args?: { cards?: StockCard[]; removals?: StockCard[] } } | undefined;

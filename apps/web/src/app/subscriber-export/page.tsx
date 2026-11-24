@@ -5,21 +5,41 @@ import { api, ApiError } from "@/lib/apiClient";
 import { NavBar } from "@/components/NavBar";
 import { Banner, Button, PageHeader, Section } from "@/components/ui";
 
+// fileName: the short basket name used in the downloaded file's name (see exportFileName).
 const PORTFOLIOS = [
-  { code: "GREEN_ENERGY", name: "Green Energy" },
-  { code: "TECHSTACK_THEME", name: "TechStack" },
-  { code: "TRENDS_TRILOGY", name: "Trilogy" },
-  { code: "IPO_PORTFOLIO", name: "IPO Basket" },
-  { code: "CONSUMER_PORTFOLIO", name: "Consumer Trends" },
-  { code: "MAKE_IN_INDIA", name: "Make in India" },
-  { code: "MID_SMALL_CAP", name: "Mid & Small Cap" },
+  { code: "GREEN_ENERGY", name: "Green Energy", fileName: "green" },
+  { code: "TECHSTACK_THEME", name: "TechStack", fileName: "techstack" },
+  { code: "TRENDS_TRILOGY", name: "Trilogy", fileName: "trilogy" },
+  { code: "IPO_PORTFOLIO", name: "IPO Basket", fileName: "ipo" },
+  { code: "CONSUMER_PORTFOLIO", name: "Consumer Trends", fileName: "consumer" },
+  { code: "MAKE_IN_INDIA", name: "Make in India", fileName: "make in india" },
+  { code: "MID_SMALL_CAP", name: "Mid & Small Cap", fileName: "mid small cap" },
 ];
 
 const STATUS_FILTERS = [
-  { value: "ACTIVE", label: "Active subscribers", hint: "Subscribed, grace period, or cancelled-but-still-active this cycle." },
-  { value: "UNSUB", label: "Unsubscribed", hint: "Only those who have unsubscribed." },
-  { value: "ALL", label: "All clients", hint: "Every status ever recorded, from the start till date — the complete history." },
+  { value: "ACTIVE", fileName: "active", label: "Active subscribers", hint: "Subscribed, grace period, or cancelled-but-still-active this cycle." },
+  { value: "UNSUB", fileName: "unsubscribed", label: "Unsubscribed", hint: "Only those who have unsubscribed." },
+  { value: "REQUESTED", fileName: "requested access", label: "Requested access", hint: "Only those who requested access but haven't subscribed." },
+  { value: "ALL", fileName: "all clients", label: "All clients", hint: "Every status ever recorded, from the start till date — the complete history. Leave all baskets unticked to get every client on file, including closed baskets." },
 ] as const;
+
+// e.g. "green active 02112026.xlsx" — basket(s), status, then today's date (DDMMYYYY, India
+// time), as asked for by the user. Several baskets are joined with "-" in the page's order;
+// every basket selected becomes "all baskets"; no basket (only allowed with All clients — every
+// client on file) leaves the basket part out: "all clients 05112026.xlsx".
+function exportFileName(selected: Set<string>, statusFilter: string): string {
+  const baskets =
+    selected.size === 0
+      ? ""
+      : selected.size === PORTFOLIOS.length
+        ? "all baskets"
+        : PORTFOLIOS.filter((p) => selected.has(p.code)).map((p) => p.fileName).join("-");
+  const status = STATUS_FILTERS.find((f) => f.value === statusFilter)?.fileName ?? statusFilter.toLowerCase();
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric" })
+    .formatToParts(new Date());
+  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${baskets ? `${baskets} ` : ""}${status} ${part("day")}${part("month")}${part("year")}.xlsx`;
+}
 
 export default function SubscriberExportPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -41,8 +61,8 @@ export default function SubscriberExportPage() {
   }
 
   async function handleExport() {
-    if (selected.size === 0) {
-      setError("Pick at least one basket first.");
+    if (selected.size === 0 && statusFilter !== "ALL") {
+      setError("Pick at least one basket first — or choose All clients to export everyone.");
       return;
     }
     setBusy(true);
@@ -55,7 +75,7 @@ export default function SubscriberExportPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = "subscribers-export.xlsx";
+      a.download = exportFileName(selected, statusFilter);
       document.body.appendChild(a);
       a.click();
       a.remove();
