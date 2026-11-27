@@ -8,7 +8,7 @@ import { env } from "../config/env.js";
  * template (same as the PF performance dashboard's backend/auth.py).
  */
 
-const SENDER_NAME = "Niveshaay Communication Control Center";
+const SENDER_NAME = "Niveshaay";
 
 async function sendViaSmtp(to: string, subject: string, text: string): Promise<void> {
   const transport = nodemailer.createTransport({
