@@ -74,7 +74,9 @@ function SignIn({ onRequestAccess }: { onRequestAccess: () => void }) {
       } catch {
         // Not remembered — harmless.
       }
-      router.push("/");
+      // Back to the page that sent you here (same-site paths only), else home.
+      const next = new URLSearchParams(window.location.search).get("next");
+      router.push(next && next.startsWith("/") && !next.startsWith("//") ? next : "/");
     } catch (err) {
       setError(errorMessage(err, "Sign-in failed"));
     } finally {

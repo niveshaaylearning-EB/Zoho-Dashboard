@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { BackButton } from "@/components/BackButton";
-import { api } from "@/lib/apiClient";
+import { api, ApiError } from "@/lib/apiClient";
 import type { AuthUser } from "@/lib/types";
 
 const NAV_ITEMS = [
@@ -70,7 +70,13 @@ export function NavBar() {
             .catch(() => setImportAvailable(false));
         }
       })
-      .catch(() => setUser(null));
+      .catch((err) => {
+        setUser(null);
+        // Signed out or session expired (sessions last 12 hours): go to sign-in, then come back here.
+        if (err instanceof ApiError && err.status === 401 && pathname !== "/login") {
+          router.replace(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`);
+        }
+      });
   }, [pathname, router]);
 
   async function logout() {

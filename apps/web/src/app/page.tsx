@@ -38,8 +38,9 @@ export default function HomePage() {
     api
       .get<{ user: AuthUser }>("/api/auth/me")
       .then((d) => setUser(d.user))
-      .catch(() => setUser(null))
-      .finally(() => setLoaded(true));
+      .then(() => setLoaded(true))
+      // Not signed in: the top bar sends you to sign-in; don't flash "no access" meanwhile.
+      .catch(() => setUser(null));
   }, []);
 
   const visible = SECTIONS.filter((s) => user?.sections?.includes(s.key));
