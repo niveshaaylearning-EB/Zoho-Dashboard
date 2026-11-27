@@ -118,6 +118,18 @@
 .wk-hl section.click:hover .wk-big { color: var(--color-accent); text-decoration: underline; text-underline-offset: 4px; }
 .wk-lead b.click { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
 .wk-lead b.click:hover { color: var(--color-accent); }
+.nv-sum { border: 1px solid var(--color-border-line); border-left: 3px solid var(--color-terra); background: var(--color-bg); padding: var(--cds-pad-md); display: flex; flex-direction: column; gap: var(--cds-gap-sm); }
+.nv-sum h3 { margin: 0; font-family: var(--font-anthropic-serif); font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--color-fg-muted); }
+.nv-sum-topics { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.nv-sum-head { display: flex; justify-content: space-between; gap: 12px; font-weight: 600; font-size: var(--cds-font-size-body); }
+.nv-sum-n { font-weight: 400; color: var(--color-fg-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.nv-sum-q { margin: 2px 0 0; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); line-height: 1.45; }
+.nv-sum-kw { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.nv-sum-kw .nv-mail-lbl { margin-right: 4px; }
+.nv-chipbtn { font: inherit; font-size: var(--cds-font-size-caption); color: var(--color-fg); background: var(--color-panel); border: 1px solid var(--color-border-line); padding: 3px 8px; cursor: pointer; }
+.nv-chipbtn:hover, .nv-chipbtn:focus-visible { border-color: var(--color-terra); color: var(--color-terra); outline: none; }
+.wk-kw { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.wk-kw h4 { margin: 0 8px 0 0; font-family: var(--font-anthropic-serif); font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--color-fg-muted); }
 </style>
 
 <div class="nv">
@@ -218,7 +230,8 @@
       </div>
       <p class="wk-lead" id="w-story">—</p>
       <div class="wk-hl" id="w-highlights"></div>
-      <p class="nv-note wk-foot">Click any topic, stock, basket or number to read the emails behind it. Weeks run Sunday to Saturday; a week shows here once its Saturday is over. Compared with the same number of weeks just before. This tab ignores the filters at the top.</p>
+      <div class="wk-kw" id="w-keywords"></div>
+      <p class="nv-note wk-foot">Click any topic, stock, basket, keyword or number to read the emails behind it, with a summary of what clients asked most. Weeks run Sunday to Saturday; a week shows here once its Saturday is over. Compared with the same number of weeks just before. This tab ignores the filters at the top.</p>
     </div>
     <div class="nv-kpis" id="w-kpis"></div>
     <div class="nv-grid">
@@ -638,6 +651,53 @@ window.nv = (() => {
   const key = (p = P()) => `${p.period}|${p.channel}|${p.category}`;
   const fmt = d3.format(',');
   // Stock and basket lists can arrive as JSON text (claude.ai's file loader turns nested arrays into text)
+  // Keywords clients used most, from each conversation's one-line question and subject. Phrases
+  // (two words side by side, e.g. "exit recommendation") come first when they're common; single
+  // words fill in. Each conversation counts once per keyword. exclude: words to leave out (e.g. the
+  // stock's own name when summarising that stock).
+  window.nvKeywords = (threads, { exclude = [], max = 12 } = {}) => {
+    const STOP = new Set(('a an the and or but nor for with from into onto upon about above after again against all also am among any are as at be been before being below between both by can cannot could did do does doing done down during each either else even ever every few further get gets got had has have having he her here hers him his how i if in is it its itself just let like may me might more most much must my no not now of off on once one only other our ours out over own per please same shall she should since so some such than that the their theirs them then there these they this those though through thus to too two under until up upon us very via was we were what when where whether which while who whom whose why will with within without would yet you your yours ' +
+      'client clients customer asks asked asking ask wants want wanted request requests requested requesting says said tells told mentions mentioned shares shared sends sent writes wrote reply replies replied email emails mail message messages thanks thank thanking hello dear regards kindly team niveshaay smallcase regarding re fw fwd still already earlier later back made make makes need needs needed know knows given behind need new also different same ltd limited pvt private previously known formerly called named').split(/\s+/));
+    // Too general on their own, but fine inside a phrase ("exit recommendation", "ipo basket").
+    const SOLO_STOP = new Set('basket baskets stock stocks share shares investment investments invest portfolio account details information detail issue issues query queries time help update updates confirmation confirm status year years month months day days amount money'.split(' '));
+    // Stock and basket names have their own lists, so their words don't crowd the keywords.
+    if (!window.nvKeywords.names) {
+      const all = dash.data('threads').status === 'ok' ? dash.data('threads').data : [];
+      window.nvKeywords.names = new Set(all.flatMap((t) => [...window.nvList(t.stocks), ...window.nvList(t.baskets)]).flatMap((n) => String(n).toLowerCase().split(/[^a-z0-9&]+/)).filter((w) => w.length >= 3));
+    }
+    const ex = new Set([...window.nvKeywords.names, ...exclude.flatMap((x) => String(x).toLowerCase().split(/[^a-z0-9&]+/))].filter(Boolean));
+    const norm = (w) => (w.length > 4 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w);
+    const uni = new Map(), bi = new Map();
+    const add = (map, key, label, t) => {
+      let e = map.get(key);
+      if (!e) map.set(key, (e = { key, labels: new Map(), ids: new Set(), rows: [] }));
+      e.labels.set(label, (e.labels.get(label) || 0) + 1);
+      if (!e.ids.has(t.id)) { e.ids.add(t.id); e.rows.push(t); }
+    };
+    for (const t of threads) {
+      const words = `${t.question || ''} ${String(t.subject || '').replace(/^\s*((re|fw|fwd)\s*:\s*)+/i, '')}`.toLowerCase().split(/[^a-z0-9&]+/).filter(Boolean);
+      const ok = (w) => w.length >= 3 && !/^\d+$/.test(w) && !STOP.has(w) && !ex.has(w) && !ex.has(norm(w));
+      words.forEach((w, i) => {
+        if (!ok(w)) return;
+        if (!SOLO_STOP.has(w)) add(uni, norm(w), w, t);
+        const nx = words[i + 1];
+        if (nx && ok(nx)) add(bi, norm(w) + ' ' + norm(nx), w + ' ' + nx, t);
+      });
+    }
+    const label = (e) => [...e.labels.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    const cand = [...[...bi.values()].filter((e) => e.rows.length >= 2).map((e) => ({ ...e, phrase: true })), ...[...uni.values()].filter((e) => e.rows.length >= 2)]
+      .sort((a, b) => b.rows.length - a.rows.length || (b.phrase ? 1 : 0) - (a.phrase ? 1 : 0));
+    const out = [];
+    for (const e of cand) {
+      // A single word mostly used inside a phrase already shown adds nothing.
+      if (!e.phrase && out.some((o) => o.phrase && o.key.split(' ').includes(e.key) && o.rows.length >= e.rows.length * 0.6)) continue;
+      if (e.phrase && out.some((o) => o.phrase && o.key === e.key)) continue;
+      out.push(e);
+      if (out.length >= max) break;
+    }
+    return out.map((e) => ({ label: label(e), n: e.rows.length, rows: e.rows }));
+  };
+
   window.nvList = (v) => { if (Array.isArray(v)) return v; if (typeof v !== 'string' || !v.trim()) return []; try { const a = JSON.parse(v); return Array.isArray(a) ? a : [v]; } catch (e) { return [v]; } };
   const ok = (id) => dash.data(id).status === 'ok';
   const fail = (el, id) => {
@@ -745,7 +805,7 @@ window.nvDrill = (() => {
   const search = $('#drill-search'), more = $('#drill-more'), filterBtn = $('#drill-filter');
   const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const PAGE = 100;
-  let rows = [], shown = PAGE, cat = null;
+  let rows = [], shown = PAGE, cat = null, summary = null;
 
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const when = (s) => { if (!s) return ''; const [d, t] = String(s).split(/[T ]/); const [y, m, dd] = d.split('-'); return `${+dd} ${MON[+m - 1]} ${y}${t ? ', ' + t : ''}`; };
@@ -796,19 +856,56 @@ window.nvDrill = (() => {
     return a;
   };
 
+  // What these conversations were mostly about: their topics (with a typical question for each,
+  // in the client's words) and the keywords used most. Built from the emails themselves — no AI call.
+  const summarize = (list, exclude) => {
+    const box = el('section', 'nv-sum');
+    box.append(el('h3', null, 'What clients asked most'));
+    const byTheme = new Map();
+    list.forEach((t) => { const k = t.theme || 'Not tagged yet'; if (!byTheme.has(k)) byTheme.set(k, []); byTheme.get(k).push(t); });
+    const themes = [...byTheme.entries()].sort((a, b) => b[1].length - a[1].length).slice(0, 5);
+    const ul = el('ul', 'nv-sum-topics');
+    themes.forEach(([theme, ts]) => {
+      const li = el('li');
+      const head = el('div', 'nv-sum-head');
+      head.append(el('span', null, theme), el('span', 'nv-sum-n', `${ts.length} of ${list.length}`));
+      li.append(head);
+      // A typical question: the most recent one with real text.
+      const ex = [...ts].sort(newest).find((t) => t.question && !/no visible content/i.test(t.question));
+      if (ex) li.append(el('p', 'nv-sum-q', '“' + ex.question + '”'));
+      ul.append(li);
+    });
+    box.append(ul);
+    const kw = window.nvKeywords(list, { exclude, max: 10 });
+    if (kw.length) {
+      const k = el('div', 'nv-sum-kw');
+      k.append(el('span', 'nv-mail-lbl', 'Keywords used most'));
+      kw.forEach((w) => {
+        const b = el('button', 'nv-chipbtn', `${w.label} · ${w.n}`);
+        b.type = 'button';
+        b.title = 'Show only these emails';
+        b.addEventListener('click', () => { search.value = ''; summary = { exclude: [...exclude, w.label] }; rows = [...w.rows].sort(newest); titleEl.textContent = `${titleEl.textContent.split(' › ')[0]} › “${w.label}”`; countEl.replaceChildren(el('span', null, fmt(rows.length)), rows.length === 1 ? ' conversation' : ' conversations'); shown = PAGE; draw(); list.scrollTop = 0; });
+        k.append(b);
+      });
+      box.append(k);
+    }
+    return box;
+  };
+
   const draw = () => {
     const q = search.value.trim().toLowerCase();
-    const r = q ? rows.filter((t) => [t.client, t.subject, t.ticket, t.first_preview, t.last_preview, t.last_reply_preview].some((v) => String(v || '').toLowerCase().includes(q))) : rows;
+    const r = q ? rows.filter((t) => [t.client, t.subject, t.ticket, t.question, t.first_preview, t.last_preview, t.last_reply_preview].some((v) => String(v || '').toLowerCase().includes(q))) : rows;
     list.replaceChildren(...r.slice(0, shown).map(item));
+    if (summary && !q && r.length >= 2) list.prepend(summarize(r, summary.exclude || []));
     if (!r.length) list.append(el('p', 'nv-note', q ? 'No emails match this search.' : 'No conversations here.'));
     more.hidden = r.length <= shown;
     more.textContent = `Show more (${r.length - shown} left)`;
   };
 
-  // spec: {title, rows, sort?, note?, mark?: {source, field, where}, category?}
+  // spec: {title, rows, sort?, note?, mark?: {source, field, where}, category?, summary?: {exclude?: string[]}}
   const open = (spec) => {
     rows = [...spec.rows].sort(spec.sort || newest);
-    shown = PAGE; search.value = ''; cat = spec.category || null;
+    shown = PAGE; search.value = ''; cat = spec.category || null; summary = spec.summary || null;
     titleEl.textContent = spec.title;
     const n = el('span', null, fmt(rows.length));
     if (spec.mark) { n.dataset.source = spec.mark.source; n.dataset.field = spec.mark.field; n.dataset.where = spec.mark.where; }
@@ -1228,7 +1325,7 @@ window.nvDrill = (() => {
     if (m) { fW.value = m.from; fT.value = m.to; }
   };
 
-  const open = (title, list, key, sort) => window.nvDrill.open({ title, rows: list, sort, note: meta()?.label, mark: key ? { source: 'review', field: key.startsWith('kpi|') ? 'value' : 'n', where: 'key=' + enc(key) } : null });
+  const open = (title, list, key, sort, exclude = []) => window.nvDrill.open({ title, rows: list, sort, note: meta()?.label, summary: { exclude }, mark: key ? { source: 'review', field: key.startsWith('kpi|') ? 'value' : 'n', where: 'key=' + enc(key) } : null });
 
   const KPIS = [
     ['conversations', 'Client conversations', '', 0, (T) => T],
@@ -1304,7 +1401,7 @@ window.nvDrill = (() => {
         const li = el('li');
         li.append(el('span', null, r.label), mark(el('span', null, fmt(r.n)), r.key, 'n'));
         li.title = 'Click to read these emails';
-        go(li, () => open(r.label, T.filter((t) => TEST[r.kind](t, r.label)), r.key));
+        go(li, () => open(r.label, T.filter((t) => TEST[r.kind](t, r.label)), r.key, null, r.kind === 'theme' ? [] : [r.label]));
         ol.append(li);
       });
       if (!items.length) { const li = el('li'); li.append(el('span', null, 'None this period')); ol.append(li); }
@@ -1318,6 +1415,17 @@ window.nvDrill = (() => {
     (ok('threads') ? dash.data('threads').data : []).forEach((t) => { if (!firstDay[t.client] || t.day < firstDay[t.client]) firstDay[t.client] = t.day; });
     newSec.title = 'Click to read their first emails';
     go(newSec, () => open('New clients writing in', T.filter((t) => firstDay[t.client] === t.day), 'kpi|new_clients'));
+    const kwBox = $('#w-keywords');
+    const kws = window.nvKeywords(T, { max: 14 });
+    kwBox.replaceChildren(el('h4', null, 'Keywords clients used most'));
+    if (!kws.length) kwBox.append(el('span', 'nv-note', 'Not enough questions this period.'));
+    kws.forEach((w) => {
+      const b = el('button', 'nv-chipbtn', `${w.label} · ${w.n}`);
+      b.type = 'button';
+      b.title = 'Click to read these emails';
+      b.addEventListener('click', () => open(`“${w.label}”`, w.rows, null, null, [w.label]));
+      kwBox.append(b);
+    });
     hl.replaceChildren(
       list('Most asked about', top('theme', ['Other', 'Not tagged yet'])),
       list('Most named stocks', top('stock')),
@@ -1357,7 +1465,7 @@ window.nvDrill = (() => {
 
   const charts = () => {
     const R = rows(), m = meta(), T = inRange(m);
-    const pick = (kind, test) => (r) => open(r.label, T.filter((t) => test(t, r.label)), r.key);
+    const pick = (kind, test) => (r) => open(r.label, T.filter((t) => test(t, r.label)), r.key, null, kind === 'theme' ? [] : [r.label]);
     hbar($('#w-themes'), R.filter((r) => r.kind === 'theme'), pick('theme', (t, l) => (t.theme || 'Not tagged yet') === l), 19);
     hbar($('#w-stocks'), R.filter((r) => r.kind === 'stock'), pick('stock', (t, l) => window.nvList(t.stocks).includes(l)), 15);
     hbar($('#w-baskets'), R.filter((r) => r.kind === 'basket'), pick('basket', (t, l) => window.nvList(t.baskets).includes(l)), 10);
