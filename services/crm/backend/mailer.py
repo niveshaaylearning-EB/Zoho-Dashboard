@@ -136,6 +136,8 @@ def zeptomail_payload(msg: EmailMessage, from_address: str, from_name: str) -> d
     bcc = _recipients(msg["Bcc"]) if msg["Bcc"] else []
     if bcc:
         payload["bcc"] = bcc
+    if msg["Reply-To"]:
+        payload["reply_to"] = [r["email_address"] for r in _recipients(msg["Reply-To"])]
     html = msg.get_body(preferencelist=("html",))
     text = msg.get_body(preferencelist=("plain",))
     if html is not None:

@@ -6,7 +6,7 @@
     year-on-year growth; the month with the most leads;
   * conversions: a lead is converted on its first 'Subscribed' (Confirmed) follow-up; the time to
     convert is that date minus the lead's created_at, in days (average, median, fastest, slowest);
-  * breakdowns by temperature, type, category, current status, handler and source;
+  * breakdowns by temperature, type, basket, current status, handler and source;
   * what is coming up: meetings in the next 7 days.
 """
 from datetime import date, datetime, timedelta
@@ -112,7 +112,7 @@ def summary(session: Session = Depends(get_session), user: dict = Depends(get_cu
         SELECT COUNT(*),
                COUNT(*) FILTER (WHERE COALESCE({STATUS_EXPR}, '') = 'Subscribed'),
                COUNT(*) FILTER (WHERE COALESCE({STATUS_EXPR}, '') = 'Not Interested'),
-               COUNT(*) FILTER (WHERE COALESCE({STATUS_EXPR}, '') NOT IN ('Subscribed', 'Not Interested'))
+               COUNT(*) FILTER (WHERE COALESCE({STATUS_EXPR}, '') NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF'))
         FROM {T_CLIENTS} c WHERE {scope}
     """), params=params).one()
     total, confirmed, not_interested, open_leads = (int(x or 0) for x in totals)
@@ -121,6 +121,18 @@ def summary(session: Session = Depends(get_session), user: dict = Depends(get_cu
         r = session.exec(text(f"SELECT COALESCE(NULLIF(TRIM({col}), ''), :nl), COUNT(*) FROM {T_CLIENTS} c WHERE {scope} GROUP BY 1 ORDER BY 2 DESC"),
                          params={**params, "nl": label_null}).all()
         return [{"label": x[0], "count": int(x[1])} for x in r]
+
+    def basket_breakdown():
+        """Leads per basket (a lead in two baskets counts in both), then those with none set."""
+        r = session.exec(text(f"""
+            SELECT b, COUNT(*) FROM {T_CLIENTS} c,
+                   LATERAL unnest(string_to_array(NULLIF(TRIM(c.category_interest), ''), ', ')) AS b
+            WHERE {scope} GROUP BY 1 ORDER BY 2 DESC
+        """), params=params).all()
+        none_set = session.exec(text(f"SELECT COUNT(*) FROM {T_CLIENTS} c WHERE {scope} AND NULLIF(TRIM(c.category_interest), '') IS NULL"),
+                                params=params).one()[0]
+        out = [{"label": x[0], "count": int(x[1])} for x in r]
+        return out + ([{"label": "Not set", "count": int(none_set)}] if none_set else [])
 
     status_rows = session.exec(text(f"SELECT COALESCE(NULLIF({STATUS_EXPR}, ''), 'No follow-up yet'), COUNT(*) FROM {T_CLIENTS} c WHERE {scope} GROUP BY 1 ORDER BY 2 DESC"),
                                params=params).all()
@@ -139,7 +151,7 @@ def summary(session: Session = Depends(get_session), user: dict = Depends(get_cu
             ORDER BY j.client_id, j.created_at DESC, j.id DESC
         ) latest
         WHERE latest.follow_up_date BETWEEN :d0 AND :d7 AND latest.time_slot IS NOT NULL
-          AND COALESCE(latest.follow_up_status, '') NOT IN ('Subscribed', 'Not Interested')
+          AND COALESCE(latest.follow_up_status, '') NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF')
     """), params={**params, "d0": today, "d7": today + timedelta(days=7)}).one()
 
     return {
@@ -164,7 +176,7 @@ def summary(session: Session = Depends(get_session), user: dict = Depends(get_cu
         "breakdown": {
             "temperature": breakdown("c.lead_temperature"),
             "lead_type": breakdown("c.lead_type"),
-            "category": breakdown("c.category_interest"),
+            "category": basket_breakdown(),
             "source": breakdown("c.source", "portal"),
             "status": [{"label": r[0], "count": int(r[1])} for r in status_rows],
             "handler": [{"label": r[0], "count": int(r[1]), "confirmed": int(r[2])} for r in handler_rows],
@@ -210,7 +222,7 @@ def export_analytics(session: Session = Depends(get_session), user: dict = Depen
     breakdowns = ("pairs", "Breakdowns", [
         ("Lead temperature", [(x["label"], x["count"]) for x in bd["temperature"]]),
         ("Lead type", [(x["label"], x["count"]) for x in bd["lead_type"]]),
-        ("Category interested", [(x["label"], x["count"]) for x in bd["category"]]),
+        ("Baskets interested", [(x["label"], x["count"]) for x in bd["category"]]),
         ("Current status", [(STATUS_LABEL.get(x["label"], x["label"]), x["count"]) for x in bd["status"]]),
         ("Where leads come from", [(SOURCE_LABEL.get(x["label"], x["label"]), x["count"]) for x in bd["source"]]),
     ])

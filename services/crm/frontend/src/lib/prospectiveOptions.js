@@ -15,16 +15,24 @@ export const LEAD_TYPE_STYLES = {
     'Affluent': 'bg-teal-50 text-teal-700 ring-teal-600/15 dark:bg-teal-900/20 dark:text-teal-300 dark:ring-teal-500/20',
 };
 
-// The AIF categories Niveshaay runs (Category II and Category III).
-export const CATEGORY_OPTIONS = ['Category II', 'Category III', 'Both'];
-export const CATEGORY_SHORT = { 'Category II': 'Cat II', 'Category III': 'Cat III', 'Both': 'Cat II + III' };
+// Niveshaay's equity baskets (smallcases). A lead may be interested in several; they are stored
+// comma-separated in this order ("Green Energy, IPO Basket"), as the backend's BASKETS.
+export const BASKET_OPTIONS = ['Green Energy', 'TechStack', 'Trends Trilogy', 'IPO Basket', 'Consumer Trends', 'Make in India', 'Mid & Small Cap'];
+export const CATEGORY_OPTIONS = BASKET_OPTIONS; // the field kept its old name (category_interest)
+export const splitBaskets = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
+export const joinBaskets = (list) => BASKET_OPTIONS.filter((b) => list.includes(b)).join(', ');
+// One colour per basket (charts and chips), from the Niveshaay palette.
+export const BASKET_COLOR = {
+    'Green Energy': '#456233', 'TechStack': '#014CAE', 'Trends Trilogy': '#AC4D3B', 'IPO Basket': '#CF9A2E',
+    'Consumer Trends': '#8C6410', 'Make in India': '#6F8A3F', 'Mid & Small Cap': '#5C5340',
+};
 
 // Colours and icons for each temperature live in components/LeadBadges.jsx (TEMP).
 export const TEMPERATURE_OPTIONS = ['Hot', 'Warm', 'Cold'];
 
 // Journey follow-up statuses — the latest entry's status becomes the client's
-// "Current Status" in the list. 'Subscribed' is shown as "Confirmed" (it is the value the AIF
-// dashboard's Onboarding page and tranche filing already understand).
+// "Current Status" in the list. 'Subscribed' is shown as "Confirmed" (the stored value is kept as
+// it was, so older leads read the same).
 export const FOLLOW_UP_STATUS_OPTIONS = [
     'Interested',
     'Not Interested',
@@ -37,6 +45,7 @@ export const FOLLOW_UP_STATUS_OPTIONS = [
     'Busy',
     'Other',
     'Revived',
+    'Transferred to AIF',
 ];
 // What an RM records after a call or a meeting (older entries may carry NPC, Switch Off, Busy, Closed
 // or Other: they still display, they are just no longer offered).
@@ -45,7 +54,38 @@ export const OUTCOME_HINT = { 'Interested': 'wants to go ahead', 'Call Back': 'a
 export const ENTRY_KIND_LABELS = { meeting: 'Meeting booked', call: 'Call logged', outcome: 'Meeting outcome', note: 'Note', close: 'Lead closed', revive: 'Lead revived' };
 export const STATUS_LABELS = { 'Subscribed': 'Confirmed' };
 export const statusLabel = (s) => STATUS_LABELS[s] || s;
-export const CLOSED_STATUSES = ['Subscribed', 'Not Interested'];
+export const TRANSFERRED_AIF = 'Transferred to AIF';
+export const CLOSED_STATUSES = ['Subscribed', 'Not Interested', TRANSFERRED_AIF];
+// Closed leads that can be reopened (Revive).
+export const REVIVABLE_STATUSES = ['Not Interested', TRANSFERRED_AIF];
+
+// The final actions on a lead: what the confirmation box says, and the message afterwards.
+export const CLOSE_ACTIONS = {
+    confirm: {
+        title: 'Confirm this lead?', confirmText: 'Confirm lead', variant: 'default',
+        body: 'is closed as confirmed and moves to the Confirmed page, with its whole history. Nothing is sent to the prospect or to any other system.',
+        done: (name) => `${name} confirmed — find it on the Confirmed page.`,
+    },
+    not_interested: {
+        title: 'Mark as not interested?', confirmText: 'Mark not interested', variant: 'destructive',
+        body: 'stays in the CRM, greyed out, and no reminders go out. You can revive it any time from the Not Interested page.',
+        done: (name) => `${name} marked not interested.`,
+    },
+    transfer_aif: {
+        title: 'Transfer this lead to the AIF team?', confirmText: 'Transfer to AIF', variant: 'default',
+        body: 'is handed over to the AIF team: it moves to the Transferred to AIF page here (no more reminders), and the AIF team is e-mailed its details and recent history, with you copied so they can reply to you.',
+        done: (name) => `${name} transferred to the AIF team.`,
+    },
+    revive: {
+        title: 'Revive this lead?', confirmText: 'Revive lead', variant: 'default',
+        body: 'comes back as an open lead with a "Revived" entry in its journey. Its history stays intact; book the next follow-up from the lead.',
+        done: (name) => `${name} is open again.`,
+    },
+};
+// What happened to the AIF team e-mail after a transfer (shown with the message above).
+export const aifEmailNote = (res) => !res?.aif_email ? ''
+    : res.aif_email === 'sent' ? `The AIF team was e-mailed (${(res.aif_email_to || []).join(', ')}).`
+        : `The AIF team was NOT e-mailed (${res.aif_email.replace(/^not sent: /, '')}) — please tell them yourself.`;
 
 // The colour of the dot on each status pill (the pill itself stays neutral; see StatusBadge).
 // Blue / indigo = moving forward, emerald / teal = won or back, amber shades = could not connect.
@@ -61,4 +101,5 @@ export const STATUS_TONE = {
     'Busy': 'yellow',
     'Other': 'slate',
     'Revived': 'teal',
+    'Transferred to AIF': 'sky',
 };

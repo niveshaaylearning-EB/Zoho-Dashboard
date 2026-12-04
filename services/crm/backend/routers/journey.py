@@ -1,5 +1,5 @@
-"""Lead journey (follow-up history with 30-minute slots), the final Confirm / Not Interested
-action, and owner -> teammate sharing.
+"""Lead journey (follow-up history with 30-minute slots), the final actions (Confirm / Not
+Interested / Transfer to AIF / Revive), and owner -> teammate sharing.
 
 Booking a follow-up:
   * meeting_mode is Call, Online or In-Person; an in-person meeting needs the city and state
@@ -8,16 +8,16 @@ Booking a follow-up:
     (messages.client_schedule_confirmation), unless notify_client is false;
   * 30 minutes before the slot both the RM and the prospect get a reminder (reminders.py).
 
-A 'Subscribed' follow-up ("Confirmed" in the UI) also files the lead as a 'New' entry in the AIF
-dashboard's current tranche (same database) and sends the client the onboarding notifications
-(DoubleTick onboarding bot + welcome mail, see onboarding.py), which puts the lead on the AIF
-dashboard's Onboarding tab. Once per lead; both are best-effort.
+A 'Subscribed' follow-up ("Confirmed" in the UI) closes the lead here and puts it on the CRM's
+Confirmed list. Nothing is sent anywhere else: no AIF dashboard tranche or onboarding entry, and no
+welcome message to the prospect.
 """
-import calendar
 import logging
+import os
 import re
 import threading
 from datetime import date, datetime
+from email.message import EmailMessage
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -26,14 +26,14 @@ from sqlmodel import Session, text
 
 import handlers
 import messages
-import onboarding
 import reminders
 import whatsapp_utils
 from auth_utils import get_current_user
 from database import engine, get_session
+from mailer import Mailer, MailNotConfigured
 from exports import STATUS_LABEL, Col, Sheet, as_date, as_datetime, build_workbook, fmt_phone, mode_label, slot_12h, slug, stamp, xlsx_response
 from prospect_db import (ENTRY_KINDS, OUTCOME_STATUSES, SCHEMA, SLOT_STARTS, T_ACCESS, T_CLIENTS, T_JOURNEY, T_USERS,
-                         TERMINAL_STATUSES, accessible_owner_emails, clean_text, client_row, ensure_prospect_tables,
+                         TERMINAL_STATUSES, TRANSFERRED_AIF, accessible_owner_emails, clean_text, client_row, ensure_prospect_tables,
                          norm_mode, norm_temperature, require_client_access, require_client_owner, slot_label,
                          sync_follow_up_reminder)
 
@@ -42,8 +42,6 @@ router = APIRouter(prefix="/api/prospects", tags=["journey"], dependencies=[Depe
 
 # Statuses recorded without a meeting date / slot but which keep (or make) the lead open.
 NOTE_ONLY_STATUSES = {"Revived"}
-T_TRANCHE = f"{SCHEMA}.data_tranche_entries"
-TRANCHE_NEW_FUND = "niveshaayhedgehogsfund"
 
 
 def _parse_date(value) -> date:
@@ -51,62 +49,6 @@ def _parse_date(value) -> date:
         return datetime.strptime(str(value), "%Y-%m-%d").date()
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid date; expected YYYY-MM-DD")
-
-
-def _period_for(d: date):
-    """The AIF dashboard's tranche window containing d: 1..15 or 16..end of month."""
-    if d.day <= 15:
-        return date(d.year, d.month, 1), date(d.year, d.month, 15)
-    return date(d.year, d.month, 16), date(d.year, d.month, calendar.monthrange(d.year, d.month)[1])
-
-
-def _fund_display_name(session: Session, fund_code: str) -> str:
-    try:
-        row = session.exec(text("SELECT display_name FROM dash_data.fund_metadata WHERE fund_code = :c LIMIT 1"),
-                           params={"c": fund_code}).first()
-        return (row[0] if row and row[0] else None) or fund_code
-    except Exception:
-        session.rollback()
-        return fund_code
-
-
-def _already_subscribed(session: Session, client_id: int, exclude_entry_id: int) -> bool:
-    """True when an earlier journey entry already marked this lead Subscribed (onboarding was sent then)."""
-    return session.exec(text(
-        f"SELECT 1 FROM {T_JOURNEY} WHERE client_id = :c AND follow_up_status = 'Subscribed' AND id <> :x LIMIT 1"
-    ), params={"c": client_id, "x": exclude_entry_id}).first() is not None
-
-
-def auto_add_tranche_entry(session: Session, prospect: dict, created_by: str) -> Optional[int]:
-    """File a 'New' tranche entry for a lead that just subscribed (skipped if already filed)."""
-    if not session.exec(text("SELECT to_regclass(:t) IS NOT NULL"), params={"t": T_TRANCHE}).one()[0]:
-        return None
-    has_pid = session.exec(text(
-        "SELECT 1 FROM information_schema.columns WHERE table_schema = 'dash_data' AND table_name = 'data_tranche_entries' AND column_name = 'prospect_id'"
-    )).first() is not None
-    if has_pid:
-        if session.exec(text(f"SELECT id FROM {T_TRANCHE} WHERE prospect_id = :p LIMIT 1"), params={"p": prospect["id"]}).first():
-            return None
-    start, end = _period_for(date.today())
-    dup = session.exec(text(f"""
-        SELECT id FROM {T_TRANCHE}
-        WHERE entry_type = 'New' AND period_start = :ps AND LOWER(client_name) = LOWER(:name)
-          AND COALESCE(LOWER(email), '') = COALESCE(LOWER(:email), '') LIMIT 1
-    """), params={"ps": start, "name": prospect.get("name") or "", "email": prospect.get("email")}).first()
-    if dup:
-        return None
-    cols = "period_start, period_end, entry_type, fund_code, client_name, handled_by, email, phone, created_by"
-    vals = ":ps, :pe, 'New', :fund, :name, :hb, :email, :phone, :by"
-    params = {"ps": start, "pe": end, "fund": TRANCHE_NEW_FUND, "name": prospect.get("name") or "—",
-              "hb": prospect.get("handled_by"), "email": prospect.get("email"), "phone": prospect.get("contact"),
-              "by": created_by}
-    if has_pid:
-        cols += ", prospect_id"
-        vals += ", :pid"
-        params["pid"] = prospect["id"]
-    row = session.exec(text(f"INSERT INTO {T_TRANCHE} ({cols}) VALUES ({vals}) RETURNING id"), params=params).first()
-    session.commit()
-    return row[0]
 
 
 def _remind_now() -> None:
@@ -151,7 +93,7 @@ class JourneyEntryCreate(BaseModel):
 
 
 class CloseBody(BaseModel):
-    decision: str                                 # 'confirm' | 'not_interested' | 'revive'
+    decision: str                                 # 'confirm' | 'not_interested' | 'transfer_aif' | 'revive'
     note: Optional[str] = None
 
 
@@ -346,7 +288,7 @@ def _add_entry(session: Session, user: dict, client: dict, body: JourneyEntryCre
             if expected and expected < date.today():
                 raise HTTPException(status_code=400, detail="The expected investment date must be today or later")
     elif kind == "close" and status_val not in TERMINAL_STATUSES:
-        raise HTTPException(status_code=400, detail="A closing entry needs the status Subscribed or Not Interested")
+        raise HTTPException(status_code=400, detail="A closing entry needs the status Subscribed, Not Interested or Transferred to AIF")
     try:
         new_id = session.exec(text(f"""
             INSERT INTO {T_JOURNEY} (client_id, follow_up_status, message, follow_up_date, time_slot, created_by,
@@ -391,30 +333,8 @@ def _add_entry(session: Session, user: dict, client: dict, body: JourneyEntryCre
         if reminders.enabled():
             threading.Thread(target=_remind_now, daemon=True).start()
 
-    tranche_entry_id = None
-    onboarding_result = None
-    if status_val == "Subscribed":
-        try:
-            tranche_entry_id = auto_add_tranche_entry(session, dict(client), user["email_id"])
-        except Exception:
-            session.rollback()
-            logger.exception("Failed to auto-add subscribed lead %s to the tranche", client_id)
-        # Onboarding notifications go out the first time a lead is marked Subscribed / Confirmed.
-        try:
-            if _already_subscribed(session, client_id, new_id):
-                onboarding_result = {"message": "The welcome was already sent when this lead was first confirmed."}
-            else:
-                onboarding_result = onboarding.onboard(session, name=client["name"], email=client["email"],
-                                                       phone=client["contact"], fund=_fund_display_name(session, TRANCHE_NEW_FUND),
-                                                       handled_by=client["handled_by"], source="prospect",
-                                                       prospect_id=client_id, created_by=user["email_id"],
-                                                       welcome_only=True)
-                onboarding_result.pop("lead", None)
-        except Exception:
-            session.rollback()
-            logger.exception("Onboarding notifications failed for lead %s", client_id)
-            onboarding_result = {"message": "Onboarding notifications failed; see the server log."}
-    return {"id": new_id, "entry_kind": kind, "tranche_entry_id": tranche_entry_id, "onboarding": onboarding_result,
+    # A Confirmed lead stays in the CRM (Confirmed list); nothing is filed or sent elsewhere.
+    return {"id": new_id, "entry_kind": kind,
             "client_notified": client_notified, "meeting_mode": mode, "lead_temperature": temperature,
             "expected_investment_date": None if expected in (UNCHANGED, None) else str(expected)}
 
@@ -439,12 +359,71 @@ def add_journey_entry(client_id: int, body: JourneyEntryCreate, session: Session
     return _add_entry(session, user, dict(client), body)
 
 
+def aif_team_emails() -> list:
+    """Where a lead handed over to the AIF team is mailed (AIF_TEAM_EMAIL, comma-separated)."""
+    raw = os.getenv("AIF_TEAM_EMAIL") or "investment.management@niveshaay.com"
+    return [a.strip() for a in raw.split(",") if a.strip()]
+
+
+def _email_aif_team(session: Session, client: dict, user: dict, who: str, note: str) -> str:
+    """Mail the AIF team the lead's details and its recent journey; the RM is copied and is the reply-to.
+    Returns 'sent' or why it was not sent (the transfer itself is already recorded)."""
+    to = aif_team_emails()
+    if not to:
+        return "not sent: no AIF team address (AIF_TEAM_EMAIL)"
+    rows = session.exec(text(f"""
+        SELECT created_at, follow_up_status, message, created_by FROM {T_JOURNEY}
+        WHERE client_id = :c ORDER BY created_at DESC, id DESC LIMIT 10
+    """), params={"c": client["id"]}).all()
+    place = ", ".join(x for x in (clean_text(client.get("city")), clean_text(client.get("state"))) if x)
+    lines = [
+        f"{who} has transferred this lead from the equity-basket CRM to the AIF team.",
+        "",
+        f"Name:            {client.get('name') or '—'}",
+        f"Phone:           {client.get('contact') or '—'}",
+        f"E-mail:          {clean_text(client.get('email')) or '—'}",
+        f"City / state:    {place or '—'}",
+        f"Lead type:       {client.get('lead_type') or '—'}",
+        f"Temperature:     {client.get('lead_temperature') or '—'}",
+        f"Baskets:         {client.get('category_interest') or '—'}",
+        f"Background:      {clean_text(client.get('professional_background')) or '—'}",
+        f"Handled by:      {client.get('handled_by') or '—'}",
+        "",
+        f"Why: {note}",
+        "",
+        "Recent history (newest first):",
+    ]
+    for at, status, message, by in rows:
+        when = at.strftime("%d %b %Y, %I:%M %p") if at else ""
+        lines.append(f"  • {when} — {status or 'Note'}{(': ' + message) if message else ''}{(' (' + by + ')') if by else ''}")
+    if not rows:
+        lines.append("  (none)")
+    lines += ["", f"Reply to this e-mail to reach {who} directly.", "", "— Niveshaay CRM"]
+    msg = EmailMessage()
+    msg["Subject"] = f"Lead transferred to AIF: {client.get('name') or 'lead'}"
+    msg["To"] = ", ".join(to)
+    msg["Cc"] = user["email_id"]
+    msg["Reply-To"] = user["email_id"]
+    msg.set_content(chr(10).join(lines))
+    try:
+        Mailer().send(msg, archive=False)
+        return "sent"
+    except MailNotConfigured:
+        return "not sent: mail is not set up for the CRM"
+    except Exception as e:  # noqa: BLE001 — reported back to the person who transferred
+        logger.exception("AIF transfer e-mail failed for lead %s", client.get("id"))
+        return f"not sent: {str(e)[:160]}"
+
+
 @router.post("/{client_id}/close")
 def close_lead(client_id: int, body: CloseBody, session: Session = Depends(get_session),
                user: dict = Depends(get_current_user)):
-    """The final action on a lead. 'confirm' = Subscribed: goes to the AIF dashboard (Onboarding tab +
-    current tranche). 'not_interested': stays in the CRM, shown greyed out. 'revive': reopens a
-    not-interested lead (e.g. the client comes back months later) with a 'Revived' journey entry."""
+    """The final action on a lead, all kept in the CRM with the lead's history:
+      'confirm'       = Subscribed: listed on the Confirmed page (nothing goes to the AIF dashboard);
+      'not_interested': shown greyed out on Not Interested;
+      'transfer_aif'  : handed over to the AIF team — listed on Transferred to AIF, and the AIF team is
+                        e-mailed the lead's details and recent history (the RM copied);
+      'revive'        : reopens a Not Interested or transferred lead with a 'Revived' journey entry."""
     ensure_prospect_tables(session)
     client = client_row(session, client_id)
     if not client:
@@ -453,18 +432,23 @@ def close_lead(client_id: int, body: CloseBody, session: Session = Depends(get_s
     decision = (body.decision or "").strip().lower()
     who = handlers.name_for_user(user["email_id"], user.get("name"))
     if decision == "confirm":
-        status_val, default_note = "Subscribed", f"Confirmed by {who} — sent to the AIF dashboard for onboarding."
+        status_val, default_note = "Subscribed", f"Confirmed for onboarding by {who}."
     elif decision in ("not_interested", "not-interested", "notinterested"):
         status_val, default_note = "Not Interested", f"Marked not interested by {who}."
+    elif decision in ("transfer_aif", "transfer-aif", "aif"):
+        status_val, default_note = TRANSFERRED_AIF, f"Transferred to the AIF team by {who}."
     elif decision == "revive":
-        if _current_status(session, client_id) != "Not Interested":
-            raise HTTPException(status_code=400, detail="Only a lead marked Not Interested can be revived")
+        if _current_status(session, client_id) not in ("Not Interested", TRANSFERRED_AIF):
+            raise HTTPException(status_code=400, detail="Only a lead marked Not Interested or transferred to AIF can be revived")
         status_val, default_note = "Revived", f"Revived by {who} — the lead is open again."
     else:
-        raise HTTPException(status_code=400, detail="decision must be 'confirm', 'not_interested' or 'revive'")
+        raise HTTPException(status_code=400, detail="decision must be 'confirm', 'not_interested', 'transfer_aif' or 'revive'")
     note = (body.note or "").strip() or default_note
     result = _add_entry(session, user, dict(client), JourneyEntryCreate(follow_up_status=status_val, message=note))
     result["status"] = status_val
+    if status_val == TRANSFERRED_AIF:
+        result["aif_email"] = _email_aif_team(session, dict(client), user, who, note)
+        result["aif_email_to"] = aif_team_emails()
     return result
 
 

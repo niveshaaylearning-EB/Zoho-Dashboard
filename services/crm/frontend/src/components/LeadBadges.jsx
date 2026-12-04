@@ -1,7 +1,7 @@
 import React from 'react';
 import { Flame, Inbox, IndianRupee, MapPin, Phone, Snowflake, Sun, Video } from 'lucide-react';
 import { cn } from '../lib/utils';
-import { CATEGORY_SHORT, LEAD_TYPE_STYLES, STATUS_TONE, statusLabel } from '../lib/prospectiveOptions';
+import { BASKET_COLOR, LEAD_TYPE_STYLES, STATUS_TONE, splitBaskets, statusLabel } from '../lib/prospectiveOptions';
 
 // Small, consistent visual pieces used on the list, the board, the lead panel, meetings and analytics.
 // The look is deliberately quiet: neutral text, thin rings instead of solid fills, and colour only
@@ -71,11 +71,20 @@ export const TypeChip = ({ value }) => value ? (
         LEAD_TYPE_STYLES[value] || 'bg-slate-50 text-slate-600 ring-slate-500/10 dark:bg-slate-800 dark:text-slate-300 dark:ring-slate-600/30')}>{value}</span>
 ) : null;
 
-export const CategoryChip = ({ value, long = false }) => value ? (
-    <span className="inline-flex items-center whitespace-nowrap rounded-md bg-slate-100 px-1.5 py-px text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-        {long ? value : (CATEGORY_SHORT[value] || value)}
-    </span>
-) : null;
+// The equity baskets a lead is interested in, one small chip each (a coloured dot per basket).
+export const CategoryChip = ({ value }) => {
+    const list = splitBaskets(value);
+    if (!list.length) return null;
+    return (
+        <>
+            {list.map((b) => (
+                <span key={b} className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-slate-100 px-1.5 py-px text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: BASKET_COLOR[b] || '#8B7C5A' }} />{b}
+                </span>
+            ))}
+        </>
+    );
+};
 
 const TONE_DOT = {
     blue: 'bg-blue-500', indigo: 'bg-indigo-500', emerald: 'bg-emerald-500', teal: 'bg-teal-500', amber: 'bg-amber-400',

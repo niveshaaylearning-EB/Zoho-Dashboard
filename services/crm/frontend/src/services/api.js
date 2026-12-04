@@ -37,7 +37,7 @@ export const displayName = (u) => {
 // ---- auth (sign-in itself is the dashboard's) ----
 export const getMe = () => api.get('/auth/me');
 
-// ---- team members (lead-sharing picker); portal access itself is set by admins in the AIF dashboard ----
+// ---- team members (lead-sharing picker); who is on the team is set on the dashboard's Access requests ----
 export const getTeamUsers = () => api.get('/auth/users');
 
 // ---- prospective leads ----
@@ -55,7 +55,7 @@ export const updateProspectiveClient = (id, data) => api.patch(`/prospects/${id}
 export const getProspectiveReminders = () => api.get('/prospects/reminders');
 export const deleteProspectiveClient = (id) => api.delete(`/prospects/${id}`);
 export const deleteProspectiveClientsBulk = (ids) => api.post('/prospects/delete-bulk', { ids });
-// Final action on a lead: 'confirm' (to the AIF dashboard's onboarding) or 'not_interested' (greyed out).
+// Final action on a lead: 'confirm' (closed, on the Confirmed page) or 'not_interested' (greyed out).
 export const closeProspectiveClient = (id, decision, note) => api.post(`/prospects/${id}/close`, { decision, note: note || null });
 // Reopen a Not Interested lead (the client came back): adds a 'Revived' journey entry.
 export const reviveProspectiveClient = (id, note) => closeProspectiveClient(id, 'revive', note);

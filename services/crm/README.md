@@ -16,8 +16,18 @@ This folder is the Niveshaay CRM (Prospect Portal), run as the **CRM** section o
   dashboard's switch, and the colours and fonts are the Niveshaay brand's.
 * **Data** is in the CRM's own PostgreSQL database (`DATABASE_URL` in `backend/.env`; on the server
   `CRM_ENV_DATABASE_URL`), schema `dash_data`, created on first start. It starts empty: nothing is
-  shared with the AIF dashboard's database. Confirm still sends the welcome mail / WhatsApp; the
-  "file into the AIF tranche" step is skipped because those tables aren't in this database.
+  shared with the AIF dashboard's database.
+* **Products are Niveshaay's equity baskets** (Green Energy, TechStack, Trends Trilogy, IPO Basket,
+  Consumer Trends, Make in India, Mid & Small Cap), not AIF categories; a lead can be interested in
+  several (`category_interest`, comma-separated; `BASKETS` in `backend/prospect_db.py`).
+* **Final actions, all kept in the CRM with the lead's history:** *Confirm* (the lead subscribed;
+  listed on **Confirmed**; nothing is sent to the prospect or to any other system), *Not interested*,
+  and *Transfer to AIF* (listed on **Transferred to AIF**; the AIF team — `AIF_TEAM_EMAIL`, default
+  investment.management@niveshaay.com — is e-mailed the lead and its recent history, with the RM
+  copied and as the reply-to). Not Interested and transferred leads can be revived.
+
+The description below predates these changes where it mentions AIF categories, Confirm sending the
+lead to the AIF dashboard, or the AIF onboarding notifications.
 
 Local setup: `python -m venv .venv` and `.venv\Scripts\pip install -r requirements.txt` in
 `backend`, `npm ci && npm run build` in `frontend`; the dashboard's `npm run dev` then starts it.

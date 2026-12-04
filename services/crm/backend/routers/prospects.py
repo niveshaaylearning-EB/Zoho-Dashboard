@@ -40,13 +40,19 @@ SORTABLE = {"name", "contact", "email", "city", "state", "handled_by", "remarks"
             "lead_temperature", "created_at"}
 STATUS_EXPR = latest_status_expr("t")
 # Open leads first, then confirmed, then not interested (dimmed in the UI).
-STATUS_RANK = f"CASE COALESCE({STATUS_EXPR}, '') WHEN 'Not Interested' THEN 2 WHEN 'Subscribed' THEN 1 ELSE 0 END"
+STATUS_RANK = (f"CASE COALESCE({STATUS_EXPR}, '') WHEN 'Transferred to AIF' THEN 3 WHEN 'Not Interested' THEN 2 "
+               f"WHEN 'Subscribed' THEN 1 ELSE 0 END")
 LAST_ENTRY_AT_EXPR = (f"(SELECT j.created_at FROM {T_JOURNEY} j WHERE j.client_id = t.id ORDER BY j.created_at DESC, j.id DESC LIMIT 1)")
 LAST_ENTRY_BY_EXPR = (f"(SELECT j.created_by FROM {T_JOURNEY} j WHERE j.client_id = t.id ORDER BY j.created_at DESC, j.id DESC LIMIT 1)")
 LAST_NOTE_EXPR = (f"(SELECT j.message FROM {T_JOURNEY} j WHERE j.client_id = t.id ORDER BY j.created_at DESC, j.id DESC LIMIT 1)")
 NEXT_MEETING_EXPR = next_followup_expr("t")
+# When, and by whom, the lead was confirmed (its latest 'Subscribed' entry): the Confirmed list.
+CONFIRMED_AT_EXPR = (f"(SELECT j.created_at FROM {T_JOURNEY} j WHERE j.client_id = t.id AND j.follow_up_status = 'Subscribed' "
+                     f"ORDER BY j.created_at DESC, j.id DESC LIMIT 1)")
+CONFIRMED_BY_EXPR = (f"(SELECT j.created_by FROM {T_JOURNEY} j WHERE j.client_id = t.id AND j.follow_up_status = 'Subscribed' "
+                     f"ORDER BY j.created_at DESC, j.id DESC LIMIT 1)")
 # Derived columns the list can also be sorted by.
-SORT_EXPR = {"next_meeting": "t.follow_up_reminder", "current_status": STATUS_EXPR}
+SORT_EXPR = {"next_meeting": "t.follow_up_reminder", "current_status": STATUS_EXPR, "confirmed_at": CONFIRMED_AT_EXPR}
 
 
 def _serialize(row) -> dict:
@@ -54,7 +60,7 @@ def _serialize(row) -> dict:
     for k in ("city", "state", "email", "remarks", "professional_background"):
         if k in d:
             d[k] = clean_text(d[k])
-    for k in ("last_contact_date_time", "follow_up_reminder", "created_at", "last_entry_at", "expected_investment_date"):
+    for k in ("last_contact_date_time", "follow_up_reminder", "created_at", "last_entry_at", "expected_investment_date", "confirmed_at"):
         if d.get(k):
             d[k] = str(d[k])
     nm = d.pop("next_meeting", None)
@@ -77,15 +83,16 @@ def summary(session: Session = Depends(get_session), user: dict = Depends(get_cu
             SELECT t.id, t.lead_temperature, t.follow_up_reminder, COALESCE({STATUS_EXPR}, '') AS st
             FROM {T_CLIENTS} t WHERE {scope}
         )
-        SELECT COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested')) AS open_leads,
-               COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested') AND lead_temperature = 'Hot') AS hot,
-               COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested') AND lead_temperature = 'Warm') AS warm,
-               COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested') AND lead_temperature = 'Cold') AS cold,
-               COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested') AND follow_up_reminder = CURRENT_DATE) AS due_today,
-               COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested') AND follow_up_reminder BETWEEN CURRENT_DATE AND CURRENT_DATE + 6) AS due_week,
-               COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested') AND follow_up_reminder < CURRENT_DATE) AS overdue,
+        SELECT COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF')) AS open_leads,
+               COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF') AND lead_temperature = 'Hot') AS hot,
+               COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF') AND lead_temperature = 'Warm') AS warm,
+               COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF') AND lead_temperature = 'Cold') AS cold,
+               COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF') AND follow_up_reminder = CURRENT_DATE) AS due_today,
+               COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF') AND follow_up_reminder BETWEEN CURRENT_DATE AND CURRENT_DATE + 6) AS due_week,
+               COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF') AND follow_up_reminder < CURRENT_DATE) AS overdue,
                COUNT(*) FILTER (WHERE st = 'Subscribed') AS confirmed,
                COUNT(*) FILTER (WHERE st = 'Not Interested') AS not_interested,
+               COUNT(*) FILTER (WHERE st = 'Transferred to AIF') AS transferred_aif,
                COUNT(*) AS total
         FROM x
     """), params=params).one()
@@ -100,9 +107,10 @@ def summary(session: Session = Depends(get_session), user: dict = Depends(get_cu
             ORDER BY j.client_id, j.created_at DESC, j.id DESC
         ) latest
         WHERE latest.follow_up_date = CURRENT_DATE AND latest.time_slot IS NOT NULL
-          AND COALESCE(latest.follow_up_status, '') NOT IN ('Subscribed', 'Not Interested')
+          AND COALESCE(latest.follow_up_status, '') NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF')
     """), params=params).one()
-    keys = ("open_leads", "hot", "warm", "cold", "due_today", "due_week", "overdue", "confirmed", "not_interested", "total")
+    keys = ("open_leads", "hot", "warm", "cold", "due_today", "due_week", "overdue", "confirmed", "not_interested",
+            "transferred_aif", "total")
     return {**{k: int(v or 0) for k, v in zip(keys, row)}, "confirmed_this_month": int(month or 0),
             "meetings_today": int(meetings_today[0] or 0), "in_person_today": int(meetings_today[1] or 0)}
 
@@ -156,7 +164,8 @@ def list_prospects(
         where.append("t.lead_type = ANY(:lead_types)")
         params["lead_types"] = [v.strip() for v in lead_type.split(",") if v.strip()]
     if category:
-        where.append("t.category_interest = ANY(:categories)")
+        # Leads interested in any of the chosen baskets (a lead may hold several).
+        where.append("string_to_array(COALESCE(t.category_interest, ''), ', ') && CAST(:categories AS text[])")
         params["categories"] = [v.strip() for v in category.split(",") if v.strip()]
     if temperature:
         where.append("t.lead_temperature = ANY(:temperatures)")
@@ -169,14 +178,14 @@ def list_prospects(
         where.append("t.follow_up_reminder < CURRENT_DATE")
     if status:
         if status == "__open__":
-            where.append(f"COALESCE({STATUS_EXPR}, '') NOT IN ('Not Interested', 'Subscribed')")
+            where.append(f"COALESCE({STATUS_EXPR}, '') NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF')")
         elif status == "__none__":
             where.append(f"{STATUS_EXPR} IS NULL")
         else:
             where.append(f"{STATUS_EXPR} = :flt_status")
             params["flt_status"] = status
     elif not include_closed:
-        where.append(f"COALESCE({STATUS_EXPR}, '') NOT IN ('Not Interested', 'Subscribed')")
+        where.append(f"COALESCE({STATUS_EXPR}, '') NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF')")
     where_str = " AND ".join(where)
     sort_key = SORT_EXPR.get(sort_by) or (sort_by if sort_by in SORTABLE else "name")
     order = "ASC" if sort_order.lower() == "asc" else "DESC"
@@ -189,7 +198,8 @@ def list_prospects(
                t.last_contact_date_time, t.profile, t.follow_up_reminder, t.action, t.meeting_type,
                t.owner_email, t.lead_type, t.category_interest, t.lead_temperature, t.professional_background,
                t.created_at, t.source, t.expected_investment_date, {STATUS_EXPR} AS current_status, {NEXT_MEETING_EXPR} AS next_meeting,
-               {LAST_ENTRY_AT_EXPR} AS last_entry_at, {LAST_ENTRY_BY_EXPR} AS last_entry_by, {LAST_NOTE_EXPR} AS last_note
+               {LAST_ENTRY_AT_EXPR} AS last_entry_at, {LAST_ENTRY_BY_EXPR} AS last_entry_by, {LAST_NOTE_EXPR} AS last_note,
+               {CONFIRMED_AT_EXPR} AS confirmed_at, {CONFIRMED_BY_EXPR} AS confirmed_by
         FROM {T_CLIENTS} t
         WHERE {where_str}
         ORDER BY {STATUS_RANK}, {sort_key} {order} NULLS LAST, t.id
@@ -238,14 +248,14 @@ def export_prospects(
 
     def nm_tone(r):
         d = nm_day(r)
-        if not d or (r.get("current_status") or "") in ("Subscribed", "Not Interested"):
+        if not d or (r.get("current_status") or "") in ("Subscribed", "Not Interested", "Transferred to AIF"):
             return None
         return "green" if d == today else "amber" if d < today else None
 
     sheet = Sheet("Leads", rows, [
         Col("Name", "name", 24), Col("Phone", "contact", 14, "phone"), Col("Email", "email", 26),
         Col("City", "city", 14), Col("State", "state", 14), Col("Handled by", "handled_by", 18),
-        Col("Temperature", "lead_temperature", 12, "temp"), Col("Lead type", "lead_type", 13), Col("Category", "category_interest", 12),
+        Col("Temperature", "lead_temperature", 12, "temp"), Col("Lead type", "lead_type", 13), Col("Baskets", "category_interest", 26),
         Col("Status", "current_status", 15, "status"),
         Col("Next follow-up", "next_meeting_at", 14, "date", get=nm_day, tone=nm_tone), Col("Time", "next_meeting_time", 9, get=nm_time),
         Col("Mode", "next_meeting_mode", 11, get=lambda r: mode_label(r.get("next_meeting_mode")) if r.get("next_meeting_at") else ""),
@@ -257,11 +267,11 @@ def export_prospects(
         ("Exported on", datetime.now()), ("Exported by", handlers.name_for_user(user["email_id"], user.get("name"))),
         ("Leads", len(rows)),
         ("Filters", describe_filters([("Search", search), ("Status", STATUS_FILTER_LABEL.get(status, status)), ("Temperature", temperature),
-                                      ("Lead type", lead_type), ("Category", category), ("Handled by", handler), ("State", state),
+                                      ("Lead type", lead_type), ("Baskets", category), ("Handled by", handler), ("State", state),
                                       ("City", city), ("Follow-up", DUE_LABEL.get(due))])),
         ("Sorted by", f"{sort_by} ({sort_order})"),
     ]
-    label = "Not-interested" if status == "Not Interested" else "Leads"
+    label = {"Not Interested": "Not-interested", "Subscribed": "Confirmed", "Transferred to AIF": "Transferred-to-AIF"}.get(status, "Leads")
     return xlsx_response(build_workbook([sheet], info), f"Niveshaay-CRM-{label}-{stamp()}.xlsx")
 
 
@@ -359,6 +369,9 @@ COLUMN_MAP = {
     "profile": "profile", "action": "action", "meeting type": "meeting_type", "meeting_type": "meeting_type",
     "lead type": "lead_type", "lead_type": "lead_type", "type": "lead_type",
     "category": "category_interest", "category interested": "category_interest", "category_interest": "category_interest",
+    "basket": "category_interest", "baskets": "category_interest", "basket interested": "category_interest",
+    "baskets interested": "category_interest", "product": "category_interest", "products": "category_interest",
+    "smallcase": "category_interest", "smallcases": "category_interest",
     "temperature": "lead_temperature", "lead temperature": "lead_temperature", "temp": "lead_temperature",
     "lead_temperature": "lead_temperature",
     "professional background": "professional_background", "professional_background": "professional_background",
@@ -571,7 +584,7 @@ def create_prospect(data: ProspectCreate, session: Session = Depends(get_session
     lc = parse_dt(data.last_contact_date_time)
     fu = parse_dt(data.follow_up_reminder)
     lead_type = _choice_or_400(data.lead_type, norm_lead_type, "lead type")
-    category = _choice_or_400(data.category_interest, norm_category, "category")
+    category = _choice_or_400(data.category_interest, norm_category, "basket (choose from: " + ", ".join(CATEGORIES) + ")")
     temperature = _choice_or_400(data.lead_temperature, norm_temperature, "lead temperature")
     try:
         new_id = session.exec(text(f"""
@@ -622,7 +635,7 @@ def update_prospect(client_id: int, data: ProspectUpdate, session: Session = Dep
         elif field == "lead_type":
             params[field] = _choice_or_400(val, norm_lead_type, "lead type")
         elif field == "category_interest":
-            params[field] = _choice_or_400(val, norm_category, "category")
+            params[field] = _choice_or_400(val, norm_category, "basket (choose from: " + ", ".join(CATEGORIES) + ")")
         elif field == "lead_temperature":
             params[field] = _choice_or_400(val, norm_temperature, "lead temperature")
         else:

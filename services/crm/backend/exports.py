@@ -34,7 +34,7 @@ TONES = {
     "green": ("DCFCE7", "166534"), "grey": ("F1F5F9", "64748B"), "amber": ("FEF3C7", "92400E"), "sky": ("E0F2FE", "075985"),
     "rose": ("FFE4E6", "9F1239"), "indigo": ("E0E7FF", "3730A3"), "teal": ("CCFBF1", "115E59"),
 }
-STATUS_TONE = {"Subscribed": "green", "Not Interested": "grey", "Interested": "sky", "Call Back": "indigo", "Revived": "teal",
+STATUS_TONE = {"Subscribed": "green", "Not Interested": "grey", "Transferred to AIF": "indigo", "Interested": "sky", "Call Back": "indigo", "Revived": "teal",
                "NPC": "amber", "Switch Off": "amber", "Not Reachable": "amber", "Busy": "amber"}
 STATUS_LABEL = {"Subscribed": "Confirmed"}
 TEMP_TONE = {"Hot": "rose", "Warm": "amber", "Cold": "sky"}

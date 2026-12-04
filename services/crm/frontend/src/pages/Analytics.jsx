@@ -6,6 +6,7 @@ import { Skeleton } from '../components/ui/skeleton';
 import { useToast } from '../components/ui/toast';
 import { SegmentedTabs } from '../components/LeadBadges';
 import useTitle from '../lib/useTitle';
+import { BASKET_COLOR } from '../lib/prospectiveOptions';
 import { cn } from '../lib/utils';
 import { exportAnalytics, getAnalyticsSummary } from '../services/api';
 
@@ -170,7 +171,7 @@ export default function Analytics() {
                             </div>
                         </Panel>
                         <Panel title="Lead type"><Bars items={bd.lead_type} /></Panel>
-                        <Panel title="Category interested"><Bars items={bd.category} colorFor={(l) => (l === 'Category II' ? '#014CAE' : l === 'Category III' ? '#AC4D3B' : l === 'Both' ? '#456233' : '#C9BA92')} /></Panel>
+                        <Panel title="Baskets interested"><Bars items={bd.category} colorFor={(l) => BASKET_COLOR[l] || '#C9BA92'} /></Panel>
                         <Panel title="Current status"><Bars items={bd.status.map((s) => ({ ...s, label: s.label === 'Subscribed' ? 'Confirmed' : s.label }))} /></Panel>
                     </div>
 

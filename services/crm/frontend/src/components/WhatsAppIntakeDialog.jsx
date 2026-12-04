@@ -111,7 +111,7 @@ export default function WhatsAppIntakeDialog({ open, onOpenChange }) {
                                         </li>
                                     ))}
                                 </ul>
-                                <p className="px-3 py-2 text-[11px] text-muted-foreground">Numbers come from each person's profile (AIF dashboard → User Access) or the number they saved under Reminders.</p>
+                                <p className="px-3 py-2 text-[11px] text-muted-foreground">Numbers come from each person's confirmed WhatsApp number on the dashboard (Profile) or the number they saved under Reminders.</p>
                             </div>
                         )}
 

@@ -8,7 +8,7 @@ Tables, all in schema dash_data:
 
 Lead attributes added for the CRM:
     lead_type                Small HNI / Ultra HNI / Family Office / Affluent
-    category_interest        Category II / Category III / Both (the AIF categories Niveshaay runs)
+    category_interest        equity baskets of interest, comma-separated (BASKETS below)
     lead_temperature         Hot / Warm / Cold
     professional_background  free text written by the RM (business / salaried, company, role ...)
     created_at               when the lead entered the CRM (backfilled from the last-contact date)
@@ -37,7 +37,9 @@ T_USERS = f"{SCHEMA}.data_users"
 SLOT_STARTS = [f"{h:02d}:{m:02d}" for h in range(10, 19) for m in (0, 30)]
 
 # Statuses that CLOSE a lead: no follow-up date/slot, hidden from the default list.
-TERMINAL_STATUSES = {"Not Interested", "Subscribed"}
+# Closed: Confirmed (Subscribed), Not Interested, or handed over to the AIF team.
+TRANSFERRED_AIF = "Transferred to AIF"
+TERMINAL_STATUSES = {"Not Interested", "Subscribed", TRANSFERRED_AIF}
 # What an RM records after a call or a meeting. (Older entries may carry NPC, Busy, Switch Off, Closed,
 # Other: they still display, they are just no longer offered.)
 OUTCOME_STATUSES = ["Interested", "Call Back", "Not Reachable", "Not Interested"]
@@ -47,7 +49,11 @@ ENTRY_KINDS = {"meeting", "call", "outcome", "note", "close", "revive"}
 
 # ---- option lists (the frontend mirrors these in lib/prospectiveOptions.js) ----
 LEAD_TYPES = ["Small HNI", "Ultra HNI", "Family Office", "Affluent"]
-CATEGORIES = ["Category II", "Category III", "Both"]
+# Niveshaay's equity baskets (smallcases). A lead may be interested in several: category_interest
+# holds them comma-separated in this order, e.g. "Green Energy, IPO Basket".
+BASKETS = ["Green Energy", "TechStack", "Trends Trilogy", "IPO Basket", "Consumer Trends", "Make in India",
+           "Mid & Small Cap"]
+CATEGORIES = BASKETS  # the field kept its old name (category_interest / 'categories' in the API)
 TEMPERATURES = ["Hot", "Warm", "Cold"]
 MEETING_MODES = ["Call", "Online", "In-Person"]
 
@@ -73,14 +79,59 @@ def norm_choice(value, options: list, aliases: Optional[dict] = None) -> Optiona
     return None
 
 
-CATEGORY_ALIASES = {
-    "2": "Category II", "ii": "Category II", "cat 2": "Category II", "cat ii": "Category II",
-    "category 2": "Category II", "cat2": "Category II",
-    "3": "Category III", "iii": "Category III", "cat 3": "Category III", "cat iii": "Category III",
-    "category 3": "Category III", "cat3": "Category III",
-    "both": "Both", "2 3": "Both", "2 and 3": "Both", "2 & 3": "Both", "ii iii": "Both",
-    "ii and iii": "Both", "category 2 3": "Both", "cat 2 3": "Both", "2 or 3": "Both",
+# Ways people write each basket. FREE_TEXT_ALIASES are the ones specific enough to spot inside a
+# sentence ("runs a tech company" must not become TechStack); the rest only count in a basket field.
+FREE_TEXT_ALIASES = {
+    "green energy": "Green Energy", "renewable energy": "Green Energy",
+    "techstack": "TechStack", "tech stack": "TechStack",
+    "trends trilogy": "Trends Trilogy", "trend trilogy": "Trends Trilogy", "trilogy": "Trends Trilogy",
+    "ipo basket": "IPO Basket", "ipo portfolio": "IPO Basket",
+    "consumer trends": "Consumer Trends", "consumer trend": "Consumer Trends", "consumption basket": "Consumer Trends",
+    "make in india": "Make in India",
+    "mid and small cap": "Mid & Small Cap", "mid small cap": "Mid & Small Cap", "mid small": "Mid & Small Cap",
+    "midsmall": "Mid & Small Cap", "small and mid cap": "Mid & Small Cap", "small mid cap": "Mid & Small Cap",
 }
+BASKET_ALIASES = {
+    **FREE_TEXT_ALIASES,
+    "green": "Green Energy", "renewable": "Green Energy", "tech": "TechStack", "technology": "TechStack",
+    "ipo": "IPO Basket", "consumer": "Consumer Trends", "consumption": "Consumer Trends", "mii": "Make in India",
+    "manufacturing": "Make in India", "msc": "Mid & Small Cap", "midcap": "Mid & Small Cap", "smallcap": "Mid & Small Cap",
+}
+# Words that may surround a basket name (as smallcase writes them) and carry no meaning of their own.
+_BASKET_FILLER = {"and", "or", "basket", "baskets", "portfolio", "portfolios", "smallcase", "smallcases", "theme",
+                  "fundamental", "niveshaay", "focused", "the", "also", "plus", "with"}
+
+
+def _scan_baskets(value, aliases: dict):
+    """(baskets found, words left over) in a value, a list of values, or free text."""
+    items = value if isinstance(value, (list, tuple)) else [value]
+    s = " " + "  ".join(_norm(x) for x in items) + " "
+    found = set()
+    keys = sorted({**{_norm(b): b for b in BASKETS}, **{_norm(k): v for k, v in aliases.items()}}.items(),
+                  key=lambda kv: len(kv[0]), reverse=True)
+    for alias, target in keys:
+        pat = f" {alias} "
+        while pat in s:
+            found.add(target)
+            s = s.replace(pat, " ", 1)
+    return found, [w for w in s.split() if w not in _BASKET_FILLER]
+
+
+def _basket_text(found) -> Optional[str]:
+    return ", ".join(b for b in BASKETS if b in found) or None
+
+
+def norm_baskets(value) -> Optional[str]:
+    """A basket field ("green, ipo", "Green Energy; TechStack", ["IPO Basket"]) -> "Green Energy, IPO
+    Basket"; None when it is blank or names something that is not one of the baskets."""
+    found, leftover = _scan_baskets(value, BASKET_ALIASES)
+    return None if leftover else _basket_text(found)
+
+
+def find_baskets(text_value) -> Optional[str]:
+    """Baskets mentioned anywhere in free text (WhatsApp leads), by their specific names only."""
+    found, _ = _scan_baskets(text_value, FREE_TEXT_ALIASES)
+    return _basket_text(found)
 TYPE_ALIASES = {
     "small": "Small HNI", "small hni": "Small HNI", "hni": "Small HNI",
     "ultra": "Ultra HNI", "ultra hni": "Ultra HNI", "uhni": "Ultra HNI",
@@ -96,7 +147,7 @@ MODE_ALIASES = {
 
 
 def norm_category(v):
-    return norm_choice(v, CATEGORIES, CATEGORY_ALIASES)
+    return norm_baskets(v)
 
 
 def norm_lead_type(v):
@@ -188,6 +239,9 @@ def ensure_prospect_tables(session: Session) -> None:
             );
         """))
         session.exec(text(f"CREATE UNIQUE INDEX IF NOT EXISTS uq_pca_owner_grantee ON {T_ACCESS} (LOWER(owner_email), LOWER(grantee_email))"))
+        # The field now holds equity baskets; the AIF categories it used to hold mean nothing here.
+        session.exec(text(f"UPDATE {T_CLIENTS} SET category_interest = NULL "
+                          f"WHERE category_interest IN ('Category II', 'Category III', 'Both')"))
         session.commit()
         _ensured = True
     except Exception:

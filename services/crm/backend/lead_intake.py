@@ -5,9 +5,9 @@ in either style:
 
   * a plain message, written the way one tells a colleague:
         "Rahul Shah 9876543210, interested in cat 3, small HNI, hot, Surat, runs a textile export
-         business. Met at the Surat event, wants the Cat III deck."
+         business. Met at the Surat event, wants the Green Energy factsheet."
     The 10-digit mobile number is found anywhere in the text; the name is the words next to it or
-    at the start; category (2 / 3 / both), lead type, temperature, a known Indian city, an e-mail
+    at the start; equity baskets (Green Energy, IPO Basket, …), lead type, temperature, a known Indian city, an e-mail
     and a "runs a ... / works at ..." background are picked out; whatever is left becomes the notes.
     When the name cannot be worked out the sender is asked for it and their next reply completes
     the lead (reply "cancel" to drop it).
@@ -45,7 +45,7 @@ import whatsapp_utils
 from access import login_allowed, team_users, user_record
 from india_locations import INDIA_LOCATIONS, STATE_OF_CITY, STATES_LOWER
 from prospect_db import (OUTCOME_STATUSES, SCHEMA, T_CLIENTS, T_JOURNEY, T_USERS, clean_text, client_row,
-                         ensure_prospect_tables, norm_category, norm_lead_type, norm_temperature)
+                         ensure_prospect_tables, find_baskets, norm_category, norm_lead_type, norm_temperature)
 from reminders import T_NUMBERS, ensure_reminder_tables
 
 logger = logging.getLogger(__name__)
@@ -63,6 +63,8 @@ KEYS = {
     "email": "email", "e mail": "email", "mail": "email",
     "category": "category_interest", "cat": "category_interest", "interested": "category_interest",
     "interested in": "category_interest", "category interested": "category_interest",
+    "basket": "category_interest", "baskets": "category_interest", "product": "category_interest",
+    "products": "category_interest", "smallcase": "category_interest", "smallcases": "category_interest",
     "type": "lead_type", "lead type": "lead_type", "profile": "lead_type", "segment": "lead_type",
     "temp": "lead_temperature", "temperature": "lead_temperature", "lead temp": "lead_temperature",
     "city": "city", "state": "state", "location": "city",
@@ -335,13 +337,9 @@ def parse_free(body: str) -> dict:
         t = t.replace(em.group(0), " ")
 
     low = t.lower()
-    if re.search(r"\bboth\b", low) or (re.search(r"\bcat(?:egory)?\s*\.?\s*(?:ii|2)\b", low)
-                                       and re.search(r"\bcat(?:egory)?\s*\.?\s*(?:iii|3)\b", low)):
-        out["category_interest"] = "Both"
-    elif re.search(r"\bcat(?:egory)?\s*\.?\s*[-:]?\s*(iii|3)\b", low):
-        out["category_interest"] = "Category III"
-    elif re.search(r"\bcat(?:egory)?\s*\.?\s*[-:]?\s*(ii|2)\b", low):
-        out["category_interest"] = "Category II"
+    baskets = find_baskets(t)
+    if baskets:
+        out["category_interest"] = baskets
     if re.search(r"\b(ultra\s*hni|uhni)\b", low):
         out["lead_type"] = "Ultra HNI"
     elif re.search(r"\bfamily\s*office\b", low):
@@ -470,7 +468,7 @@ def _log(session: Session, message_id: str, sender: str, user_email: Optional[st
     session.commit()
 
 
-CLOSED_STATUSES = {"Subscribed", "Not Interested"}
+CLOSED_STATUSES = {"Subscribed", "Not Interested", "Transferred to AIF"}
 
 
 def _pick_existing(rows: list, typed_name: Optional[str]) -> Optional[dict]:
@@ -494,7 +492,8 @@ def _create_or_note(session: Session, user: dict, fields: dict) -> tuple:
     """(status, detail, lead_id, reply_text) for parsed fields with a valid name and phone."""
     name = fields["name"].strip()
     phone = fields["phone"]
-    category = norm_category(fields.get("category_interest"))
+    # A "Basket:" line in any wording; else the baskets named anywhere in the message.
+    category = norm_category(fields.get("category_interest")) or find_baskets(fields.get("category_interest") or "")
     lead_type = norm_lead_type(fields.get("lead_type"))
     temperature = norm_temperature(fields.get("lead_temperature"))
     notes = clean_text(fields.get("notes"))

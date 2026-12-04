@@ -1,7 +1,5 @@
 """Every WhatsApp message the CRM sends, in one place.
 
-(The welcome letter sent on Confirm lives in onboarding.py next to the documents mail it precedes.)
-
 Two audiences, two voices:
   * the client / prospect gets a short, courteous note from "Team Niveshaay" (no internal
     details: no status, no temperature, no notes);
@@ -154,7 +152,7 @@ def rm_meeting_over(row: dict, slot_at: datetime, today: Optional[date] = None) 
         "• *Expected investment* – by when (15 Jan, mid Feb, in 2 weeks…)",
         "• *Notes* – anything useful for the next meeting",
         "",
-        "_Example: Interested, warm, will invest by 15 Jan. Wants the Cat III deck and a call with the fund manager._",
+        "_Example: Interested, warm, will invest by 15 Jan. Wants the Green Energy factsheet and a call with the research team._",
         "",
         f"— {BRAND}",
     ]
@@ -257,9 +255,9 @@ INTAKE_TEMPLATE = (
     "Notes: <what was discussed in the meeting>"
 )
 INTAKE_FREE_EXAMPLE = ("Rahul Shah 9876543210, interested in cat 3, small HNI, hot, Surat, runs a textile export business. "
-                       "Met at the Surat event, wants the Cat III deck.")
+                       "Met at the Surat event, wants the Green Energy factsheet.")
 INTAKE_REQUIRED_NOTE = ("No fixed format needed: write it the way you would tell a colleague, with the name and the 10-digit "
-                        "mobile number anywhere in the message. The CRM picks out the category, type, temperature, city and "
+                        "mobile number anywhere in the message. The CRM picks out the baskets, type, temperature, city and "
                         "background itself; whatever is left becomes the notes. If it cannot work out the name it asks you.")
 
 
@@ -269,7 +267,7 @@ def _squash(v) -> str:
 
 def intake_success(lead: dict, created: bool, typed_name: Optional[str] = None) -> str:
     bits = [f"*Name:* {lead.get('name')}", f"*Phone:* {lead.get('contact')}"]
-    for label, key in (("Category", "category_interest"), ("Type", "lead_type"), ("Temp", "lead_temperature"),
+    for label, key in (("Baskets", "category_interest"), ("Type", "lead_type"), ("Temp", "lead_temperature"),
                        ("City", "city"), ("Background", "professional_background"), ("Notes", "notes")):
         if lead.get(key):
             bits.append(f"*{label}:* {str(lead[key])[:160]}")

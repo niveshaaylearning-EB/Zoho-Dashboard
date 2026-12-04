@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
-import { BarChart3, MapPin, UserX, Users } from 'lucide-react';
+import { ArrowRightLeft, BadgeCheck, BarChart3, MapPin, UserX, Users } from 'lucide-react';
 import { currentUser, displayName, getProspectiveSummary } from '../services/api';
 import { Avatar } from './LeadBadges';
 import { cn } from '../lib/utils';
@@ -13,7 +13,9 @@ const ROLE_LABEL = { admin: 'Admin', rm: 'Relationship Manager', user: 'Team mem
 const NAV = [
     { to: '/', label: 'Leads', Icon: Users, end: true, badge: 'due_today', badgeTitle: 'follow-ups due today' },
     { to: '/meetings', label: 'Physical Meetings', Icon: MapPin, badge: 'in_person_today', badgeTitle: 'in-person meetings today' },
+    { to: '/confirmed', label: 'Confirmed', Icon: BadgeCheck },
     { to: '/not-interested', label: 'Not Interested', Icon: UserX },
+    { to: '/transferred-aif', label: 'Transferred to AIF', Icon: ArrowRightLeft },
     { to: '/analytics', label: 'Analytics', Icon: BarChart3 },
 ];
 

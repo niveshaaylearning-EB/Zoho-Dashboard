@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, CheckCircle2, Lock, MessageCircle, RotateCcw, Trash2, UserX, Users } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowRightLeft, CheckCircle2, Lock, MessageCircle, RotateCcw, Trash2, UserX, Users } from 'lucide-react';
 import { Skeleton } from './ui/skeleton';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { cn } from '../lib/utils';
@@ -122,7 +122,8 @@ export default function ProspectiveClientTable({
                         </td></tr>
                     ) : clients.map((c) => {
                         const isSelected = selectedIds.includes(c.id);
-                        const closed = c.current_status === 'Not Interested';
+                        const closed = c.current_status === 'Not Interested' || c.current_status === 'Transferred to AIF';
+                        const transferred = c.current_status === 'Transferred to AIF';
                         const confirmed = c.current_status === 'Subscribed';
                         const editable = canEditRow ? canEditRow(c) : true;
                         // "New" = typed in or sent on WhatsApp within the last week. Uploaded sheets and the migration
@@ -190,23 +191,30 @@ export default function ProspectiveClientTable({
                                 <td className={cn(TABLE.td, 'whitespace-nowrap text-right')}>
                                     <span className="inline-flex items-center justify-end gap-1">
                                         {confirmed ? (
-                                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400"><CheckCircle2 className="h-3.5 w-3.5" />In onboarding</span>
+                                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400"><CheckCircle2 className="h-3.5 w-3.5" />Confirmed</span>
                                         ) : closed ? (
-                                            editable && onClose && (
+                                            <span className="inline-flex items-center gap-1">
+                                            {transferred && <span className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-700 dark:text-sky-300"><ArrowRightLeft className="h-3.5 w-3.5" />With AIF team</span>}
+                                            {editable && onClose && (
                                                 <button onClick={() => onClose(c, 'revive')} title="Revive: reopen this lead"
                                                     className={cn(ACTION, 'bg-teal-50 text-teal-700 ring-1 ring-inset ring-teal-600/15 hover:bg-teal-100 dark:bg-teal-900/20 dark:text-teal-300 dark:ring-teal-500/20')}>
                                                     <RotateCcw className="h-3.5 w-3.5" />Revive
                                                 </button>
-                                            )
+                                            )}
+                                            </span>
                                         ) : editable && onClose ? (
                                             <span className="row-actions inline-flex items-center gap-1">
-                                                <button onClick={() => onClose(c, 'confirm')} title="Confirm: send this lead to the AIF dashboard for onboarding"
+                                                <button onClick={() => onClose(c, 'confirm')} title="Confirm: the lead subscribed — it moves to the Confirmed list"
                                                     className={cn(ACTION, 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/15 hover:bg-emerald-100 dark:bg-emerald-900/20 dark:text-emerald-300 dark:ring-emerald-500/20')}>
                                                     <CheckCircle2 className="h-3.5 w-3.5" />Confirm
                                                 </button>
                                                 <button onClick={() => onClose(c, 'not_interested')} title="Mark not interested (kept in the CRM, greyed out)"
                                                     className={cn(ACTION, 'text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200')}>
                                                     <UserX className="h-3.5 w-3.5" />Not interested
+                                                </button>
+                                                <button onClick={() => onClose(c, 'transfer_aif')} title="Transfer to the AIF team: they are e-mailed the lead and its history"
+                                                    className={cn(ACTION, 'text-sky-700 hover:bg-sky-50 dark:text-sky-300 dark:hover:bg-sky-900/20')}>
+                                                    <ArrowRightLeft className="h-3.5 w-3.5" />To AIF
                                                 </button>
                                             </span>
                                         ) : (

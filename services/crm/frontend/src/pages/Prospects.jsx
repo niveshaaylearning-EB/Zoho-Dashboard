@@ -9,6 +9,7 @@ import LeadBoard from '../components/LeadBoard';
 import ConfirmModal from '../components/ConfirmModal';
 import ReminderNumbersDialog from '../components/ReminderNumbersDialog';
 import WhatsAppIntakeDialog from '../components/WhatsAppIntakeDialog';
+import BasketPicker from '../components/BasketPicker';
 import HandlerSelect from '../components/HandlerSelect';
 import LocationSelect from '../components/LocationSelect';
 import { Button } from '../components/ui/button';
@@ -21,7 +22,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { useToast } from '../components/ui/toast';
 import { SegmentedTabs, TEMP, TempLabel } from '../components/LeadBadges';
 import {
-    CATEGORY_OPTIONS, FOLLOW_UP_STATUS_OPTIONS, LEAD_TYPE_OPTIONS, TEMPERATURE_OPTIONS, statusLabel,
+    CATEGORY_OPTIONS, CLOSE_ACTIONS, FOLLOW_UP_STATUS_OPTIONS, aifEmailNote, LEAD_TYPE_OPTIONS, TEMPERATURE_OPTIONS, statusLabel,
 } from '../lib/prospectiveOptions';
 import { ALL_CITIES, INDIA_STATES, citiesOf, stateOfCity } from '../lib/indiaLocations';
 import useTitle from '../lib/useTitle';
@@ -227,7 +228,7 @@ export default function Prospects() {
     // What is filtering right now, as removable chips (also visible when the filter panel is closed).
     const chips = [];
     const listChips = (key, group) => filters[key].forEach((v) => chips.push({ id: `${key}:${v}`, group, label: v, remove: () => setF({ [key]: filters[key].filter((x) => x !== v) }) }));
-    listChips('temperature', 'Temperature'); listChips('lead_type', 'Type'); listChips('category', 'Category');
+    listChips('temperature', 'Temperature'); listChips('lead_type', 'Type'); listChips('category', 'Basket');
     if (filters.status) chips.push({ id: 'status', group: 'Status', label: STATUS_FILTER_OPTIONS.find((o) => o.value === filters.status)?.label || filters.status, remove: () => setF({ status: '' }) });
     if (filters.due) chips.push({ id: 'due', group: 'Follow-up', label: DUE_LABEL[filters.due] || filters.due, remove: () => setF({ due: '' }) });
     listChips('handler', 'Handled by'); listChips('state', 'State'); listChips('city', 'City');
@@ -293,11 +294,7 @@ export default function Prospects() {
         setCloseBusy(true);
         try {
             const res = await closeProspectiveClient(closing.client.id, closing.decision);
-            const parts = [closing.decision === 'confirm'
-                ? `${closing.client.name} confirmed and sent to the AIF dashboard for onboarding.`
-                : closing.decision === 'revive' ? `${closing.client.name} is open again.`
-                    : `${closing.client.name} marked not interested.`];
-            if (res.data?.onboarding?.message) parts.push(res.data.onboarding.message);
+            const parts = [CLOSE_ACTIONS[closing.decision].done(closing.client.name), aifEmailNote(res.data)].filter(Boolean);
             toast.success(parts.join(' '), 8000);
             setClosing(null); refreshAll();
         } catch (e) { toast.error(e?.response?.data?.detail || e.message); }
@@ -418,7 +415,7 @@ export default function Prospects() {
                     <div className="grid gap-2 border-b border-slate-200 bg-muted/30 p-3 animate-in fade-in slide-in-from-top-1 dark:border-slate-800 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
                         <MultiSelect options={TEMPERATURE_OPTIONS.map((t) => ({ label: t, value: t }))} selected={filters.temperature} onChange={(v) => setF({ temperature: v })} placeholder="Temperature" className="h-9" />
                         <MultiSelect options={LEAD_TYPE_OPTIONS.map((t) => ({ label: t, value: t }))} selected={filters.lead_type} onChange={(v) => setF({ lead_type: v })} placeholder="Lead type" className="h-9" />
-                        <MultiSelect options={CATEGORY_OPTIONS.map((t) => ({ label: t, value: t }))} selected={filters.category} onChange={(v) => setF({ category: v })} placeholder="Category" className="h-9" />
+                        <MultiSelect options={CATEGORY_OPTIONS.map((t) => ({ label: t, value: t }))} selected={filters.category} onChange={(v) => setF({ category: v })} placeholder="Baskets" className="h-9" />
                         <SingleSelect value={filters.status || ''} onValueChange={(v) => setF({ status: v === 'all' ? '' : v })} options={STATUS_FILTER_OPTIONS} placeholder="All statuses" className="h-9 w-full" />
                         <MultiSelect options={handlers.map((h) => ({ label: h, value: h }))} selected={filters.handler} onChange={(v) => setF({ handler: v })} placeholder="Handled by" className="h-9" />
                         <MultiSelect options={states.map((s) => ({ label: s, value: s }))} selected={filters.state} onChange={(v) => setF({ state: v })} placeholder="State" className="h-9" />
@@ -472,7 +469,7 @@ export default function Prospects() {
                         <Section title="Profile">
                             <div className="grid gap-3 sm:grid-cols-3">
                                 <Field label="Lead temperature"><Segmented options={TEMPERATURE_OPTIONS} value={form.lead_temperature} onChange={(v) => setForm((p) => ({ ...p, lead_temperature: v }))} render={(o) => <TempLabel value={o} />} /></Field>
-                                <Field label="Category interested"><Segmented options={CATEGORY_OPTIONS} value={form.category_interest} onChange={(v) => setForm((p) => ({ ...p, category_interest: v }))} /></Field>
+                                <Field label="Baskets interested" optional><BasketPicker value={form.category_interest} onChange={(v) => setForm((p) => ({ ...p, category_interest: v }))} /></Field>
                                 <Field label="Lead type"><Segmented options={LEAD_TYPE_OPTIONS} value={form.lead_type} onChange={(v) => setForm((p) => ({ ...p, lead_type: v }))} /></Field>
                             </div>
                         </Section>
@@ -549,14 +546,10 @@ export default function Prospects() {
                 description={toDelete === 'bulk' ? <>Delete <b>{selectedIds.length}</b> selected leads and their journeys? This is permanent.</> : <>Delete <b>"{toDelete?.name}"</b> and its journey? This is permanent.</>} />
 
             <ConfirmModal isOpen={!!closing} onClose={() => setClosing(null)} onConfirm={confirmClose} loading={closeBusy}
-                variant={closing?.decision === 'not_interested' ? 'destructive' : 'default'}
-                confirmText={closing?.decision === 'confirm' ? 'Confirm lead' : closing?.decision === 'revive' ? 'Revive lead' : 'Mark not interested'}
-                title={closing?.decision === 'confirm' ? 'Confirm this lead?' : closing?.decision === 'revive' ? 'Revive this lead?' : 'Mark as not interested?'}
-                description={closing?.decision === 'confirm'
-                    ? <><b>{closing?.client?.name}</b> will be sent to the AIF dashboard: a New entry in the current tranche and the Onboarding tab. The prospect gets a welcome letter by mail and WhatsApp (nothing else). The lead is then closed here.</>
-                    : closing?.decision === 'revive'
-                        ? <><b>{closing?.client?.name}</b> comes back as an open lead with a "Revived" entry in its journey. Its history stays intact; book the next follow-up from the lead.</>
-                        : <><b>{closing?.client?.name}</b> stays in the CRM, greyed out, and no reminders go out. You can revive it any time from the Not Interested tab.</>} />
+                variant={CLOSE_ACTIONS[closing?.decision]?.variant || 'default'}
+                confirmText={CLOSE_ACTIONS[closing?.decision]?.confirmText}
+                title={CLOSE_ACTIONS[closing?.decision]?.title}
+                description={<><b>{closing?.client?.name}</b> {CLOSE_ACTIONS[closing?.decision]?.body}</>} />
         </div>
     );
 }

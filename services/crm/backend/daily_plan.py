@@ -6,7 +6,7 @@ at or after 9 AM sends, to the numbers that get their meeting reminders:
 
   * a caption with today's list (time, lead, mode) and the counts;
   * a PDF (render_pdf): today's follow-ups as cards sorted by time, with mode, venue or link, phone,
-    type / category / temperature / status and the last note; then the overdue follow-ups; then the
+    type / baskets / temperature / status and the last note; then the overdue follow-ups; then the
     investment dates expected in the next 7 days.
 
 Sent once per RM per day (prospect_daily_plan_log). Admins can send themselves their own plan at any
@@ -35,7 +35,6 @@ OVERDUE_LIMIT = 15
 INVEST_DAYS = 7
 MODE_LABEL = {"Call": "Phone call", "Online": "Online", "In-Person": "In person"}
 MODE_SHORT = {"Call": "phone call", "Online": "online", "In-Person": "in person"}
-CAT_SHORT = {"Category II": "Cat II", "Category III": "Cat III", "Both": "Cat II + III"}
 STATUS_LABEL = {"Subscribed": "Confirmed"}
 
 # Colours (RGB), matching the CRM's palette.
@@ -176,7 +175,7 @@ def _days(d: date, today: date) -> str:
 
 
 def _tags(r: dict) -> str:
-    return " · ".join(x for x in (r.get("lead_type"), CAT_SHORT.get(r.get("category_interest"), r.get("category_interest")),
+    return " · ".join(x for x in (r.get("lead_type"), r.get("category_interest"),
                                   r.get("lead_temperature"), STATUS_LABEL.get(r.get("status"), r.get("status"))) if x)
 
 

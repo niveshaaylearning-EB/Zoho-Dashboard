@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+    ArrowRightLeft,
     Briefcase, CalendarClock, CalendarPlus, CheckCircle2, ClipboardCheck, Download, History, Loader2, Lock, Mail, MapPin, MessageCircle, Pencil,
     Phone, PhoneCall, Plus, RotateCcw, StickyNote, Trash2, UserX, Video, X,
 } from 'lucide-react';
@@ -9,6 +10,7 @@ import { useToast } from './ui/toast';
 import HandlerSelect from './HandlerSelect';
 import LocationSelect from './LocationSelect';
 import ConfirmModal from './ConfirmModal';
+import BasketPicker from './BasketPicker';
 import {
     Avatar, CategoryChip, ExpectedInvestment, ModeChip, NextMeeting, SegmentedTabs, StatusBadge, TEMP_DOT, TempBadge, TempLabel, TypeChip,
     dayDiff, fmtDate, fmtDateTime, fmtDay, fmtPhone, fmtSlot, relativeDay, place, cleanText,
@@ -16,7 +18,7 @@ import {
 import { cn } from '../lib/utils';
 import { ALL_CITIES, INDIA_STATES, citiesOf, stateOfCity } from '../lib/indiaLocations';
 import {
-    CATEGORY_OPTIONS, CLOSED_STATUSES, ENTRY_KIND_LABELS, LEAD_TYPE_OPTIONS, MEETING_MODE_OPTIONS, OUTCOME_HINT, OUTCOME_OPTIONS, TEMPERATURE_OPTIONS,
+    CATEGORY_OPTIONS, CLOSED_STATUSES, CLOSE_ACTIONS, REVIVABLE_STATUSES, aifEmailNote, ENTRY_KIND_LABELS, LEAD_TYPE_OPTIONS, MEETING_MODE_OPTIONS, OUTCOME_HINT, OUTCOME_OPTIONS, TEMPERATURE_OPTIONS,
 } from '../lib/prospectiveOptions';
 import {
     addProspectiveJourneyEntry, closeProspectiveClient, deleteProspectiveJourneyEntry, exportLead, getProspectiveJourney, updateProspectiveClient,
@@ -242,8 +244,6 @@ export default function ProspectiveJourneyModal({ client, currentUser, onClose, 
 
     const describeResult = (res, verb) => {
         const parts = [];
-        if (res?.tranche_entry_id) parts.push('Added to the current AIF tranche as a New entry.');
-        if (res?.onboarding?.message) parts.push(res.onboarding.message);
         if (res?.client_notified === 'queued') parts.push('The prospect is being told on WhatsApp that the meeting is booked.');
         else if (res?.client_notified && res.client_notified.startsWith('skipped')) parts.push(`Prospect not notified (${res.client_notified.replace('skipped: ', '')}).`);
         if (res?.expected_investment_date) parts.push(`You will get a nudge 7 days and 2 days before ${fmtDate(res.expected_investment_date)}.`);
@@ -294,7 +294,7 @@ export default function ProspectiveJourneyModal({ client, currentUser, onClose, 
         setBusy(true); setErr(''); setNotice('');
         try {
             const res = await closeProspectiveClient(client.id, closing);
-            setNotice(describeResult(res.data, closing === 'confirm' ? 'Lead confirmed.' : closing === 'revive' ? 'Lead revived — it is open again.' : 'Lead marked not interested.'));
+            setNotice([CLOSE_ACTIONS[closing].done(c.name), aifEmailNote(res.data)].filter(Boolean).join(' '));
             setClosing(null); await load(); onChanged && onChanged();
         } catch (e) { setErr(e.response?.data?.detail || 'Failed.'); }
         finally { setBusy(false); }
@@ -371,14 +371,17 @@ export default function ProspectiveJourneyModal({ client, currentUser, onClose, 
                     {canEdit && !isClosed && (
                         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-dashed border-slate-200 pt-3 dark:border-slate-800">
                             <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Final action</span>
-                            <Button size="sm" onClick={() => setClosing('confirm')} disabled={busy} className="h-8 bg-emerald-600 text-white hover:bg-emerald-500"><CheckCircle2 className="mr-1 h-4 w-4" />Confirm → AIF onboarding</Button>
+                            <Button size="sm" onClick={() => setClosing('confirm')} disabled={busy} className="h-8 bg-emerald-600 text-white hover:bg-emerald-500"><CheckCircle2 className="mr-1 h-4 w-4" />Confirm for onboarding</Button>
                             <Button size="sm" variant="outline" onClick={() => setClosing('not_interested')} disabled={busy} className="h-8 text-slate-600"><UserX className="mr-1 h-4 w-4" />Not interested</Button>
+                            <Button size="sm" variant="outline" onClick={() => setClosing('transfer_aif')} disabled={busy} className="h-8 text-sky-700 dark:text-sky-300" title="The AIF team is e-mailed the lead and its history"><ArrowRightLeft className="mr-1 h-4 w-4" />Transfer to AIF</Button>
                         </div>
                     )}
                     {isClosed && (
-                        <div className={cn('mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs', status === 'Subscribed' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-300' : 'bg-slate-100 text-slate-500 dark:bg-slate-800')}>
-                            <span>{status === 'Subscribed' ? 'Confirmed: this lead was sent to the AIF dashboard (Onboarding tab and current tranche).' : 'Not interested: kept for reference, no reminders go out.'}</span>
-                            {status === 'Not Interested' && canEdit && (
+                        <div className={cn('mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs', status === 'Subscribed' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-300' : status === 'Transferred to AIF' ? 'bg-sky-50 text-sky-700 dark:bg-sky-900/20 dark:text-sky-300' : 'bg-slate-100 text-slate-500 dark:bg-slate-800')}>
+                            <span>{status === 'Subscribed' ? 'Confirmed for onboarding: listed on the Confirmed page.'
+                                : status === 'Transferred to AIF' ? 'Transferred to the AIF team: listed on the Transferred to AIF page, no reminders go out.'
+                                    : 'Not interested: kept for reference, no reminders go out.'}</span>
+                            {REVIVABLE_STATUSES.includes(status) && canEdit && (
                                 <Button size="sm" onClick={() => setClosing('revive')} disabled={busy} className="h-7 bg-teal-600 text-white hover:bg-teal-500"><RotateCcw className="mr-1 h-3.5 w-3.5" />Revive lead</Button>
                             )}
                         </div>
@@ -405,7 +408,7 @@ export default function ProspectiveJourneyModal({ client, currentUser, onClose, 
                             </div>
                             <div className="grid gap-3 sm:grid-cols-3">
                                 <div><Label>Temperature</Label><Seg small options={TEMPERATURE_OPTIONS} value={edit.lead_temperature} onChange={(v) => setEdit({ ...edit, lead_temperature: v })} render={(o) => <TempLabel value={o} />} /></div>
-                                <div><Label>Category interested</Label><Seg small options={CATEGORY_OPTIONS} value={edit.category_interest} onChange={(v) => setEdit({ ...edit, category_interest: v })} /></div>
+                                <div><Label>Baskets interested</Label><BasketPicker small value={edit.category_interest} onChange={(v) => setEdit({ ...edit, category_interest: v })} /></div>
                                 <div><Label>Lead type</Label><Seg small options={LEAD_TYPE_OPTIONS} value={edit.lead_type} onChange={(v) => setEdit({ ...edit, lead_type: v })} /></div>
                             </div>
                             <div className="grid gap-3 sm:grid-cols-2">
@@ -558,14 +561,10 @@ export default function ProspectiveJourneyModal({ client, currentUser, onClose, 
             </div>
 
             <ConfirmModal isOpen={!!closing} onClose={() => setClosing(null)} onConfirm={doClose} loading={busy}
-                variant={closing === 'not_interested' ? 'destructive' : 'default'}
-                confirmText={closing === 'confirm' ? 'Confirm lead' : closing === 'revive' ? 'Revive lead' : 'Mark not interested'}
-                title={closing === 'confirm' ? 'Confirm this lead?' : closing === 'revive' ? 'Revive this lead?' : 'Mark as not interested?'}
-                description={closing === 'confirm'
-                    ? <><b>{c.name}</b> will be sent to the AIF dashboard: a New entry in the current tranche and the Onboarding tab. The prospect gets a welcome letter by mail and WhatsApp (nothing else).</>
-                    : closing === 'revive'
-                        ? <><b>{c.name}</b> comes back as an open lead with a "Revived" entry in its journey. Its history stays intact.</>
-                        : <><b>{c.name}</b> stays in the CRM, greyed out, and no reminders go out. It can be revived later.</>} />
+                variant={CLOSE_ACTIONS[closing]?.variant || 'default'}
+                confirmText={CLOSE_ACTIONS[closing]?.confirmText}
+                title={CLOSE_ACTIONS[closing]?.title}
+                description={<><b>{c.name}</b> {CLOSE_ACTIONS[closing]?.body}</>} />
         </div>
     );
 }
