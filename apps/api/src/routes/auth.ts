@@ -6,6 +6,7 @@ import { and, eq, ne } from "drizzle-orm";
 import { db, users, sessions } from "@crm/db";
 import { asyncHandler, HttpError } from "../lib/asyncHandler.js";
 import { requireAuth, sectionsFor, signToken, type AuthUser } from "../middleware/auth.js";
+import { isJobsOwner } from "../config/jobsOwner.js";
 import { env } from "../config/env.js";
 import { issueAuthCode, verifyAuthCode } from "../services/authCodeService.js";
 import { emailField, phoneField } from "../lib/authFields.js";
@@ -308,6 +309,8 @@ authRouter.get(
         isAdmin: req.user!.email === env.ADMIN_EMAIL,
         // For showing the right home-page cards only — every section's API checks it again itself.
         sections: await sectionsFor(req.user!),
+        // The Jobs card: only for JOBS_OWNER_EMAIL (config/jobsOwner.ts); /jobs-app checks it again.
+        jobs: await isJobsOwner(req.user!),
       },
     });
   }),

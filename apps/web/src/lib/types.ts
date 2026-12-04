@@ -103,4 +103,7 @@ export interface AuthUser {
   // Home-page sections this user may open (SECTION_KEYS). Display only — the server checks every
   // section's API itself, so editing this in the browser grants nothing.
   sections?: string[];
+  // The Jobs card — true only for the one person Jobs belongs to. Display only: /jobs-app answers
+  // 404 to everyone else whatever this says.
+  jobs?: boolean;
 }

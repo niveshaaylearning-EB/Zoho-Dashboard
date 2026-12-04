@@ -13,7 +13,7 @@ packages/shared   Enums, zod schemas, shared TS types (job status machine, permi
 packages/db       Drizzle ORM schema, migrations, seed script
 apps/api          Node.js + TypeScript Express REST API
 apps/web          Next.js + TypeScript + Tailwind frontend (Communication Control Center)
-services/*        Section engines run by apps/api on 127.0.0.1: email-tracker, distributor, crm
+services/*        Section engines run by apps/api on 127.0.0.1: email-tracker, distributor, crm, jobs
 ```
 
 The **CRM** section (`services/crm`, prospective AIF clients) keeps its data in its own PostgreSQL
@@ -21,6 +21,14 @@ database: set `DATABASE_URL` in `services/crm/backend/.env` (template: `.env.exa
 `CRM_SECRET` in `apps/api/.env`. One-time setup: `python -m venv .venv` + `pip install -r
 requirements.txt` in `services/crm/backend`, and `npm ci && npm run build` in `services/crm/frontend`
 (rebuild after changing its screens). See `services/crm/README.md`.
+
+**Jobs** (`services/jobs`, a Next.js job-search app) is **private to jay.chaudhari@niveshaay.com
+only** — not a section, not grantable on Access requests, refused (404) to everyone else including
+other admins, both by the API (`apps/api/src/config/jobsOwner.ts`, `routes/jobs.ts`) and by the
+engine itself (`services/jobs/src/lib/hub-auth.ts`). Set `JOBS_SECRET` (32+ random characters) in
+`apps/api/.env`; its own keys and database folder are in `services/jobs/.env.local`. One-time setup:
+`npm ci && npm run build` in `services/jobs` (rebuild after changing it, then restart the API). Its
+data folder may be opened by one process only, so don't also run it on its own.
 
 ## Template Library
 

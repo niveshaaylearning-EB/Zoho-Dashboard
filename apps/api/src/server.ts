@@ -8,6 +8,7 @@ import { startTunnelManager, stopTunnelManager } from "./lib/tunnelManager.js";
 import { startEmailTrackerEngine } from "./lib/emailTrackerEngine.js";
 import { startDistributorEngine } from "./lib/distributorEngine.js";
 import { startCrmEngine } from "./lib/crmEngine.js";
+import { startJobsEngine } from "./lib/jobsEngine.js";
 import { stopAllEngines } from "./lib/engineSupervisor.js";
 import { startExpoScheduler, stopExpoScheduler } from "./expo/scheduler.js";
 
@@ -38,6 +39,8 @@ startEmailTrackerEngine();
 startDistributorEngine();
 // The CRM section's server — local only, reached through /crm-app (which also serves its screens).
 startCrmEngine();
+// Jobs (private to one person) — local only, reached through /jobs-app.
+startJobsEngine();
 // Expo's scheduled discovery runs (daily/weekly), inside this process so they run wherever it's deployed.
 void startExpoScheduler().catch((err) => console.error("[expo] scheduler failed to start:", err));
 

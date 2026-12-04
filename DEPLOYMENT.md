@@ -1,6 +1,7 @@
 # Deploying the Niveshaay app on Easypanel
 
-One app, five sections (Communication, Email tracker, Distributor, CRM, Expo), one login. On the server it is
+One app, five sections (Communication, Email tracker, Distributor, CRM, Expo) plus **Jobs** (private to
+jay.chaudhari@niveshaay.com only), one login. On the server it is
 **three Easypanel services**: a database, the app server, and the app's screens.
 
 | Service | Built from | Listens on | Needs |
@@ -9,9 +10,9 @@ One app, five sections (Communication, Email tracker, Distributor, CRM, Expo), o
 | `api` | GitHub repo, `apps/api/Dockerfile` | **4000** (API) and **4001** (email content for Zoho) | a volume at **`/data`** |
 | `web` | GitHub repo, `apps/web/Dockerfile` | **3000** | nothing else |
 
-The `api` container also runs the Email tracker, Distributor and CRM engines. They listen on 127.0.0.1
+The `api` container also runs the Email tracker, Distributor, CRM and Jobs engines. They listen on 127.0.0.1
 **inside the container only** and are reached through the API, which checks login and section access
-first. Do not expose any port other than 4000 and 4001.
+first (for Jobs: that the person is jay.chaudhari@niveshaay.com — nobody else, admins included). Do not expose any port other than 4000 and 4001.
 
 Repository: `github.com/niveshaaylearning-EB/Zoho-Dashboard`, branch `one-roof-sections` (or `main`
 once it's merged). Build context for both Dockerfiles: the repository root.
@@ -115,11 +116,13 @@ Then restart the `api` service so the engines start on their data.
 ## 6. Check it
 
 1. Open `WEB` → sign in with Jay's email; the code arrives by email and WhatsApp.
-2. Home page shows **Communication**, **Email tracker**, **Distributor**, **CRM** and **Expo**; open each.
+2. Home page shows **Communication**, **Email tracker**, **Distributor**, **CRM**, **Expo** and **Jobs**; open each.
+   `api` logs show `[jobs] ✓ Ready`.
 3. `api` service logs show `[email-tracker] … Inbox sorter started` and
    `[distributor-api] … Uvicorn running on http://127.0.0.1:8100`.
 4. Sign in from a second account that only has one section: the others must not appear and their
-   addresses must return "no access".
+   addresses must return "no access". It must not see the **Jobs** card, and `API/jobs-app` must
+   say "Not found".
 
 ## 7. After go-live — important
 
@@ -144,6 +147,16 @@ Then restart the `api` service so the engines start on their data.
   messages itself). With the Evolution settings empty, the CRM's WhatsApp features stay off.
 - **Only one copy of the CRM may run** against its database: its reminder scheduler runs inside it,
   so running it on Jay's PC and on the server at once would remind people twice.
+- **Jobs is private to jay.chaudhari@niveshaay.com.** That address is written in the code
+  (`apps/api/src/config/jobsOwner.ts`), not a setting, and Jobs is not a section on Access requests,
+  so no admin, setting or access change can open it for anyone else. Its keys (all optional) go in as
+  `JOBS_ENV_<NAME>` (`ANTHROPIC_API_KEY`, `SERPAPI_API_KEY`, … — none are set today, so it uses only
+  the free job sources and rule-based scores). `JOBS_SECRET` (32+ random characters) must be set.
+- **Jobs data is on Jay's PC today** (`C:/Users/Admin/jobsearch-data/pglite`), not in the data
+  export. To move it: on the PC, Jobs → Settings → Data → download the backup; on the server, the
+  same page → restore it. The server keeps it in `/data/jobs`.
+- **Only one copy of Jobs may run** on one database folder (and its scheduled scans at the times in
+  Jobs → Settings → Schedule run inside it): once it's on the server, stop it on the PC.
 - **Zoho template sync** drives a logged-in browser on Jay's PC; it's switched off on the server
   (`TEMPLATE_SYNC_INTERVAL_MINUTES=0`). The manual template button still works where a browser exists.
 - **Distributor public links** (unsubscribe links in its campaign emails, attachment links for

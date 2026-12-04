@@ -30,6 +30,8 @@ function sectionOf(pathname: string): string | null {
   if (pathname === "/distributor" || pathname.startsWith("/distributor/")) return "DISTRIBUTOR";
   if (pathname === "/expo" || pathname.startsWith("/expo/")) return "EXPO";
   if (pathname === "/crm" || pathname.startsWith("/crm/")) return "CRM";
+  // Not a grantable section: only the Jobs owner (user.jobs) may be here.
+  if (pathname === "/jobs" || pathname.startsWith("/jobs/")) return "JOBS";
   return "COMMUNICATION";
 }
 
@@ -55,7 +57,7 @@ export function NavBar() {
         // A section page opened without that section (typed URL, old bookmark): back to home.
         // Convenience only — the section's API already refuses to return any of its data.
         const section = sectionOf(pathname ?? "/");
-        if (section && !(data.user.sections ?? []).includes(section)) router.replace("/");
+        if (section === "JOBS" ? !data.user.jobs : section && !(data.user.sections ?? []).includes(section)) router.replace("/");
         if (data.user.isAdmin) {
           api
             .get<{ users: { status: string }[] }>("/api/access-requests")

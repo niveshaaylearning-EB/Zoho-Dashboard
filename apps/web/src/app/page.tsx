@@ -24,6 +24,13 @@ const SECTION_HREF: Record<string, string> = {
   DISTRIBUTOR: "/distributor",
   CRM: "/crm",
   EXPO: "/expo",
+  JOBS: "/jobs",
+};
+
+const JOBS_CARD = {
+  key: "JOBS",
+  label: "Jobs",
+  description: "Your private job search: openings, match scores, salaries, applications, resumes and cover letters. Only you can see this.",
 };
 
 function greeting(): string {
@@ -44,7 +51,10 @@ export default function HomePage() {
       .catch(() => setUser(null));
   }, []);
 
-  const visible = SECTIONS.filter((s) => user?.sections?.includes(s.key));
+  const visible: { key: string; label: string; description: string }[] = SECTIONS.filter((s) => user?.sections?.includes(s.key));
+  // Jobs is private to one person and is not a section anyone can be given: its card appears only
+  // when the server says this is that person (user.jobs), and /jobs-app refuses everyone else.
+  if (user?.jobs) visible.push(JOBS_CARD);
   const firstName = user?.name?.split(" ")[0];
 
   return (

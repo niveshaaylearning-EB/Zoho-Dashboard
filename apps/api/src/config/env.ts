@@ -99,6 +99,16 @@ const envSchema = z.object({
     .transform((v) => v === "true"),
   CRM_API_PORT: z.coerce.number().default(8200),
   CRM_SECRET: z.string().default(""),
+  // Jobs engine (lib/jobsEngine.ts, routes/jobs.ts): a Next.js app on 127.0.0.1, private to
+  // JOBS_OWNER_EMAIL (config/jobsOwner.ts) — who may open it is NOT a setting. JOBS_SECRET (32+
+  // characters) is what the engine requires on every request. Its own settings (API keys, database
+  // folder) arrive as JOBS_ENV_*; locally it also reads services/jobs/.env.local.
+  JOBS_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  JOBS_PORT: z.coerce.number().default(8300),
+  JOBS_SECRET: z.string().default(""),
   // Where each engine keeps its data. Empty = its folder in this repo (services/*/data), which is
   // what local development uses; on a server, point these at a persistent volume.
   EMAIL_TRACKER_DATA_DIR: z.string().default(""),

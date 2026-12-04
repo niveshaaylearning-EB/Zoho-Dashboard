@@ -3,6 +3,7 @@
 //   services/email-tracker/.env        -> EMAIL_TRACKER_ENV_<NAME>  (only that engine sees them)
 //   services/distributor/backend/.env  -> DISTRIBUTOR_ENV_<NAME>    (only that engine sees them)
 //   services/crm/backend/.env          -> CRM_ENV_<NAME>            (only that engine sees them)
+//   services/jobs/.env.local           -> JOBS_ENV_<NAME>           (only that engine sees them)
 //
 // Usage (from the repo root):
 //   node scripts/make-server-env.mjs --web https://<web address> \
@@ -52,6 +53,10 @@ for (const [k, v] of readEnv("services/distributor/backend/.env")) if (!DIST_DRO
 // mail and WhatsApp keys go to it alone.
 const CRM_DROP = new Set(["PROSPECT_JWT_SECRET", "JWT_SECRET", "ALLOWED_ORIGINS"]);
 for (const [k, v] of readEnv("services/crm/backend/.env")) if (!CRM_DROP.has(k)) out.push([`CRM_ENV_${k}`, v]);
+// Jobs (private to one person): its own password login is off behind the app, links in its alerts
+// and its database folder are set by the server itself (lib/jobsEngine.ts, Dockerfile); its API keys go to it alone.
+const JOBS_DROP = new Set(["APP_PASSWORD", "SESSION_SECRET", "APP_URL", "PGLITE_DIR", "TRUSTED_PROXY_SECRET", "TRUSTED_OWNER_EMAIL"]);
+for (const [k, v] of readEnv("services/jobs/.env.local")) if (!JOBS_DROP.has(k) && v !== "") out.push([`JOBS_ENV_${k}`, v]);
 
 fs.mkdirSync("deploy", { recursive: true });
 const file = path.join("deploy", "server.env");

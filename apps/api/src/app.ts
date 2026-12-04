@@ -15,6 +15,7 @@ import { emailTrackerRouter } from "./routes/emailTracker.js";
 import { internalRouter } from "./routes/internal.js";
 import { distributorRouter } from "./routes/distributor.js";
 import { crmRouter } from "./routes/crm.js";
+import { framedSignIn, jobsRouter, requireJobsOwner } from "./routes/jobs.js";
 import { dataImportRouter } from "./routes/dataImport.js";
 import { expoRouter } from "./routes/expo.js";
 import { errorHandler } from "./middleware/errorHandler.js";
@@ -37,6 +38,9 @@ export function createApp() {
   app.use("/distributor-app", requireAuth, requireSection("DISTRIBUTOR"), distributorRouter);
   // CRM section: the same — login + section check, then its engine (and its static screens).
   app.use("/crm-app", requireAuth, requireSection("CRM"), crmRouter);
+  // Jobs: PRIVATE TO ONE PERSON (config/jobsOwner.ts) — not a section, never grantable; anyone
+  // but the owner (other admins included) gets 404. Then streamed to its engine.
+  app.use("/jobs-app", framedSignIn, requireAuth, requireJobsOwner, jobsRouter);
   // 10mb covers a phone-number CSV import at real list sizes (tens of thousands of rows).
   app.use(express.json({ limit: "10mb" }));
 

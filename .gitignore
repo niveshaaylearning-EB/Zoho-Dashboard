@@ -40,6 +40,14 @@ services/distributor/frontend/.next/
 services/crm/backend/.venv/
 services/crm/frontend/node_modules/
 services/crm/frontend/dist/
+# Jobs (private to one person): its settings/keys, its local database folder and builds
+services/jobs/.env*
+!services/jobs/.env.example
+services/jobs/.data/
+services/jobs/node_modules/
+services/jobs/.next/
+services/jobs/next-env.d.ts
+services/jobs/*.tsbuildinfo
 services/**/__pycache__/
 services/**/.pytest_cache/
 

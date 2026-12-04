@@ -13,6 +13,7 @@ deploy
 # Engine data (mailbox sign-in, client emails, Distributor database and files)
 services/email-tracker/data
 services/distributor/data
+services/jobs/.data
 
 # Local builds and dependencies (the images build their own)
 **/node_modules
