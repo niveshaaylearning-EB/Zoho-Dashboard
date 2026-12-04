@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import { SENIORITY_LABELS } from "@/lib/parse/job-fields";
 import { SOURCE_BY_KEY } from "@/lib/sources/registry";
+import { withBase } from "@/lib/base-path";
 import type { JobFilters } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
@@ -111,7 +112,8 @@ export function FilterPanel({
         <span className="ml-auto text-xs text-muted-foreground group-open:hidden">Show</span>
         <span className="ml-auto hidden text-xs text-muted-foreground group-open:inline">Hide</span>
       </summary>
-      <form action={base} className="grid gap-3 border-t p-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6">
+      {/* A plain GET form: Next doesn't add the basePath to it (Links above get it automatically). */}
+      <form action={withBase(base)} className="grid gap-3 border-t p-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6">
         {sp.sort && <input type="hidden" name="sort" value={sp.sort} />}
         <Field label="Keywords">
           <Input name="q" defaultValue={v("q")} placeholder="Any text" />
