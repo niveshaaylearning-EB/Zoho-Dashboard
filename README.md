@@ -13,7 +13,14 @@ packages/shared   Enums, zod schemas, shared TS types (job status machine, permi
 packages/db       Drizzle ORM schema, migrations, seed script
 apps/api          Node.js + TypeScript Express REST API
 apps/web          Next.js + TypeScript + Tailwind frontend (Communication Control Center)
+services/*        Section engines run by apps/api on 127.0.0.1: email-tracker, distributor, crm
 ```
+
+The **CRM** section (`services/crm`, prospective AIF clients) keeps its data in its own PostgreSQL
+database: set `DATABASE_URL` in `services/crm/backend/.env` (template: `.env.example` there) and
+`CRM_SECRET` in `apps/api/.env`. One-time setup: `python -m venv .venv` + `pip install -r
+requirements.txt` in `services/crm/backend`, and `npm ci && npm run build` in `services/crm/frontend`
+(rebuild after changing its screens). See `services/crm/README.md`.
 
 ## Template Library
 

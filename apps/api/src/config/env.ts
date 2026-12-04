@@ -90,6 +90,15 @@ const envSchema = z.object({
   DISTRIBUTOR_API_PORT: z.coerce.number().default(8100),
   DISTRIBUTOR_WEB_PORT: z.coerce.number().default(3100),
   DISTRIBUTOR_SECRET: z.string().default(""),
+  // CRM section engine (lib/crmEngine.ts, routes/crm.ts): its FastAPI server, local only. Its
+  // screens are a static build served by this API. CRM_SECRET is what the engine requires on every
+  // request. Its own settings (database on CRM_ENV_DATABASE_URL, mail, WhatsApp) arrive as CRM_ENV_*.
+  CRM_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  CRM_API_PORT: z.coerce.number().default(8200),
+  CRM_SECRET: z.string().default(""),
   // Where each engine keeps its data. Empty = its folder in this repo (services/*/data), which is
   // what local development uses; on a server, point these at a persistent volume.
   EMAIL_TRACKER_DATA_DIR: z.string().default(""),

@@ -7,6 +7,7 @@ import { syncEmailTemplatesFromZoho } from "./services/templateSyncService.js";
 import { startTunnelManager, stopTunnelManager } from "./lib/tunnelManager.js";
 import { startEmailTrackerEngine } from "./lib/emailTrackerEngine.js";
 import { startDistributorEngine } from "./lib/distributorEngine.js";
+import { startCrmEngine } from "./lib/crmEngine.js";
 import { stopAllEngines } from "./lib/engineSupervisor.js";
 import { startExpoScheduler, stopExpoScheduler } from "./expo/scheduler.js";
 
@@ -35,6 +36,8 @@ void startTunnelManager();
 startEmailTrackerEngine();
 // The Distributor section's server and screens — local only, reached through /distributor-app.
 startDistributorEngine();
+// The CRM section's server — local only, reached through /crm-app (which also serves its screens).
+startCrmEngine();
 // Expo's scheduled discovery runs (daily/weekly), inside this process so they run wherever it's deployed.
 void startExpoScheduler().catch((err) => console.error("[expo] scheduler failed to start:", err));
 

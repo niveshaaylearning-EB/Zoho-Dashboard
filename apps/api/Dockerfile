@@ -1,4 +1,4 @@
-# The Niveshaay app server: the API plus the Email tracker and Distributor engines, which it starts
+# The Niveshaay app server: the API plus the Email tracker, Distributor and CRM engines, which it starts
 # and supervises (lib/engineSupervisor.ts). Only the API's ports are exposed: 4000 (the app's API)
 # and 4001 (the public email-content links Zoho fetches). The engines listen on 127.0.0.1 inside
 # the container and are never reachable from outside it.
@@ -51,6 +51,16 @@ RUN test -n "$MAIN_APP_URL" || (echo "Set the build argument MAIN_APP_URL to the
 RUN cd services/distributor/frontend \
  && npm ci --no-audit --no-fund \
  && MAIN_APP_URL=$MAIN_APP_URL npm run build:embedded
+
+# ---- CRM engine: Python server + its screens (a static build the API serves at /crm-app) ----
+# Its data is in its own PostgreSQL database (CRM_ENV_DATABASE_URL), not on the /data volume.
+COPY services/crm services/crm
+RUN python3 -m venv services/crm/backend/.venv \
+ && services/crm/backend/.venv/bin/pip install --no-cache-dir -r services/crm/backend/requirements.txt \
+ && cd services/crm/frontend \
+ && npm ci --no-audit --no-fund \
+ && npm run build \
+ && rm -rf node_modules
 
 ENV NODE_ENV=production \
     EMAIL_TRACKER_DATA_DIR=/data/email-tracker \

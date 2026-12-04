@@ -36,6 +36,10 @@ services/distributor/data/
 services/distributor/backend/.venv/
 services/distributor/frontend/node_modules/
 services/distributor/frontend/.next/
+# CRM engine: its Python env and screens build (its data is in its own PostgreSQL database)
+services/crm/backend/.venv/
+services/crm/frontend/node_modules/
+services/crm/frontend/dist/
 services/**/__pycache__/
 services/**/.pytest_cache/
 

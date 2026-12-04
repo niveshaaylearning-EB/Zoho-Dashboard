@@ -1,0 +1,116 @@
+import axios from 'axios';
+
+// Inside the Niveshaay dashboard: /crm-app/api is forwarded to the CRM backend by the dashboard's
+// API, which signs people in (its login cookie) and checks the CRM section. No token of our own.
+const api = axios.create({ baseURL: '/crm-app/api', headers: { 'Content-Type': 'application/json' }, withCredentials: true });
+
+// Signed out (401) or the CRM section taken away (403): tell the dashboard page around this frame,
+// which sends the person to sign in, or home (apps/web/src/app/crm/page.tsx). Nothing else is sent.
+api.interceptors.response.use(
+    (response) => response,
+    (error) => {
+        const s = error?.response?.status;
+        if ((s === 401 || s === 403) && typeof window !== 'undefined' && window.parent !== window) {
+            window.parent.postMessage({ type: 'niveshaay-crm-auth', status: s }, '*');
+        }
+        return Promise.reject(error);
+    }
+);
+
+// Who is signed in: loaded once before the screens render (main.jsx).
+let me = null;
+export const loadMe = () => api.get('/auth/me').then((r) => { me = r.data; return me; });
+export const currentUser = () => me;
+export const isAdmin = (u) => (u?.role || '') === 'admin';
+export const isManager = (u) => ['admin', 'rm'].includes(u?.role || '');
+
+// Full handler name of a signed-in user ("yugal.rathi@…" -> "Yugal Rathi"), same rule as the backend.
+export const displayName = (u) => {
+    if (!u) return '';
+    if (u.handler_name) return u.handler_name;
+    const local = (u.email_id || '').split('@')[0];
+    const parts = local.split(/[._]+/).filter(Boolean);
+    if (parts.length >= 2 && parts.every((p) => /^[a-z]+$/i.test(p))) return parts.map((p) => p[0].toUpperCase() + p.slice(1)).join(' ');
+    return u.name || local;
+};
+
+// ---- auth (sign-in itself is the dashboard's) ----
+export const getMe = () => api.get('/auth/me');
+
+// ---- team members (lead-sharing picker); portal access itself is set by admins in the AIF dashboard ----
+export const getTeamUsers = () => api.get('/auth/users');
+
+// ---- prospective leads ----
+export const getProspectiveClients = (params) => api.get('/prospects', { params });
+export const getProspectiveSummary = () => api.get('/prospects/summary');
+export const getProspectiveOptions = () => api.get('/prospects/options');
+export const getProspectiveStates = () => api.get('/prospects/states');
+export const getProspectiveCities = () => api.get('/prospects/cities');
+export const getProspectiveHandlers = () => api.get('/prospects/handlers');
+export const uploadProspectiveClients = (formData) => api.post('/prospects/upload', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+});
+export const createProspectiveClient = (data) => api.post('/prospects', data);
+export const updateProspectiveClient = (id, data) => api.patch(`/prospects/${id}`, data);
+export const getProspectiveReminders = () => api.get('/prospects/reminders');
+export const deleteProspectiveClient = (id) => api.delete(`/prospects/${id}`);
+export const deleteProspectiveClientsBulk = (ids) => api.post('/prospects/delete-bulk', { ids });
+// Final action on a lead: 'confirm' (to the AIF dashboard's onboarding) or 'not_interested' (greyed out).
+export const closeProspectiveClient = (id, decision, note) => api.post(`/prospects/${id}/close`, { decision, note: note || null });
+// Reopen a Not Interested lead (the client came back): adds a 'Revived' journey entry.
+export const reviveProspectiveClient = (id, note) => closeProspectiveClient(id, 'revive', note);
+
+// ---- lead sharing (owner -> teammate, view only) ----
+export const getProspectiveAccess = () => api.get('/prospects/access');
+export const grantProspectiveAccess = (granteeEmail) => api.post('/prospects/access', { grantee_email: granteeEmail });
+export const revokeProspectiveAccess = (granteeEmail) => api.delete(`/prospects/access/${encodeURIComponent(granteeEmail)}`);
+
+// ---- follow-up reminder numbers (WhatsApp via the Evolution API) ----
+export const getReminderNumbers = () => api.get('/reminders/numbers');
+export const addReminderNumber = (phone, label) => api.post('/reminders/numbers', { phone, label: label || null });
+export const removeReminderNumber = (id) => api.delete(`/reminders/numbers/${id}`);
+export const testReminderNumber = (id) => api.post(`/reminders/numbers/${id}/test`);
+
+// ---- journey ----
+export const getProspectiveJourney = (clientId) => api.get(`/prospects/${clientId}/journey`);
+export const addProspectiveJourneyEntry = (clientId, data) => api.post(`/prospects/${clientId}/journey`, data);
+export const getProspectiveJourneySlots = (date) => api.get('/prospects/journey/slots', { params: { date } });
+export const deleteProspectiveJourneyEntry = (entryId) => api.delete(`/prospects/journey/${entryId}`);
+
+// ---- physical meetings ----
+export const getMeetings = (params) => api.get('/meetings', { params });
+export const getMeetingLocations = () => api.get('/meetings/locations');
+
+// ---- analytics ----
+export const getAnalyticsSummary = (months = 12) => api.get('/analytics/summary', { params: { months } });
+
+// ---- WhatsApp lead intake (RMs text leads in from their phone) ----
+export const getIntakeStatus = () => api.get('/intake/status');
+
+// ---- Excel exports: the server builds the formatted file, the browser just saves it ----
+const errorDetail = async (e) => {
+    const data = e?.response?.data;
+    if (data instanceof Blob) { try { return JSON.parse(await data.text())?.detail; } catch { return null; } }
+    return data?.detail;
+};
+const download = async (path, params, fallbackName) => {
+    let res;
+    try { res = await api.get(path, { params, responseType: 'blob' }); }
+    catch (e) { throw new Error((await errorDetail(e)) || 'The export could not be created.'); }
+    const m = /filename="?([^";]+)"?/.exec(res.headers?.['content-disposition'] || '');
+    const name = m ? m[1] : fallbackName;
+    const url = URL.createObjectURL(res.data);
+    const a = document.createElement('a');
+    a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    return name;
+};
+export const exportProspects = (params) => download('/prospects/export', params, 'Niveshaay-CRM-Leads.xlsx');
+export const exportMeetings = (params) => download('/meetings/export', params, 'Niveshaay-CRM-Meetings.xlsx');
+export const exportAnalytics = (months) => download('/analytics/export', { months }, 'Niveshaay-CRM-Analytics.xlsx');
+export const exportLead = (clientId) => download(`/prospects/${clientId}/export`, undefined, 'Niveshaay-CRM-Lead.xlsx');
+// The morning plan (today's follow-ups, overdue ones, investments due this week) as the PDF the 9 AM WhatsApp carries.
+export const downloadDailyPlan = () => download('/reminders/daily-plan.pdf', undefined, 'Niveshaay-plan.pdf');
+export const sendDailyPlanTest = () => api.post('/reminders/daily-plan/test');
+
+export default api;

@@ -29,6 +29,7 @@ function sectionOf(pathname: string): string | null {
   if (pathname === "/email-tracker" || pathname.startsWith("/email-tracker/")) return "EMAIL_TRACKER";
   if (pathname === "/distributor" || pathname.startsWith("/distributor/")) return "DISTRIBUTOR";
   if (pathname === "/expo" || pathname.startsWith("/expo/")) return "EXPO";
+  if (pathname === "/crm" || pathname.startsWith("/crm/")) return "CRM";
   return "COMMUNICATION";
 }
 

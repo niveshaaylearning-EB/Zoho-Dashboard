@@ -1,6 +1,6 @@
 # Deploying the Niveshaay app on Easypanel
 
-One app, four sections (Communication, Email tracker, Distributor, Expo), one login. On the server it is
+One app, five sections (Communication, Email tracker, Distributor, CRM, Expo), one login. On the server it is
 **three Easypanel services**: a database, the app server, and the app's screens.
 
 | Service | Built from | Listens on | Needs |
@@ -9,7 +9,7 @@ One app, four sections (Communication, Email tracker, Distributor, Expo), one lo
 | `api` | GitHub repo, `apps/api/Dockerfile` | **4000** (API) and **4001** (email content for Zoho) | a volume at **`/data`** |
 | `web` | GitHub repo, `apps/web/Dockerfile` | **3000** | nothing else |
 
-The `api` container also runs the Email tracker and Distributor engines. They listen on 127.0.0.1
+The `api` container also runs the Email tracker, Distributor and CRM engines. They listen on 127.0.0.1
 **inside the container only** and are reached through the API, which checks login and section access
 first. Do not expose any port other than 4000 and 4001.
 
@@ -115,7 +115,7 @@ Then restart the `api` service so the engines start on their data.
 ## 6. Check it
 
 1. Open `WEB` → sign in with Jay's email; the code arrives by email and WhatsApp.
-2. Home page shows **Communication**, **Email tracker** and **Distributor**; open each.
+2. Home page shows **Communication**, **Email tracker**, **Distributor**, **CRM** and **Expo**; open each.
 3. `api` service logs show `[email-tracker] … Inbox sorter started` and
    `[distributor-api] … Uvicorn running on http://127.0.0.1:8100`.
 4. Sign in from a second account that only has one section: the others must not appear and their
@@ -135,6 +135,15 @@ Then restart the `api` service so the engines start on their data.
 
 ## Known limits on the server
 
+- **CRM data is not on this server.** The CRM keeps its leads in its own PostgreSQL database
+  (`CRM_ENV_DATABASE_URL`, today the Amazon Lightsail database `smallcase`, schema `dash_data`), so
+  nothing of it is in the data export/import. That database must accept connections from the
+  server: in Lightsail, allow the server's IP address under the database's networking settings.
+- **CRM WhatsApp leads** (RMs texting leads in): its webhook isn't reachable behind the app's login;
+  if the Evolution API is set up, use `CRM_ENV_EVOLUTION_INTAKE_POLL_SECONDS=15` (the CRM pulls new
+  messages itself). With the Evolution settings empty, the CRM's WhatsApp features stay off.
+- **Only one copy of the CRM may run** against its database: its reminder scheduler runs inside it,
+  so running it on Jay's PC and on the server at once would remind people twice.
 - **Zoho template sync** drives a logged-in browser on Jay's PC; it's switched off on the server
   (`TEMPLATE_SYNC_INTERVAL_MINUTES=0`). The manual template button still works where a browser exists.
 - **Distributor public links** (unsubscribe links in its campaign emails, attachment links for

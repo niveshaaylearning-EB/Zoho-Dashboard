@@ -1,0 +1,209 @@
+/* The brand's own fonts, exactly as niveshaay.com serves them (its Webflow font files, which allow
+   use from other sites). OV Soge — the website calls it "OV Sage" — for headings, buttons and
+   numbers; LT Serif for large display titles. If they ever can't load, Jost / Prata take over. */
+@font-face { font-family: "OV Soge"; src: local("OV Soge Light"), url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6ef801695b95cf77b74e-OVSoge-Light.otf") format("opentype"); font-weight: 300; font-style: normal; font-display: swap; }
+@font-face { font-family: "OV Soge"; src: local("OV Soge"), local("OV Soge Regular"), url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6ef822f757aac181a58a-OVSoge-Regular.otf") format("opentype"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "OV Soge"; src: local("OV Soge Medium"), url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6ef86a8e76e30719800a-OVSoge-Medium.otf") format("opentype"); font-weight: 500; font-style: normal; font-display: swap; }
+@font-face { font-family: "OV Soge"; src: local("OV Soge SemiBold"), url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6f48bcbc2b3491eed4ca-OVSoge-SemiBold.otf") format("opentype"); font-weight: 600; font-style: normal; font-display: swap; }
+@font-face { font-family: "OV Soge"; src: local("OV Soge Bold"), url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6f49bf6aaec249f6f2c4-OVSoge-Bold.otf") format("opentype"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "LT Serif"; src: local("LT Serif"), url("https://cdn.prod.website-files.com/6a9e60a1c32695d1eb9992c9/fonts/6a9e6f49665954dc63289710-LTSerif-Regular.otf") format("opentype"); font-weight: 400; font-style: normal; font-display: swap; }
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* Niveshaay light: cream page, surface cards, terra actions (apps/web/src/app/theme.css) */
+    --background: 44 70% 85%;
+    --foreground: 100 3% 18%;
+    --card: 43 76% 95%;
+    --card-foreground: 100 3% 18%;
+    --popover: 43 76% 95%;
+    --popover-foreground: 100 3% 18%;
+    --primary: 9 49% 45%;
+    --primary-foreground: 43 76% 95%;
+    --secondary: 44 56% 85%;
+    --secondary-foreground: 100 3% 18%;
+    --muted: 44 56% 85%;
+    --muted-foreground: 42 21% 45%;
+    --accent: 44 56% 85%;
+    --accent-foreground: 100 3% 18%;
+    --destructive: 7 47% 52%;
+    --destructive-foreground: 43 76% 95%;
+    --border: 44 41% 75%;
+    --input: 44 41% 75%;
+    --ring: 9 49% 45%;
+    --radius: 4px;
+  }
+
+  .dark {
+    /* Niveshaay dark: the website's deep-green sections with sand type */
+    --background: 93 29% 11%;
+    --foreground: 44 62% 89%;
+    --card: 97 25% 15%;
+    --card-foreground: 44 62% 89%;
+    --popover: 97 25% 15%;
+    --popover-foreground: 44 62% 89%;
+    --primary: 45 77% 75%;
+    --primary-foreground: 93 29% 11%;
+    --secondary: 95 24% 18%;
+    --secondary-foreground: 44 62% 89%;
+    --muted: 95 24% 18%;
+    --muted-foreground: 44 22% 60%;
+    --accent: 95 24% 18%;
+    --accent-foreground: 44 62% 89%;
+    --destructive: 7 47% 52%;
+    --destructive-foreground: 44 62% 89%;
+    --border: 95 20% 24%;
+    --input: 95 20% 24%;
+    --ring: 45 77% 75%;
+    color-scheme: dark;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    @apply font-heading font-medium tracking-tight;
+  }
+
+  /* Fix for square scrollbar corner */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-track {
+    @apply bg-muted/20;
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-track-piece {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-button {
+    display: none;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    @apply bg-muted-foreground/30 rounded-full hover:bg-muted-foreground/50 transition-colors;
+    border: 2px solid transparent;
+    /* Reduced border for fuller look */
+    background-clip: content-box;
+  }
+}
+
+/* Hide scrollbar while keeping scroll functionality */
+.scrollbar-hide {
+  -ms-overflow-style: none;
+  /* IE/Edge */
+  scrollbar-width: none;
+  /* Firefox */
+}
+
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+  /* Chrome/Safari */
+}
+/* Remove focus rings/outlines for mouse clicks; keep for keyboard focus-visible */
+:focus:not(:focus-visible) {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+/* Remove Recharts Focus Outline */
+.recharts-wrapper *:focus,
+.recharts-surface:focus {
+  outline: none !important;
+}
+
+/* Hide number input spinners */
+input::-webkit-outer-spin-button,
+input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type=number] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+/* ---------- Niveshaay CRM polish ---------- */
+body {
+  background-image: radial-gradient(1200px 400px at 50% -10%, rgba(172, 77, 59, 0.05), transparent 60%);
+}
+.dark body {
+  background-image: radial-gradient(1200px 400px at 50% -10%, rgba(240, 216, 142, 0.06), transparent 60%);
+}
+
+/* Row actions show on hover / keyboard focus so the table stays quiet */
+.row-actions {
+  opacity: 0;
+  transition: opacity .15s ease;
+}
+tr:hover .row-actions,
+tr:focus-within .row-actions,
+.row-actions:focus-within {
+  opacity: 1;
+}
+@media (hover: none) {
+  .row-actions { opacity: 1; }
+}
+
+/* Soft lift for cards */
+.lift {
+  transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
+}
+.lift:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 24px -14px rgba(44, 46, 43, 0.22);
+}
+
+/* Stagger list entrance */
+.stagger > * {
+  animation: fade-up .35s ease-out both;
+}
+.stagger > *:nth-child(1) { animation-delay: 0ms; }
+.stagger > *:nth-child(2) { animation-delay: 30ms; }
+.stagger > *:nth-child(3) { animation-delay: 60ms; }
+.stagger > *:nth-child(4) { animation-delay: 90ms; }
+.stagger > *:nth-child(5) { animation-delay: 120ms; }
+.stagger > *:nth-child(6) { animation-delay: 150ms; }
+.stagger > *:nth-child(7) { animation-delay: 180ms; }
+.stagger > *:nth-child(8) { animation-delay: 210ms; }
+.stagger > *:nth-child(n+9) { animation-delay: 240ms; }
+
+/* Thin scrollbars inside panels */
+.thin-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+
+/* Vertical timeline */
+.timeline { position: relative; }
+.timeline::before {
+  content: "";
+  position: absolute;
+  left: 15px;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  background: linear-gradient(to bottom, rgba(172, 77, 59, 0.35), rgba(139, 124, 90, 0.15));
+  border-radius: 2px;
+}
