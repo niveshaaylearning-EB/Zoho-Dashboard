@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { ModeBadge, SalaryText, ScoreBadge, StatusPill } from "@/components/jobs/badges";
 import { JobActions, NotesEditor } from "@/components/jobs/job-actions";
 import { DocumentsPanel } from "@/components/jobs/documents-panel";
+import { BackButton } from "@/components/shell/back-button";
 import { aiConfigured } from "@/lib/ai/client";
 import { getPrefs } from "@/lib/settings";
 import { normalizeWeights, LABEL_TEXT } from "@/lib/matching/rules";
@@ -60,6 +61,7 @@ export default async function JobDetailPage({ params }: PageProps<"/jobs/[id]">)
 
   return (
     <div className="space-y-4">
+      <BackButton />
       <div className="flex flex-wrap items-start gap-4">
         {job.companyLogoUrl ? (
           // eslint-disable-next-line @next/next/no-img-element
