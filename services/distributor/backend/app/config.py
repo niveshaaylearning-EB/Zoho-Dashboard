@@ -52,6 +52,18 @@ class Settings(BaseSettings):
     email_verifier_api_key: str | None = None
     email_verifier_daily_limit: int = 200
 
+    # LinkedIn people at a firm, through Apify (HarvestAPI actors, no LinkedIn login used). Paid per run
+    # and per result: every run carries a hard per-run cap, and nothing runs once this month's Apify
+    # spend (as Apify itself reports it) would pass APIFY_MONTHLY_BUDGET_USD.
+    apify_api_token: str | None = None
+    apify_monthly_budget_usd: float = 5.0
+    apify_people_per_firm: int = 8
+    apify_company_search_actor: str = "harvestapi~linkedin-company-search"
+    apify_employees_actor: str = "harvestapi~linkedin-company-employees"
+    # Claude judges which LinkedIn page is the firm and grades the people found (titles only, never
+    # names). Within the shared AI budget; the title rules are used when Claude isn't available.
+    linkedin_llm_effort: str = "medium"
+
     # Optional licensed ARN feed (e.g. a data vendor contract). Never the AMFI website's internal API.
     arn_feed_url: str | None = None
     arn_feed_token: str | None = None

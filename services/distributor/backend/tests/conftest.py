@@ -8,7 +8,7 @@ os.environ["BOOTSTRAP_ADMIN_EMAIL"] = "admin@niveshaay.com"
 os.environ["STORAGE_DIR"] = str(_tmp / "storage")
 os.environ["USE_CELERY"] = "false"
 for key in ("GOOGLE_PLACES_API_KEY", "BRAVE_SEARCH_API_KEY", "ANTHROPIC_API_KEY", "ARN_FEED_URL", "EMAIL_VERIFIER_API_KEY",
-            "DOUBLETICK_API_KEY", "SMTP_HOST", "SMTP_PASSWORD", "ZOHO_MAIL_API_KEY"):
+            "DOUBLETICK_API_KEY", "SMTP_HOST", "SMTP_PASSWORD", "ZOHO_MAIL_API_KEY", "APIFY_API_TOKEN"):
     os.environ[key] = ""
 
 import pytest  # noqa: E402

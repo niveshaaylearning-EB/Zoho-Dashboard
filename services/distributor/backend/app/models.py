@@ -140,6 +140,16 @@ class Organization(TimestampMixin, Base):
     first_job_id: Mapped[int | None] = mapped_column(ForeignKey("discovery_jobs.id"))
     primary_source: Mapped[str | None] = mapped_column(String(40), index=True)
 
+    # The firm's LinkedIn company page (services/linkedin_people.py). Status: found (matched
+    # automatically), manual (set by a person), ambiguous (several close matches, in
+    # linkedin_candidates, for a person to choose), not_found.
+    linkedin_url: Mapped[str | None] = mapped_column(String(500))
+    linkedin_company_id: Mapped[str | None] = mapped_column(String(40))
+    linkedin_status: Mapped[str | None] = mapped_column(String(20), index=True)
+    linkedin_candidates: Mapped[list | None] = mapped_column(JSONType)
+    linkedin_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    linkedin_people_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+
     locations: Mapped[list["BusinessLocation"]] = relationship(back_populates="organization", cascade="all, delete-orphan")
     contacts: Mapped[list["BusinessContact"]] = relationship(back_populates="organization", cascade="all, delete-orphan")
     registrations: Mapped[list["DistributorRegistration"]] = relationship(back_populates="organization")
@@ -219,6 +229,13 @@ class BusinessContact(TimestampMixin, Base):
     source_key: Mapped[str | None] = mapped_column(String(40))
     source_url: Mapped[str | None] = mapped_column(String(1000))
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    # A person's LinkedIn profile, when they were found there (or matched to someone found there).
+    profile_url: Mapped[str | None] = mapped_column(String(500))
+    # For people: which kind of role they hold (owners | sales | investment | wealth), who to approach
+    # first at the firm (1 = first) and why: from Claude, or the title rules when Claude isn't used.
+    role_group: Mapped[str | None] = mapped_column(String(20))
+    role_priority: Mapped[int | None] = mapped_column(Integer)
+    role_note: Mapped[str | None] = mapped_column(String(300))
 
     organization: Mapped[Organization] = relationship(back_populates="contacts")
 

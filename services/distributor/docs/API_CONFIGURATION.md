@@ -34,6 +34,19 @@ Search results are only leads to websites. A result becomes a prospect only afte
 - Uses structured output (`messages.parse`) with a Pydantic schema. Product claims without a verbatim supporting quote are discarded. If a request is refused or fails, or the daily budget is spent, the job falls back to the rules classifier and marks the record `classification_method = rules`.
 - At roughly 6k input tokens per prospect, 5,000 prospects need about 30M input tokens. Check the cost before a full run, or set a cheaper `LLM_MODEL` deliberately.
 
+## LinkedIn people via Apify
+
+Finds the relevant people at a firm (owners, sales and partnership heads, investment and product heads, wealth and relationship managers). Compliance design: [SOURCES_AND_COMPLIANCE.md](SOURCES_AND_COMPLIANCE.md#linkedin-people-via-apify).
+
+- Set `APIFY_API_TOKEN` (Apify console → Settings → API & Integrations). The account is billed per run and per result.
+- `APIFY_MONTHLY_BUDGET_USD` (default 5): no run starts once this month's Apify spend, as Apify reports it, plus the most the run can cost would pass this (or the Apify account's own monthly limit, if lower).
+- `APIFY_PEOPLE_PER_FIRM` (default 8): the default number of people per firm. A search can ask for 1 to 25.
+- Actors: `APIFY_COMPANY_SEARCH_ACTOR` (default `harvestapi~linkedin-company-search`) and `APIFY_EMPLOYEES_ACTOR` (default `harvestapi~linkedin-company-employees`, short profiles). Neither logs in to LinkedIn.
+- `LINKEDIN_LLM_EFFORT` (default `medium`): Claude's effort for the page match and the people grading. Uses `ANTHROPIC_API_KEY` and `LLM_MODEL`, and counts against the shared AI budget. Without Claude, title rules are used.
+- Cost: finding a firm's page costs at most about $0.012. People cost at most $0.02 plus $0.003 each (8 people: at most $0.044). Each run's hard cap is the larger of that and Apify's $0.05 minimum. Actual charges are read back from each run.
+
+Where it runs: the prospect's **People** tab (one firm), and Discovery Control → **Find people on LinkedIn (batch)** for the best-scored firms in the chosen priorities, with a spend limit for the batch.
+
 ## AMFI ARN data
 
 There is no credential to configure. Use **Imports → AMFI distributor data**:

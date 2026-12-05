@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
-from .api import admin, communications, operations, prospects
+from .api import admin, communications, linkedin, operations, prospects
 from .config import BASE_DIR, get_settings
 from .db import SessionLocal
 from .enums import JobType
@@ -87,6 +87,7 @@ app.include_router(admin.router)
 app.include_router(prospects.router)
 app.include_router(operations.router)
 app.include_router(communications.router)
+app.include_router(linkedin.router)
 
 
 @app.get("/api/health")

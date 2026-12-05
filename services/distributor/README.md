@@ -11,13 +11,14 @@ nothing is generated or simulated.
 | Jobs | Celery + Redis (production) or an in-process worker thread (local dev) |
 | Data | PostgreSQL 16 (production), SQLite (local dev/tests only) |
 | Processing | pandas, OpenPyXL, RapidFuzz, phonenumbers, BeautifulSoup |
-| AI | Claude via the Anthropic SDK, used for classification and evidence extraction only |
+| AI | Claude via the Anthropic SDK: classification, evidence extraction, and matching/ranking LinkedIn people |
 
 ## What it does
 
 - **Discovery**: Google Places API (New) text search and a licensed search API (Brave or Google CSE) across city × keyword units. Each job has checkpoints, so pause, resume and stop work; it also has daily quota and budget limits.
 - **AMFI ARN data**: assisted import. A person downloads the AMFI "Locate Distributor" export in a browser and uploads it. The import handles AMFI and suspended-list files, flexible column mapping, duplicate ARNs and periodic expiry rechecks. A licensed ARN feed connector is optional. See [docs/SOURCES_AND_COMPLIANCE.md](docs/SOURCES_AND_COMPLIANCE.md) for why the AMFI website is not automated.
 - **Website enrichment**: a polite crawler. It uses an honest User-Agent, obeys robots.txt and crawl-delay, waits ≥5 s per host and reads at most 6 pages per site. It extracts published emails and phones, named contacts, ARN claims, product evidence and an activity signal.
+- **People on LinkedIn**: for a firm (or a batch of top firms within a spend limit), finds its LinkedIn company page and the people whose current title there makes them worth approaching: owners and decision makers, sales and partnership heads, investment and product heads, wealth and relationship managers. It uses Apify (no LinkedIn login). Claude checks the page match and ranks whom to approach first, seeing titles but never names. Every run is capped, with a monthly budget. See [docs/SOURCES_AND_COMPLIANCE.md](docs/SOURCES_AND_COMPLIANCE.md#linkedin-people-via-apify).
 - **Classification**: Claude returns categories, products, business model, activity and relevance. Every product claim must quote text that exists on the source page, or it is dropped. A deterministic rules classifier is used when no API key is set.
 - **Verification**: tracked as four separate dimensions: ARN registration, business identity, contact (Publicly Listed / Format Validated / Deliverability Checked / Manually Confirmed / Unverified / Invalid) and outreach basis. A valid format alone never counts as verified.
 - **Deduplication**: at ingest, records with the same ARN, Google place ID, domain, phone, email, or normalized name in the same city are matched to the existing prospect. A batch job finds fuzzy name/address matches for review. Merges keep a tombstone and all source history.

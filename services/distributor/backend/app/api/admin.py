@@ -313,6 +313,7 @@ def list_sources(db: Session = Depends(get_db), _: User = Depends(current_user))
         "company_website": True,
         "amfi_directory_import": True,
         "linkedin_manual_import": True,
+        "linkedin_apify": bool(s.apify_api_token),
         "manual_entry": True,
         "csv_import": True,
     }
@@ -328,6 +329,7 @@ def integrations(_: User = Depends(current_user)):
         "google_places": bool(s.google_places_api_key),
         "search_api": {"provider": s.search_provider, "configured": provider_configured()},
         "anthropic": {"configured": bool(s.anthropic_api_key), "model": s.llm_model},
+        "apify_linkedin": {"configured": bool(s.apify_api_token), "monthly_budget_usd": s.apify_monthly_budget_usd},
         "email_deliverability": bool(s.email_verifier_api_key),
         "licensed_arn_feed": bool(s.arn_feed_url and s.arn_feed_token),
         "zoho_crm": bool(s.zoho_client_id and s.zoho_client_secret and s.zoho_refresh_token),

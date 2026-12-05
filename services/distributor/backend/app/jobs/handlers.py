@@ -1,7 +1,7 @@
 """Job handlers. Each handler is resumable: it reads its checkpoint, works in units, and calls
 ctx.checkpoint_and_check() after every unit so pause/stop take effect promptly."""
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from ..config import get_settings
 from ..connectors.google_places import DEFAULT_KEYWORDS, GooglePlacesConnector, PlacesError
@@ -306,7 +306,94 @@ def retention(ctx: JobContext) -> str:
     return ", ".join(f"{k}: {v}" for k, v in stats.items())
 
 
+def linkedin_people(ctx: JobContext) -> str:
+    """Relevant people on LinkedIn for the top firms, within a spend limit set for this batch.
+
+    Firms in the chosen priorities (best score first), skipping individuals and firms whose LinkedIn
+    page couldn't be matched with confidence (those wait for a person to choose). Before each firm the
+    most it could cost is checked against what's left of the batch limit, so the limit is never passed;
+    the connector separately holds the monthly Apify budget."""
+    from ..connectors import apify_linkedin
+    from ..connectors.apify_linkedin import ApifyError, BudgetExceeded, company_search_max_cost, employees_max_cost
+    from ..services import linkedin_people as lp
+
+    if not governance.source_enabled(ctx.db, SourceKey.LINKEDIN_APIFY):
+        ctx.event("LinkedIn via Apify is switched off in Settings", "warning", "linkedin_apify")
+        return "Skipped: source disabled"
+    if not apify_linkedin.configured():
+        ctx.event("APIFY_API_TOKEN is not set", "error", "linkedin_apify")
+        return "Skipped: Apify not configured"
+    s = get_settings()
+    p = ctx.params
+    budget = min(max(float(p.get("budget_usd") or 1.0), 0.05), 50.0)
+    per_firm = min(max(int(p.get("max_people_per_firm") or s.apify_people_per_firm), 1), 25)
+    max_firms = min(max(int(p.get("max_firms") or 20), 1), 500)
+    groups = lp.clean_groups(p.get("groups"))
+    priorities = p.get("priorities") or ["High Priority", "Medium Priority"]
+
+    ids = ctx.checkpoint.get("ids")
+    if ids is None:  # first start: fix the list of firms, so a resume carries on with the same ones
+        q = (_org_query(ctx).where(Organization.lead_priority.in_(priorities))
+             .where(or_(Organization.linkedin_status.is_(None), Organization.linkedin_status.in_(["found", "manual"]))))
+        if p.get("only_without_people", True):
+            q = q.where(Organization.linkedin_people_at.is_(None))
+        q = q.order_by(func.coalesce(Organization.lead_score, -1).desc(), Organization.id)
+        ids = []
+        for org in ctx.db.scalars(q):
+            if org.linkedin_url or not lp.looks_individual(org):
+                ids.append(org.id)
+                if len(ids) >= max_firms:
+                    break
+        ctx.save_checkpoint(ids=ids, pos=0)
+        ctx.event(f"{len(ids)} firms to search (limit ${budget:.2f}, up to {per_firm} people each)", "info", "linkedin_apify")
+        ctx.checkpoint_and_check()
+    ctx.set_total(len(ids))
+    client = apify_linkedin.get_client()
+    stats = {"done": 0, "needs_company": 0, "not_found": 0, "skipped": 0, "added": 0}
+    stop_reason = None
+
+    for i in range(int(ctx.checkpoint.get("pos", 0)), len(ids)):
+        org = ctx.db.get(Organization, ids[i])
+        if org is None or org.merged_into_id:
+            ctx.incr(completed_units=1)
+            ctx.save_checkpoint(pos=i + 1)
+            continue
+        worst = employees_max_cost(per_firm) + (0 if org.linkedin_url else company_search_max_cost(5))
+        spent = float(ctx.job.estimated_cost_usd or 0)
+        if spent + worst > budget:
+            stop_reason = f"Batch limit reached: ${spent:.3f} spent of ${budget:.2f}; the next firm could cost up to ${worst:.3f}."
+            break
+        try:
+            res = lp.fetch_people(ctx.db, org, client, groups, per_firm, ctx.job_id)
+        except BudgetExceeded as e:
+            stop_reason = str(e)
+            break
+        except ApifyError as e:
+            ctx.incr(api_calls=1, estimated_cost_usd=e.cost_usd)
+            ctx.event(f"{org.prospect_code} {org.name}: {e}", "error", "linkedin_apify")
+        except Exception as e:  # noqa: BLE001 — record and carry on with the next firm
+            ctx.db.rollback()
+            ctx.event(f"{org.prospect_code}: {type(e).__name__}: {e}", "error", "linkedin_apify")
+        else:
+            stats[res.status] = stats.get(res.status, 0) + 1
+            stats["added"] += res.added
+            ctx.incr(api_calls=res.runs, estimated_cost_usd=res.cost_usd, records_found=res.returned,
+                     records_created=res.added, records_updated=res.updated)
+            ctx.event(f"{org.prospect_code} {org.name}: {res.message} (${res.cost_usd:.3f})", "info", "linkedin_apify")
+        ctx.incr(completed_units=1)
+        ctx.save_checkpoint(pos=i + 1)
+        ctx.checkpoint_and_check()
+
+    if stop_reason:
+        ctx.event(stop_reason, "warning", "linkedin_apify")
+    ctx.checkpoint_and_check()
+    return (f"{stats['done']} firms searched, {stats['added']} new people; {stats['needs_company']} need their LinkedIn page chosen, "
+            f"{stats['not_found']} with no page found; ${float(ctx.job.estimated_cost_usd or 0):.3f} spent"
+            + (f". Stopped early: {stop_reason}" if stop_reason else ""))
+
+
 HANDLERS = {
+    JobType.LINKEDIN_PEOPLE: linkedin_people,
     JobType.DISCOVERY: discovery,
     JobType.ENRICH_WEBSITES: enrich_websites,
     JobType.VERIFY_ARN: verify_arn,

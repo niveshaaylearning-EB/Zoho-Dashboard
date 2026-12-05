@@ -13,6 +13,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Empty, ExternalLink, NativeSelect, StatusBadge, fmtDate } from "@/components/app/bits";
 import { hasRole, useCurrentUser } from "@/components/app/shell";
+import { LinkedInPeople, type LinkedInBlock } from "@/components/app/linkedin";
 import { api } from "@/lib/api";
 import type { Meta, ProspectRow, UserRow } from "@/lib/types";
 
@@ -35,6 +36,7 @@ type Detail = {
   evidence: { id: number; source: string; field: string; value: string | null; excerpt: string | null; url: string | null; captured_at: string; expires_at: string | null }[];
   verification_history: { kind: string; entity_type: string; status: string; previous: string | null; method: string; evidence: string | null; source_url: string | null; at: string }[];
   activities: { id: number; type: string; from: string | null; to: string | null; note: string | null; follow_up_at: string | null; user: string | null; at: string }[];
+  linkedin: LinkedInBlock;
 };
 
 export default function ProspectDetailPage() {
@@ -108,6 +110,7 @@ export default function ProspectDetailPage() {
       <Tabs defaultValue="overview">
         <TabsList className="mb-3 flex-wrap">
           <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="people">People ({d.linkedin.people.length})</TabsTrigger>
           <TabsTrigger value="verification">Verification</TabsTrigger>
           <TabsTrigger value="score">Score</TabsTrigger>
           <TabsTrigger value="evidence">Source evidence ({d.evidence.length})</TabsTrigger>
@@ -156,6 +159,10 @@ export default function ProspectDetailPage() {
             </Card>
             {canEdit && <EditCard p={p} meta={meta} users={users} onSave={patch} isManager={hasRole(user, "manager")} />}
           </div>
+        </TabsContent>
+
+        <TabsContent value="people">
+          <LinkedInPeople orgId={id} data={d.linkedin} canRun={hasRole(user, "manager")} canDelete={hasRole(user, "manager", "compliance")} onChanged={load} />
         </TabsContent>
 
         <TabsContent value="verification">

@@ -118,6 +118,7 @@ class JobType(StrEnum):
     DETECT_DUPLICATES = "detect_duplicates"
     PURGE_EXPIRED_PLACES = "purge_expired_places"
     RETENTION = "retention"
+    LINKEDIN_PEOPLE = "linkedin_people"
 
 
 class JobStatus(StrEnum):
@@ -141,6 +142,7 @@ class SourceKey(StrEnum):
     SEARCH_API = "search_api"
     WEBSITE = "company_website"
     LINKEDIN_IMPORT = "linkedin_manual_import"
+    LINKEDIN_APIFY = "linkedin_apify"
     MANUAL = "manual_entry"
     CSV_IMPORT = "csv_import"
     AMC_DISCLOSURE = "amc_disclosure_list"

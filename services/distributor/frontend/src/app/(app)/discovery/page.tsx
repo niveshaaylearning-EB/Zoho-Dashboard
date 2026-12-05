@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { NativeSelect, PageHeader, StatusBadge, fmtDate } from "@/components/app/bits";
 import { hasRole, useCurrentUser } from "@/components/app/shell";
+import { LinkedInBatch } from "@/components/app/linkedin";
 import { api } from "@/lib/api";
 import type { City, Job, Meta } from "@/lib/types";
 
@@ -19,6 +20,7 @@ type Integrations = {
   google_places: boolean;
   search_api: { provider: string; configured: boolean };
   anthropic: { configured: boolean; model: string };
+  apify_linkedin?: { configured: boolean; monthly_budget_usd: number };
   email_deliverability: boolean;
   licensed_arn_feed: boolean;
   zoho_crm: boolean;
@@ -38,6 +40,7 @@ const JOB_LABELS: Record<string, string> = {
   detect_duplicates: "Detect duplicates",
   purge_expired_places: "Purge expired Places data",
   retention: "Retention policy",
+  linkedin_people: "Find people on LinkedIn",
 };
 
 export default function DiscoveryPage() {
@@ -191,6 +194,7 @@ export default function DiscoveryPage() {
                 <IntegrationRow ok={integrations.search_api.configured} label={`Search API (${integrations.search_api.provider})`} />
                 <IntegrationRow ok={integrations.anthropic.configured} label={`Claude (${integrations.anthropic.model})`} hint="Rules-based classifier used when off" />
                 <IntegrationRow ok={integrations.licensed_arn_feed} label="Licensed ARN feed" hint="AMFI assisted import is always available" />
+                {integrations.apify_linkedin && <IntegrationRow ok={integrations.apify_linkedin.configured} label={`LinkedIn via Apify ($${integrations.apify_linkedin.monthly_budget_usd}/month cap)`} />}
                 <IntegrationRow ok={integrations.email_deliverability} label="Email deliverability provider" />
                 <IntegrationRow ok={integrations.zoho_crm} label="Zoho CRM" />
                 <li className="pt-1 text-xs text-muted-foreground">Jobs: {integrations.job_backend} · DB: {integrations.database}</li>
@@ -218,6 +222,12 @@ export default function DiscoveryPage() {
           </CardContent>
         </Card>
       </div>
+
+      <LinkedInBatch
+        scope={{ ...(cityIds.length ? { city_ids: cityIds } : {}), ...(category ? { category } : {}) }}
+        canRun={canRun}
+        onStart={(params) => start("linkedin_people", params)}
+      />
 
       <Card>
         <CardHeader>

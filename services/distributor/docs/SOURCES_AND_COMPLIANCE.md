@@ -13,7 +13,8 @@ For internal review by Niveshaay compliance. This document is not legal advice. 
 | Brave Search API / Google CSE | Implemented, **needs key** | Finds candidate firm websites | API access only, no SERP scraping. Google CSE is closed to new customers. |
 | Company websites | Implemented, no key needed | Contact, about and services pages | robots.txt and crawl-delay are obeyed. Honest User-Agent with contact address, ≥5 s per host, ≤6 pages, no logins or forms, no CAPTCHA solving, no IP rotation. Only published details are extracted; emails are never guessed or pattern-generated. |
 | Directories (JustDial, IndiaMART, Sulekha, etc.) | **Not crawled** | Search hits are counted in job events only | Their terms generally prohibit automated extraction. |
-| LinkedIn | **No automation** | Team members record publicly visible business information they reviewed themselves, with the page URL, via CSV import (source "LinkedIn (manual research)") | The LinkedIn User Agreement prohibits scraping. Sales Navigator exports are licensed to the individual user. **Decision needed:** whether manual LinkedIn research may be stored at all. |
+| LinkedIn (manual) | Manual research | Team members record publicly visible business information they reviewed themselves, with the page URL, via CSV import (source "LinkedIn (manual research)") | Sales Navigator exports are licensed to the individual user and are not imported. |
+| LinkedIn via Apify | **Implemented and enabled (Niveshaay decision, 2026-12-05)** | Per firm (button on the prospect's People tab, or a batch job with its own spend limit): find the firm's company page, then fetch people whose **current** title there falls in four role groups: owners and decision makers; sales and partnership heads; investment and product heads; wealth and relationship managers. At most `APIFY_PEOPLE_PER_FIRM` people (default 8, never more than 25). See "LinkedIn people" below. | Runs through a third-party Apify actor (HarvestAPI) that reads public LinkedIn data **without logging in to any LinkedIn account**. The LinkedIn User Agreement prohibits scraping. Niveshaay chose to use this route for business-contact research knowing that, and can stop it at any time by switching the source off in Settings → Data sources. **Decision needed:** compliance sign-off on that choice and on the lawful basis for contacting the people found (see DPDP below). |
 | Zoho CRM | Optional push | Manager-triggered, per approved prospect | — |
 
 ### About "human-like" browser automation
@@ -22,6 +23,17 @@ A request was made to use Playwright or Selenium made to "seem like a human" so 
 - the assisted AMFI import
 - licensed APIs
 - a transparent, rate-limited crawler that respects robots.txt and is rarely blocked because it behaves well
+
+## LinkedIn people (via Apify)
+
+Why: the contact details firms publish often reach a front desk that doesn't respond. This finds the few people at a firm who could decide on, or champion, a distribution partnership.
+
+- **Only relevant people.** LinkedIn's current-title filter is limited to the four role groups. Each person returned must currently work at that very company page (matched on LinkedIn's company id). Anyone else is dropped and never stored.
+- **Only what is needed.** Stored per person: name, current title, profile link, city, the role group and an approach note. No emails, phone numbers or photos are requested or kept. Each person is a business contact with source `linkedin_apify`, their profile as the source page, and field-level evidence.
+- **Firm match.** The firm's page is accepted automatically only on strong evidence (name or website match, plus city or a financial-services industry, with no rival page that fits as well). Otherwise the close matches are shown on the People tab for a person to choose, and no people are fetched until someone does. Individual ARN holders are skipped unless someone pastes a company page.
+- **Claude.** Claude checks the page match and grades each person: role group, relevance, approach order and a one-line reason. It sees the firm's name, city and website, and each person's **title, tenure and city only, never their name**. When Claude isn't available, title rules do the same jobs.
+- **Spend.** Every Apify run carries Apify's own hard cap, sized to the most it can cost. Nothing starts once this month's Apify spend (as Apify reports it) plus that cap would pass `APIFY_MONTHLY_BUDGET_USD`. A batch also stops before its own limit is passed. A firm searched in the last 7 days asks before searching again. Each search is audit-logged with its cost.
+- **Who.** Anyone signed in can see the people found. Only managers and admins can run a search or set a firm's page. Managers and compliance can remove a person, and should do so on request.
 
 ## Verification model (what "verified" means)
 

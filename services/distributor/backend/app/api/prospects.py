@@ -44,7 +44,7 @@ from ..schemas import (
     ScoreOverride,
 )
 from ..security import can_edit_pipeline, can_review, current_user, require
-from ..services import arn_verification, audit, contact_verification, governance, review, scoring
+from ..services import arn_verification, audit, contact_verification, governance, linkedin_people, review, scoring
 from ..services.ingest import RawContactPerson, RawProspect, add_evidence, ingest_prospect, upsert_contact
 from ..services.normalization import identity_domain, normalize_email, normalize_name, normalize_phone, normalize_url
 from ..services.prospect_query import ProspectFilters, apply_sort, build_query, load_options, name_sources, review_queue_condition, rows, to_row
@@ -134,7 +134,10 @@ def prospect_detail(org_id: int, db: Session = Depends(get_db), _: User = Depend
         "contacts": [{"id": c.id, "type": c.contact_type, "value": c.value, "person_name": c.person_name,
                       "designation": c.designation, "status": c.verification_status, "detail": c.verification_detail,
                       "is_public": c.is_public, "data_subject": c.data_subject, "source": c.source_key,
-                      "source_url": c.source_url, "verified_at": c.verified_at, "expires_at": c.expires_at} for c in org.contacts],
+                      "source_url": c.source_url, "verified_at": c.verified_at, "expires_at": c.expires_at,
+                      "profile_url": c.profile_url, "role_group": c.role_group, "role_priority": c.role_priority,
+                      "role_note": c.role_note} for c in org.contacts],
+        "linkedin": linkedin_people.linkedin_block(org),
         "registrations": [{"id": r.id, "arn": r.arn, "registered_name": r.registered_name, "status": r.arn_status,
                            "holder_type": r.holder_type, "valid_from": r.valid_from, "valid_till": r.valid_till,
                            "city": r.city, "euin": r.euin, "kyd_compliant": r.kyd_compliant,
