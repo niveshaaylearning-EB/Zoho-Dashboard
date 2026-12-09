@@ -16,19 +16,43 @@ apps/web          Next.js + TypeScript + Tailwind frontend (Communication Contro
 services/*        Section engines run by apps/api on 127.0.0.1: email-tracker, distributor, crm, jobs
 ```
 
-The **CRM** section (`services/crm`, prospective AIF clients) keeps its data in its own PostgreSQL
-database: set `DATABASE_URL` in `services/crm/backend/.env` (template: `.env.example` there) and
-`CRM_SECRET` in `apps/api/.env`. One-time setup: `python -m venv .venv` + `pip install -r
-requirements.txt` in `services/crm/backend`, and `npm ci && npm run build` in `services/crm/frontend`
-(rebuild after changing its screens). See `services/crm/README.md`.
+## Where the data lives
+
+**All data of every section is in one shared PostgreSQL database** — the company's Amazon Lightsail
+database `smallcase` — set once, as `DATABASE_URL` in `apps/api/.env`. The API passes it to each
+engine together with that engine's own schema, so every section stays separate inside it:
+
+| Schema | Section |
+|---|---|
+| `hub` (`DATABASE_SCHEMA`, default) | the main app (`packages/db`): logins, clients, communications, Expo |
+| `hub_distributor` | Distributor, including its uploaded and exported files |
+| `hub_email_tracker` | Email tracker, including its mailbox sign-in (encrypted) |
+| `hub_jobs` | Jobs |
+| `dash_data` | CRM |
+
+Other company apps use the same database (`caskwood_capital`, `nia_analyser`, `public`): every
+connection is pinned to its own schema, never falls back to `public`, and never touches those.
+Connections to a database that isn't on this machine are encrypted and check the server's certificate
+against `certs/aws-rds-global-bundle.pem` (Amazon's public list; override with `DATABASE_CA_FILE`).
+The server allows 80 connections for all its apps, so pools are small (`DATABASE_POOL_SIZE`, default
+5 for the API). Each section applies its own migrations to its own schema on start. The WhatsApp
+Redis queue holds only batch numbers to pace sends; the batches themselves are in the database.
+
+The **CRM** section (`services/crm`, prospective AIF clients): set `CRM_SECRET` in `apps/api/.env`;
+its mail and WhatsApp settings are in `services/crm/backend/.env` (template: `.env.example` there).
+One-time setup: `python -m venv .venv` + `pip install -r requirements.txt` in `services/crm/backend`,
+and `npm ci && npm run build` in `services/crm/frontend` (rebuild after changing its screens). See
+`services/crm/README.md`.
 
 **Jobs** (`services/jobs`, a Next.js job-search app) is **private to jay.chaudhari@niveshaay.com
 only** — not a section, not grantable on Access requests, refused (404) to everyone else including
 other admins, both by the API (`apps/api/src/config/jobsOwner.ts`, `routes/jobs.ts`) and by the
 engine itself (`services/jobs/src/lib/hub-auth.ts`). Set `JOBS_SECRET` (32+ random characters) in
-`apps/api/.env`; its own keys and database folder are in `services/jobs/.env.local`. One-time setup:
-`npm ci && npm run build` in `services/jobs` (rebuild after changing it, then restart the API). Its
-data folder may be opened by one process only, so don't also run it on its own.
+`apps/api/.env`; its own keys are in `services/jobs/.env.local`. One-time setup: `npm ci && npm run
+build` in `services/jobs` (rebuild after changing it, then restart the API).
+
+**Only one copy of the app may run against the shared database** (this PC or the server, never both):
+the email sorter, CRM reminders, Jobs scans and Distributor jobs run inside it.
 
 ## Template Library
 
@@ -46,11 +70,12 @@ points at `/api/templates`.
 1. Copy `.env.example` to `.env` in the repo root, and also symlink/copy it (or its values) into
    `apps/api/.env` and `packages/db/.env` — each package loads its own `.env` via `dotenv`.
    The important ones to start:
-   - `DATABASE_URL`, `JWT_SECRET`, `REAL_SEND_CONFIRMATION_PASSWORD` (required — pick your own
-     strong value, see `.env.example`)
+   - `DATABASE_URL` (the shared database — see "Where the data lives"), `JWT_SECRET`,
+     `REAL_SEND_CONFIRMATION_PASSWORD` (required — pick your own strong values, see `.env.example`)
    - `ZOHO_MOCK=true` (keep this while developing — see below)
 
-2. Start Postgres:
+2. Only for development against a throwaway database instead of the shared one: start a local
+   Postgres and point `DATABASE_URL` at it (each section then creates its own schema in it):
    ```
    docker compose -f docker-compose.dev.yml up -d
    ```
@@ -59,9 +84,11 @@ points at `/api/templates`.
    ```
    npm install
    npm run db:generate   # generates SQL migrations from packages/db/src/schema.ts
-   npm run db:migrate
-   npm run db:seed       # jay.chaudhari@niveshaay.com / Markets@*123 — change this from /profile once logged in
+   npm run db:migrate    # applies them to the hub schema
+   npm run db:seed       # sample data — refuses anything but a database on this machine
    ```
+   Sign-in is by one-time code to the user's email or WhatsApp; the first admin is
+   jay.chaudhari@niveshaay.com (`ADMIN_EMAIL`).
 
 4. WhatsApp sending needs Redis (BullMQ queue) — set `REDIS_URL` in `.env` to a free
    [Upstash](https://upstash.com) Redis database's `rediss://` connection string. Not needed

@@ -17,6 +17,7 @@ HERE = Path(__file__).parent
 import sorter  # noqa: E402
 sorter.load_dotenv(HERE / ".env")
 
+import datastore  # noqa: E402
 import tracker  # noqa: E402
 import web  # noqa: E402
 
@@ -39,7 +40,7 @@ def tracker_loop():
         wait = every
         try:
             refresh()
-        except sorter.NeedsLogin as exc:
+        except (sorter.NeedsLogin, datastore.NotImported) as exc:
             log.error("Tracker: %s. Trying again in 30 min.", exc)
             wait = 1800
         except Exception:

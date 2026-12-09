@@ -19,6 +19,8 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import datastore
+
 HERE = Path(__file__).parent
 WEB = HERE / "web"
 MAX_UPLOAD = 100 * 1024 * 1024
@@ -31,7 +33,7 @@ log = logging.getLogger("web")
 class Handler(BaseHTTPRequestHandler):
     tracker_lock: threading.Lock = None
     refresh = None          # callable that collects new mail and rebuilds
-    tracker_data: Path = None
+    tracker_data = None     # Path, or datastore.DataPath when the data is in the database
 
     def log_message(self, fmt, *args):  # keep the logs to errors only
         pass
@@ -99,8 +101,28 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _failed(self):
+        """An unexpected error (e.g. the database can't be reached): log it and answer, don't drop the connection."""
+        log.exception("Request failed: %s %s", self.command, self.path.split("?")[0])
+        try:
+            self._send(503, {"error": "The dashboard's data can't be reached right now. Try again shortly."})
+        except Exception:
+            pass
+
     # ----- routes -----
     def do_GET(self):
+        try:
+            self._get()
+        except Exception:
+            self._failed()
+
+    def do_POST(self):
+        try:
+            self._post()
+        except Exception:
+            self._failed()
+
+    def _get(self):
         if not self._gate():
             return
         path = self.path.split("?")[0]
@@ -115,9 +137,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, f.read_bytes(), ctype) if f.exists() else self._send(404, "Not found", "text/plain")
         if path in ("/data/threads.json", "/data/daily.json"):
             f = self.tracker_data / "dashboard" / path.rsplit("/", 1)[1]
-            if not f.exists():
+            try:
+                body = datastore.read_bytes_cached(f)
+            except FileNotFoundError:
                 return self._send(404, {"error": "No data yet: the first collection is still running"})
-            return self._send(200, f.read_bytes())
+            return self._send(200, body)
         if path == "/status":
             try:
                 state = json.loads((self.tracker_data / "state.json").read_text(encoding="utf-8"))
@@ -127,7 +151,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, state)
         self._send(404, "Not found", "text/plain")
 
-    def do_POST(self):
+    def _post(self):
         if not self._gate():
             return
         path = self.path.split("?")[0]
@@ -175,7 +199,9 @@ def serve(lock, refresh, tracker_data, port=None, local_only=False):
     """Serve the dashboard. local_only binds to 127.0.0.1 (this computer only) and needs no password."""
     global LOCAL_ONLY
     LOCAL_ONLY = local_only
-    Handler.tracker_lock, Handler.refresh, Handler.tracker_data = lock, staticmethod(refresh), Path(tracker_data)
+    if not isinstance(tracker_data, datastore.DataPath):   # a folder (otherwise the database)
+        tracker_data = Path(tracker_data)
+    Handler.tracker_lock, Handler.refresh, Handler.tracker_data = lock, staticmethod(refresh), tracker_data
     port = int(port or os.environ.get("PORT", "8080"))
     if not local_only and not os.environ.get("DASHBOARD_PASSWORD"):
         log.warning("DASHBOARD_PASSWORD is not set: the dashboard stays closed until it is")

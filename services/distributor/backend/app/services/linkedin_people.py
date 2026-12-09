@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
-from typing import Literal
+from typing import Callable, Literal
 
 import anthropic
 from pydantic import BaseModel, Field
@@ -38,6 +38,17 @@ from .ingest import add_evidence, upsert_contact
 from .normalization import guess_holder_type, normalize_name
 
 log = logging.getLogger(__name__)
+
+# Called right before each Apify run and Claude call (which take seconds to minutes): the caller commits there,
+# so no database connection or row lock is held while waiting (a job: ctx.idle; a request: db.commit).
+Idle = Callable[[], None] | None
+
+
+def _pause(db: Session, org: Organization, idle: Idle) -> None:
+    """Commit before a slow call and let the firm be read afresh after it (someone may change it meanwhile)."""
+    if idle is not None:
+        idle()
+        db.expire(org)
 
 # ---------------------------------------------------------------------------------------------
 # Who counts as relevant. `titles` go to LinkedIn's current-title filter; `patterns` are the rules
@@ -144,11 +155,13 @@ def _claude(db: Session) -> anthropic.Anthropic | None:
     return anthropic.Anthropic(api_key=s.anthropic_api_key)
 
 
-def _ask(db: Session, system: str, content: str, schema: type[BaseModel], feature: str):
+def _ask(db: Session, system: str, content: str, schema: type[BaseModel], feature: str, idle: Idle = None):
     """One structured Claude call, counted against the (shared) AI budget. None if unavailable or failed."""
     client = _claude(db)
     if client is None:
         return None
+    if idle is not None:
+        idle()
     s = get_settings()
     try:
         resp = client.messages.parse(model=s.llm_model, max_tokens=16000, system=system,
@@ -194,7 +207,7 @@ partnership: decision makers who can sign a partnership first, then the heads wh
 then senior client-facing advisors. Use each priority number once. Keep each note short and specific."""
 
 
-def ai_pick_company(db: Session, org: Organization, ranked: list[dict]) -> CompanyPick | None:
+def ai_pick_company(db: Session, org: Organization, ranked: list[dict], idle: Idle = None) -> CompanyPick | None:
     if not ranked:
         return None
     firm = {"name": org.name, "city": org.city_name, "state": org.state, "website": org.website,
@@ -204,20 +217,20 @@ def ai_pick_company(db: Session, org: Organization, ranked: list[dict]) -> Compa
              for i, c in enumerate(ranked)]
     out = _ask(db, COMPANY_SYSTEM, f"<firm>\n{json.dumps(firm, ensure_ascii=False)}\n</firm>\n<candidate_pages>\n"
                                    f"{json.dumps(cands, ensure_ascii=False, indent=1)}\n</candidate_pages>",
-               CompanyPick, "distributor-linkedin-company")
+               CompanyPick, "distributor-linkedin-company", idle)
     if out is not None and out.match is not None and not (0 <= out.match < len(ranked)):
         out.match = None
     return out
 
 
-def ai_grade_people(db: Session, org: Organization, rows: list[dict]) -> dict[int, PersonGrade] | None:
+def ai_grade_people(db: Session, org: Organization, rows: list[dict], idle: Idle = None) -> dict[int, PersonGrade] | None:
     if not rows:
         return None
     firm = {"name": org.name, "city": org.city_name, "category": org.category}
     people = [{"index": i, "title": r["title"], "years_at_firm": r.get("years"), "city": r.get("city")} for i, r in enumerate(rows)]
     out = _ask(db, PEOPLE_SYSTEM, f"<firm>\n{json.dumps(firm, ensure_ascii=False)}\n</firm>\n<people>\n"
                                   f"{json.dumps(people, ensure_ascii=False, indent=1)}\n</people>",
-               PeopleGrades, "distributor-linkedin-people")
+               PeopleGrades, "distributor-linkedin-people", idle)
     if out is None:
         return None
     return {g.index: g for g in out.people if 0 <= g.index < len(rows)}
@@ -335,9 +348,12 @@ def looks_individual(org: Organization) -> bool:
     return guess_holder_type(org.name) == "individual"
 
 
-def find_company(db: Session, org: Organization, client: ApifyLinkedIn, job_id: int | None = None) -> tuple[str, float]:
-    """Search LinkedIn for the firm's page and record the outcome on the firm. Returns (status, Apify cost)."""
+def find_company(db: Session, org: Organization, client: ApifyLinkedIn, job_id: int | None = None,
+                 idle: Idle = None) -> tuple[str, float]:
+    """Search LinkedIn for the firm's page and record the outcome on the firm (its page: the one found, or none).
+    Returns (status, Apify cost). Nothing on the firm changes if the search fails."""
     query = normalize_name(org.name) or org.name
+    _pause(db, org, idle)
     try:
         res = client.search_companies(query, max_items=5)
     except ApifyError as e:
@@ -345,14 +361,14 @@ def find_company(db: Session, org: Organization, client: ApifyLinkedIn, job_id: 
         raise
     _spent(db, res.cost_usd)
     ranked = rank_candidates(org, res.items)
-    ai = ai_pick_company(db, org, ranked)
+    ai = ai_pick_company(db, org, ranked, idle)
     chosen, status, how = combine(ranked, decide(ranked), ai)
     org.linkedin_checked_at = datetime.now(timezone.utc)
     org.linkedin_candidates = {"items": ranked[:5], "decided_by": how,
                                "claude_pick": (ranked[ai.match]["url"] if ai and ai.match is not None else None)} if ranked else None
     org.linkedin_status = status
+    org.linkedin_url, org.linkedin_company_id = (chosen["url"], chosen["company_id"]) if chosen else (None, None)
     if chosen:
-        org.linkedin_url, org.linkedin_company_id = chosen["url"], chosen["company_id"]
         add_evidence(db, org.id, SourceKey.LINKEDIN_APIFY, "linkedin_company", chosen["url"], chosen["url"],
                      excerpt=f"{chosen['name']} · {chosen.get('location') or ''} · {chosen.get('industry') or ''} · {how}"[:2000],
                      job_id=job_id)
@@ -404,7 +420,7 @@ def _years(pos: dict) -> float | None:
 
 
 def fetch_people(db: Session, org: Organization, client: ApifyLinkedIn, groups: list[str] | None = None,
-                 max_people: int | None = None, job_id: int | None = None) -> PeopleResult:
+                 max_people: int | None = None, job_id: int | None = None, idle: Idle = None) -> PeopleResult:
     groups = clean_groups(groups)
     max_people = max(1, min(int(max_people or get_settings().apify_people_per_firm), 25))
     cost, runs = 0.0, 0
@@ -415,20 +431,27 @@ def fetch_people(db: Session, org: Organization, client: ApifyLinkedIn, groups: 
         if looks_individual(org):
             return PeopleResult("skipped", "This looks like an individual ARN holder, not a firm, so it has no LinkedIn company "
                                            "page to search. If it does have one, paste its address.")
-        status, cost = find_company(db, org, client, job_id)
+        status, cost = find_company(db, org, client, job_id, idle)
         runs = 1
         if status != "found":
             return PeopleResult("needs_company" if status == "ambiguous" else "not_found", _needs_company_msg(org),
                                 cost_usd=cost, runs=1, candidates=org.linkedin_candidates)
 
+    url = org.linkedin_url
+    _pause(db, org, idle)
     try:
-        res = client.company_employees(org.linkedin_url, search_titles(groups), max_people)
+        res = client.company_employees(url, search_titles(groups), max_people)
     except ApifyError as e:
         _spent(db, e.cost_usd)
         raise
     _spent(db, res.cost_usd)
     cost += res.cost_usd
     out = PeopleResult("done", "", cost_usd=cost, runs=runs + 1, returned=len(res.items))
+    if org.merged_into_id or org.linkedin_url != url:  # merged, or its page changed, while the search ran
+        out.status, out.message = "skipped", ("The firm was merged into another prospect while the search ran; nothing "
+                                              "was saved." if org.merged_into_id else
+                                              "The firm's LinkedIn page was changed while the search ran; nothing was saved.")
+        return out
 
     # Learn the company's id from the people found, if its page was set by hand.
     if not org.linkedin_company_id:
@@ -452,7 +475,7 @@ def fetch_people(db: Session, org: Organization, client: ApifyLinkedIn, groups: 
         rows.append({"name": name, "profile": profile, "title": (pos.get("title") or "").strip()[:200] or None,
                      "company": pos.get("companyName"), "city": city, "years": _years(pos)})
 
-    grades = ai_grade_people(db, org, rows)
+    grades = ai_grade_people(db, org, rows, idle)
     out.graded_by = "claude" if grades is not None else "rules"
     for i, r in enumerate(rows):
         g = (grades or {}).get(i)

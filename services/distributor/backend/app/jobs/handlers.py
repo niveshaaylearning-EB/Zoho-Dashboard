@@ -1,7 +1,10 @@
 """Job handlers. Each handler is resumable: it reads its checkpoint, works in units, and calls
 ctx.checkpoint_and_check() after every unit so pause/stop take effect promptly."""
 
-from sqlalchemy import func, or_, select
+import time
+
+from sqlalchemy import event, func, or_, select
+from sqlalchemy.orm import selectinload
 
 from ..config import get_settings
 from ..connectors.google_places import DEFAULT_KEYWORDS, GooglePlacesConnector, PlacesError
@@ -12,6 +15,7 @@ from ..models import City, Organization, SourceEvidence
 from ..services import arn_verification, classifier, contact_verification, dedup, governance, review, scoring, usage
 from ..services.enrichment import apply_website_result, has_distributor_signal
 from ..services.ingest import RawProspect, ingest_prospect
+from ..services.org_batch import BATCH_SIZE, ORG_LOADS, OrgBatch, batches, load_orgs
 from .runner import JobContext
 
 
@@ -23,10 +27,18 @@ def _cities(ctx: JobContext) -> list[City]:
     return list(ctx.db.scalars(q))
 
 
-def _post_process(ctx: JobContext, org: Organization) -> None:
-    arn_verification.sync_org_status(ctx.db, org)
-    scoring.compute(ctx.db, org)
-    review.refresh_review_reasons(ctx.db, org)
+def _post_process(ctx: JobContext, org: Organization, batch: OrgBatch) -> None:
+    arn_verification.sync_org_status(ctx.db, org, batch=batch)
+    scoring.compute(ctx.db, org, batch)
+    review.refresh_review_reasons(ctx.db, org, batch)
+
+
+def _post_process_all(ctx: JobContext, orgs: list[Organization]) -> None:
+    """Post-process the firms a results page created or matched, together (each once, in batches)."""
+    ctx.db.flush()
+    for batch_orgs, batch in batches(ctx.db, list(dict.fromkeys(o.id for o in orgs))):
+        for org in batch_orgs:
+            _post_process(ctx, org, batch)
 
 
 # ---------------------------------------------------------------- discovery
@@ -84,12 +96,14 @@ def discovery(ctx: JobContext) -> str:
                     ctx.job.status = "pause_requested"
                     ctx.checkpoint_and_check()
                 try:
+                    ctx.idle()  # no transaction held open while Places answers
                     page = places.search(query, token)
                 except PlacesError as e:
                     ctx.event(f"[{query}] {e}", "error", "google_places")
                     break
                 usage.record(ctx.db, "google_places", 1, s.places_cost_per_request_usd)
                 ctx.incr(api_calls=1, estimated_cost_usd=s.places_cost_per_request_usd, records_found=page.raw_count)
+                page_orgs = []
                 for rp in page.prospects:
                     res = ingest_prospect(ctx.db, rp, ctx.job_id)
                     if res.created:
@@ -97,8 +111,12 @@ def discovery(ctx: JobContext) -> str:
                     else:
                         ctx.incr(records_updated=1, duplicates_found=1)
                     if enrich_inline and fetcher and res.organization.website:
-                        apply_website_result(ctx.db, res.organization, enrich_website(res.organization.website, fetcher), ctx.job_id)
-                    _post_process(ctx, res.organization)
+                        ctx.db.flush()
+                        website, org = res.organization.website, res.organization
+                        ctx.idle()
+                        apply_website_result(ctx.db, org, enrich_website(website, fetcher), ctx.job_id)
+                    page_orgs.append(res.organization)
+                _post_process_all(ctx, page_orgs)
                 page_no += 1
                 token = page.next_page_token
                 ctx.save_checkpoint(unit_index=i, page_token=token, page_no=page_no)
@@ -112,6 +130,7 @@ def discovery(ctx: JobContext) -> str:
                 ctx.job.status = "pause_requested"
                 ctx.checkpoint_and_check()
             try:
+                ctx.idle()
                 hits = search.search(query)
             except SearchError as e:
                 ctx.event(f"[{query}] {e}", "error", "search_api")
@@ -126,6 +145,7 @@ def discovery(ctx: JobContext) -> str:
                 if hit.domain in seen_domains:
                     continue
                 seen_domains.add(hit.domain)
+                ctx.idle()
                 result = enrich_website(f"https://{hit.url.split('://', 1)[-1].split('/', 1)[0]}", fetcher)
                 if result.blocked_by_robots:
                     ctx.event(f"{hit.domain}: robots.txt disallows crawling — skipped", "info", "company_website")
@@ -140,7 +160,8 @@ def discovery(ctx: JobContext) -> str:
                 res = ingest_prospect(ctx.db, rp, ctx.job_id)
                 ctx.incr(records_created=1) if res.created else ctx.incr(records_updated=1, duplicates_found=1)
                 apply_website_result(ctx.db, res.organization, result, ctx.job_id)
-                _post_process(ctx, res.organization)
+                ctx.db.flush()
+                _post_process(ctx, res.organization, OrgBatch(ctx.db, [res.organization]))
                 ctx.save_checkpoint(seen_domains=sorted(seen_domains))
                 ctx.commit()
             if directory_hits:
@@ -165,34 +186,106 @@ def _org_query(ctx: JobContext):
     return q
 
 
+# How often a running batch re-reads which of its firms were merged meanwhile (one small query), so a firm a
+# reviewer merges while a long job runs is skipped instead of written to the hidden tombstone.
+MERGE_RECHECK_SECONDS = 10
+
+
 def _iterate(ctx: JobContext, q, fn, batch_commit: int = 1) -> int:
+    """Run fn(org, batch) for every firm the query selects, in id order, from the checkpoint on.
+
+    Firms are loaded BATCH_SIZE at a time with their collections, and the per-firm steps read everything
+    else from the batch (services/org_batch.py), so each firm costs a fraction of a round trip to the
+    database; the job's commit every `batch_commit` firms writes the changes (pause/stop are honoured there).
+
+    A firm that fails loses only its own work: the rollback also undoes the firms done since the last commit,
+    so those are done again, each committed on its own (no per-firm SAVEPOINT, which would cost round trips
+    and a flush for every firm when nothing fails). Only database-only work is redone: a firm whose step made
+    a network call (it committed first, via ctx.idle) is committed right after it, so nothing is fetched or
+    paid for twice."""
     last_id = int(ctx.checkpoint.get("last_org_id", 0))
     total = ctx.db.scalar(select(func.count()).select_from(q.subquery()))
     ctx.set_total(total)
     limit = ctx.params.get("limit")
     n = 0
-    while True:
-        ids = ctx.db.scalars(q.with_only_columns(Organization.id).where(Organization.id > last_id).order_by(Organization.id).limit(200)).all()
-        if not ids:
-            break
-        for oid in ids:
-            org = ctx.db.get(Organization, oid)
-            try:
-                fn(org)
-            except Exception as e:  # noqa: BLE001 — record and continue with the next record
-                ctx.db.rollback()
-                ctx.event(f"{org.prospect_code if org else oid}: {type(e).__name__}: {e}", "error")
-            last_id = oid
-            n += 1
+    commits = [0]
+
+    def counted(_session) -> None:
+        commits[0] += 1
+
+    event.listen(ctx.db, "after_commit", counted)
+    try:
+        while True:
+            orgs = list(ctx.db.scalars(q.where(Organization.id > last_id).order_by(Organization.id).limit(BATCH_SIZE).options(*ORG_LOADS)))
+            if not orgs:
+                break
+            batch = OrgBatch(ctx.db, orgs)
+            ids = [o.id for o in orgs]
+            merged: set[int] = set()
+            checked = time.monotonic()
+            pending: list[int] = []  # firms done since the last commit: their work is in the open transaction
+            seen_commits = commits[0]
+            for i, org in enumerate(orgs):
+                oid, code = ids[i], org.prospect_code
+                if time.monotonic() - checked >= MERGE_RECHECK_SECONDS:
+                    merged = set(ctx.db.scalars(select(Organization.id).where(Organization.id.in_(ids[i:]),
+                                                                               Organization.merged_into_id.is_not(None))))
+                    checked = time.monotonic()
+                if commits[0] != seen_commits:
+                    pending, seen_commits = [], commits[0]
+                if oid in merged:
+                    pass  # merged into another firm while the job ran: its work belongs to the kept firm
+                else:
+                    try:
+                        fn(org, batch)
+                        if commits[0] != seen_commits:
+                            # fn committed before a network call (ctx.idle: a website, Claude, a paid check):
+                            # save what the call brought now, so it is never undone and never paid for twice.
+                            ctx.db.commit()
+                            pending, seen_commits = [], commits[0]
+                        else:
+                            pending.append(oid)
+                    except Exception as e:  # noqa: BLE001 — record and continue with the next record
+                        ctx.db.rollback()
+                        ctx.event(f"{code or oid}: {type(e).__name__}: {e}", "error")
+                        redo = pending if commits[0] == seen_commits else []
+                        _redo(ctx, fn, redo)
+                        pending, seen_commits = [], commits[0]
+                        # The rollback expired everything loaded: reload the rest of this batch.
+                        rest = load_orgs(ctx.db, ids[i + 1:])
+                        orgs[i + 1:], ids[i + 1:] = rest, [o.id for o in rest]
+                        if rest:
+                            batch = OrgBatch(ctx.db, rest)
+                last_id = oid
+                n += 1
+                ctx.incr(completed_units=1)
+                ctx.save_checkpoint(last_org_id=last_id)
+                if n % batch_commit == 0:
+                    ctx.checkpoint_and_check()
+                if limit and n >= int(limit):
+                    ctx.checkpoint_and_check()
+                    return n
+        ctx.checkpoint_and_check()
+        return n
+    finally:
+        event.remove(ctx.db, "after_commit", counted)
+
+
+def _redo(ctx: JobContext, fn, ids: list[int]) -> None:
+    """Do these firms again after a rollback undid their work, committing each, so a second failure can only
+    undo its own firm. Their progress counts went with the rollback too, so they are added back."""
+    for oid in ids:
+        orgs = load_orgs(ctx.db, [oid])
+        try:
+            if orgs and not orgs[0].merged_into_id:
+                fn(orgs[0], OrgBatch(ctx.db, orgs))
             ctx.incr(completed_units=1)
-            ctx.save_checkpoint(last_org_id=last_id)
-            if n % batch_commit == 0:
-                ctx.checkpoint_and_check()
-            if limit and n >= int(limit):
-                ctx.checkpoint_and_check()
-                return n
-    ctx.checkpoint_and_check()
-    return n
+            ctx.commit()
+        except Exception as e:  # noqa: BLE001
+            ctx.db.rollback()
+            ctx.event(f"{(orgs[0].prospect_code if orgs else None) or oid}: {type(e).__name__}: {e}", "error")
+            ctx.incr(completed_units=1)
+            ctx.commit()
 
 
 def enrich_websites(ctx: JobContext) -> str:
@@ -206,18 +299,23 @@ def enrich_websites(ctx: JobContext) -> str:
         q = q.where(Organization.id.not_in(enriched))
     stats = {"emails": 0, "phones": 0, "persons": 0, "arns": 0, "blocked": 0}
 
-    def fn(org: Organization):
+    def fn(org: Organization, batch: OrgBatch):
+        ctx.idle()  # the crawl takes seconds: no transaction open meanwhile
         result = enrich_website(org.website, fetcher)
         if result.blocked_by_robots:
             stats["blocked"] += 1
             ctx.event(f"{org.prospect_code} {org.domain}: robots.txt disallows crawling", "info", "company_website")
         st = apply_website_result(ctx.db, org, result, ctx.job_id)
+        ctx.db.flush()
+        batch.reload_evidence(org.id)  # the website just added evidence for this firm
         for k in ("emails", "phones", "persons", "arns"):
             stats[k] += st[k]
         if result.reachable:
             ctx.incr(records_updated=1)
-        classifier.classify(ctx.db, org, use_ai=bool(ctx.params.get("use_ai", True)))
-        _post_process(ctx, org)
+        if ctx.params.get("use_ai", True):
+            ctx.idle()  # Claude may take seconds
+        classifier.classify(ctx.db, org, use_ai=bool(ctx.params.get("use_ai", True)), batch=batch)
+        _post_process(ctx, org, batch)
 
     n = _iterate(ctx, q, fn)
     return f"{n} websites processed; new emails {stats['emails']}, phones {stats['phones']}, persons {stats['persons']}, ARN claims {stats['arns']}, robots-blocked {stats['blocked']}"
@@ -228,11 +326,11 @@ def verify_arn(ctx: JobContext) -> str:
     ctx.commit()
     statuses: dict[str, int] = {}
 
-    def fn(org: Organization):
-        st = arn_verification.verify_org(ctx.db, org)
+    def fn(org: Organization, batch: OrgBatch):
+        st = arn_verification.verify_org(ctx.db, org, batch)
         statuses[st] = statuses.get(st, 0) + 1
-        scoring.compute(ctx.db, org)
-        review.refresh_review_reasons(ctx.db, org)
+        scoring.compute(ctx.db, org, batch)
+        review.refresh_review_reasons(ctx.db, org, batch)
 
     n = _iterate(ctx, _org_query(ctx), fn, batch_commit=25)
     return f"{n} prospects checked; {expired} registrations newly expired; " + ", ".join(f"{k}: {v}" for k, v in sorted(statuses.items()))
@@ -242,13 +340,15 @@ def verify_contacts(ctx: JobContext) -> str:
     use_deliv = bool(ctx.params.get("check_deliverability", False))
     counts: dict[str, int] = {}
 
-    def fn(org: Organization):
+    def fn(org: Organization, batch: OrgBatch):
+        if use_deliv:
+            ctx.idle()  # the deliverability service is called per contact
         for c in org.contacts:
             st = contact_verification.verify_contact(ctx.db, c, use_deliverability=use_deliv)
             counts[st] = counts.get(st, 0) + 1
         contact_verification.refresh_org_contact_status(org)
-        scoring.compute(ctx.db, org)
-        review.refresh_review_reasons(ctx.db, org)
+        scoring.compute(ctx.db, org, batch)
+        review.refresh_review_reasons(ctx.db, org, batch)
 
     n = _iterate(ctx, _org_query(ctx), fn, batch_commit=10)
     return f"{n} prospects; contact statuses: " + ", ".join(f"{k}: {v}" for k, v in sorted(counts.items()))
@@ -257,19 +357,21 @@ def verify_contacts(ctx: JobContext) -> str:
 def classify(ctx: JobContext) -> str:
     methods = {"ai": 0, "rules": 0}
 
-    def fn(org: Organization):
-        methods[classifier.classify(ctx.db, org, use_ai=bool(ctx.params.get("use_ai", True)))] += 1
-        scoring.compute(ctx.db, org)
-        review.refresh_review_reasons(ctx.db, org)
+    def fn(org: Organization, batch: OrgBatch):
+        if ctx.params.get("use_ai", True):
+            ctx.idle()  # Claude may take seconds
+        methods[classifier.classify(ctx.db, org, use_ai=bool(ctx.params.get("use_ai", True)), batch=batch)] += 1
+        scoring.compute(ctx.db, org, batch)
+        review.refresh_review_reasons(ctx.db, org, batch)
 
     n = _iterate(ctx, _org_query(ctx), fn, batch_commit=5)
     return f"{n} classified (Claude: {methods['ai']}, rules: {methods['rules']})"
 
 
 def score(ctx: JobContext) -> str:
-    def fn(org: Organization):
-        scoring.compute(ctx.db, org)
-        review.refresh_review_reasons(ctx.db, org)
+    def fn(org: Organization, batch: OrgBatch):
+        scoring.compute(ctx.db, org, batch)
+        review.refresh_review_reasons(ctx.db, org, batch)
 
     n = _iterate(ctx, _org_query(ctx), fn, batch_commit=50)
     return f"{n} prospects scored"
@@ -284,8 +386,10 @@ def detect_duplicates(ctx: JobContext) -> str:
         ctx.incr(completed_units=1)
         ctx.checkpoint_and_check()
     ctx.incr(duplicates_found=created)
-    for org in ctx.db.scalars(select(Organization).where(Organization.merged_into_id.is_(None))):
-        review.refresh_review_reasons(ctx.db, org)
+    ids = list(ctx.db.scalars(select(Organization.id).where(Organization.merged_into_id.is_(None)).order_by(Organization.id)))
+    for orgs, batch in batches(ctx.db, ids, loads=(selectinload(Organization.contacts),)):
+        for org in orgs:
+            review.refresh_review_reasons(ctx.db, org, batch)
     ctx.commit()
     return f"{created} new duplicate candidates for review"
 
@@ -364,7 +468,8 @@ def linkedin_people(ctx: JobContext) -> str:
             stop_reason = f"Batch limit reached: ${spent:.3f} spent of ${budget:.2f}; the next firm could cost up to ${worst:.3f}."
             break
         try:
-            res = lp.fetch_people(ctx.db, org, client, groups, per_firm, ctx.job_id)
+            # Apify runs and Claude calls take seconds to minutes: the job commits before each (ctx.idle).
+            res = lp.fetch_people(ctx.db, org, client, groups, per_firm, ctx.job_id, idle=ctx.idle)
         except BudgetExceeded as e:
             stop_reason = str(e)
             break

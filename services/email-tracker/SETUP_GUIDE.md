@@ -34,6 +34,8 @@ Run `python sorter.py --login`. It prints a code and a link: open the link, ente
 
 You need to sign in again only if the data folder is lost, the mailbox password is changed, or the sign-in goes unused for about 90 days. When that happens, the app's Logs show `Not signed in, or the sign-in expired` every 30 minutes.
 
+**With the shared database** (`DATABASE_URL` set, as in the Niveshaay app; see [below](#keeping-the-data-in-the-shared-database)), the sign-in is kept in the database instead, encrypted with `DASHBOARD_PASSWORD`. Sign in from the `services/email-tracker` folder with `python sorter.py --login --hub`, which uses the app's settings. If that password (in the app: `EMAIL_TRACKER_SECRET`) changes, the stored sign-in can no longer be read, so sign in again.
+
 ---
 
 ## Part 2: Optional test on a laptop (nothing is copied)
@@ -111,6 +113,28 @@ Emails already stored are never replaced. After this, the server keeps everythin
 
 ---
 
+## Keeping the data in the shared database
+
+Without `DATABASE_URL`, everything is kept as files in `DATA_DIR`, as described above. With it, the same files are kept in PostgreSQL instead: schema `DATABASE_SCHEMA`, table `files`. Nothing is written to disk and no volume is needed. The Niveshaay app sets this up for the engine it runs.
+
+| Setting | Meaning |
+|---|---|
+| `DATABASE_URL` | `postgresql://user:password@host:port/database` |
+| `DATABASE_SCHEMA` | Default `hub_email_tracker`, created on first use |
+| `DATABASE_CA_FILE` | The certificate list that proves a remote server is the real one. Default: `certs/aws-rds-global-bundle.pem` in the repository. A remote server is always reached over verified TLS; localhost needs none |
+| `DATABASE_POOL_SIZE` | The most connections open at once. Default 2, because the server is shared |
+
+**Moving existing files into the database (once):**
+1. Stop the engine.
+2. From `services/email-tracker`, run `python import_files_to_db.py --hub`.
+   - Alternatively, set the settings above plus `DASHBOARD_PASSWORD` yourself and add `--data-dir <folder>`.
+3. It copies every file and encrypts the sign-in. It then checks each file against the database and prints a count per folder. `OK` on the last line means everything is there.
+4. Running it again is safe. It copies only what is missing and lists the files whose database copy differs. `--replace` overwrites those.
+
+Run only one copy of the engine against the database at a time. Otherwise emails get sorted twice.
+
+---
+
 ## Day to day
 
 | Situation | What happens / what to do |
@@ -121,11 +145,11 @@ Emails already stored are never replaced. After this, the server keeps everythin
 | A copy is in the wrong folder | Drag it to the right one. Tell Claude about repeated mistakes so the rules can be adjusted |
 | Change the sorting rules | Edit the `system` text in `base_request.json`, push to GitHub, redeploy |
 | Pause sorting | Stop the app in Easypanel. When you start it again, it catches up |
-| Logs say `Not signed in, or the sign-in expired` | Open the Console in Easypanel, run `python sorter.py --login`, and sign in as research.smallcase@. Nothing is lost: it catches up afterwards |
+| Logs say `Not signed in, or the sign-in expired` | Open the Console in Easypanel, run `python sorter.py --login`, and sign in as research.smallcase@. With the shared database, run `python sorter.py --login --hub` instead. Nothing is lost: it catches up afterwards |
 | Dashboard data looks old | The top of the dashboard shows when it was last refreshed. **Admin → Refresh now** collects new mail straight away |
-| Change the dashboard password | Change `DASHBOARD_PASSWORD` in Easypanel and redeploy |
-| Where the email record lives | `/data/tracker/emails_master.jsonl` on the volume holds every email collected, and is only ever added to. Back up the volume like any other company data |
-| See what was sorted | `/data/log/YYYY-MM.jsonl` on the volume holds one line per email, with label, confidence and reason |
+| Change the dashboard password | Change `DASHBOARD_PASSWORD` in Easypanel and redeploy. With the shared database, this password also unlocks the stored sign-in, so sign in again afterwards |
+| Where the email record lives | `/data/tracker/emails_master.jsonl` on the volume holds every email collected, and is only ever added to. With the shared database it is the `tracker/emails_master.jsonl` rows of the `files` table. Back up the volume, or the database, like any other company data |
+| See what was sorted | `/data/log/YYYY-MM.jsonl` on the volume holds one line per email, with label, confidence and reason. With the shared database it is `log/YYYY-MM.jsonl` in the `files` table |
 
 **What gets skipped (stays in the Inbox only):** our own emails, internal @niveshaay.com mail, no-reply and automated senders, smallcase ticket acknowledgements and feedback surveys.
 

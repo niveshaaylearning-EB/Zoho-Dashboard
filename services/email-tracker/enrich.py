@@ -19,6 +19,7 @@ from pathlib import Path
 
 import anthropic
 
+import datastore
 import shared_budget
 
 HERE = Path(__file__).parent
@@ -53,7 +54,8 @@ def tag_new(tracker_data, state):
     """Tag conversations in dashboard/threads.json that have no tags yet. Returns how many were tagged."""
     if os.environ.get("ENRICH_ENABLED", "1") == "0" or not os.environ.get("ANTHROPIC_API_KEY"):
         return 0
-    tracker_data = Path(tracker_data)
+    if not isinstance(tracker_data, datastore.DataPath):   # a folder (otherwise the database)
+        tracker_data = Path(tracker_data)
     threads = json.loads((tracker_data / "dashboard" / "threads.json").read_text(encoding="utf-8"))
     todo = [t for t in threads if t.get("theme") in (None, "Not tagged yet")]
     if not todo:

@@ -41,9 +41,13 @@ export default function CommunicationsPage() {
 
   async function processNow() {
     try {
-      const r = await api<Record<string, number>>("/comm/process-now", { method: "POST" });
-      toast.success(`Checked ${r.processed} due: ${r.sent} sent, ${r.skipped} skipped, ${r.failed} failed, ${r.held} waiting`);
+      const r = await api<Record<string, number | boolean>>("/comm/process-now", { method: "POST" });
+      // The pass runs in the background: the reply says it started, or gives its counts if it already ended.
+      if (r.sending) toast.success("Sending due messages in the background; they appear in the log as they go out");
+      else if (r.busy) toast.success("A sending pass is already running; due messages are on their way");
+      else toast.success(`Checked ${r.processed} due: ${r.sent} sent, ${r.skipped} skipped, ${r.failed} failed, ${r.held} waiting`);
       load();
+      setTimeout(load, 5000);
     } catch (e) {
       toast.error((e as Error).message);
     }

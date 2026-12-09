@@ -133,7 +133,7 @@ def write_report(ids: list[int], jobs: list[DiscoveryJob], started: datetime, ou
             "Open each source URL and record whether name, city, phone/email and category match the source. Do not mark rows you have not checked.", "",
             "| ID | Name | City | ARN status | Contact status | Source URL | Name ✓ | City ✓ | Contact ✓ | Category ✓ |", "|---|---|---|---|---|---|---|---|---|---|",
             *[f"| {o.prospect_code} | {o.name} | {o.city_name or '—'} | {o.arn_status} | {o.contact_status} | {src_url.get(o.id) or o.website or '—'} |  |  |  |  |" for o in sample], "",
-            f"Full export with Source Evidence sheet: `{Path(xlsx.file_path).name}` (in backend/storage/exports).",
+            f"Full export with Source Evidence sheet: `{Path(xlsx.file_path).name}` (stored in the database: Exports page).",
         ]
     path = out / f"pilot_report_{datetime.now(timezone.utc):%Y%m%d_%H%M}.md"
     path.write_text("\n".join(md), encoding="utf-8")

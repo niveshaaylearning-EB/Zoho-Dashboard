@@ -19,14 +19,25 @@ async function init(): Promise<DB> {
   if (url) {
     const { drizzle } = await import("drizzle-orm/postgres-js");
     const postgres = (await import("postgres")).default;
-    // prepare:false keeps us compatible with Supabase's transaction pooler (port 6543).
-    const client = postgres(url, { prepare: false, max: Number(process.env.DATABASE_POOL_MAX ?? 5) });
+    const { postgresOptions, migratePostgres } = await import("./postgres-options");
+    // Schema, TLS check and pool size: see postgres-options.ts.
+    const { url: connectUrl, options } = postgresOptions(url);
+    const client = postgres(connectUrl, options);
     db = drizzle(client, { schema });
     holder.driver = "postgres";
-    if (process.env.AUTO_MIGRATE !== "false") {
-      const { migrate } = await import("drizzle-orm/postgres-js/migrator");
-      await migrate(db, { migrationsFolder });
+    try {
+      if (process.env.AUTO_MIGRATE !== "false") {
+        await migratePostgres(db as unknown as Parameters<typeof migratePostgres>[0], client, migrationsFolder);
+      }
+      await ensureDefaults(db);
+    } catch (err) {
+      // The next request starts over with a new pool: close this one so a failed start doesn't keep
+      // connections to the shared database open.
+      await client.end({ timeout: 5 }).catch(() => {});
+      throw err;
     }
+    holder.db = db;
+    return db;
   } else {
     if (process.env.VERCEL) {
       throw new Error("DATABASE_URL is not set. On Vercel the embedded database cannot persist; set DATABASE_URL to a Postgres database (e.g. Supabase) in the project's environment variables.");

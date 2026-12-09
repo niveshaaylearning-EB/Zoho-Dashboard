@@ -1,4 +1,5 @@
-import { Router } from "express";
+import crypto from "node:crypto";
+import { Router, type Request } from "express";
 import { and, desc, eq, inArray, not } from "drizzle-orm";
 import {
   db,
@@ -47,6 +48,33 @@ import { CANONICAL_ZOHO_LISTS, TEST_RECIPIENTS_ZOHO_LIST_KEY } from "../config/c
 // never committed to git. Still deliberately not configurable via any in-app UI/API; gates only
 // the REAL send-to-every-real-client action (schedule/send), never the test-recipients send.
 const REAL_SEND_PASSWORD = env.REAL_SEND_CONFIRMATION_PASSWORD;
+
+// Wrong real-send passwords: at most 5 per person in 15 minutes, then they wait — so the password
+// can't be found by trying many. Kept in memory (a restart clears it), which is enough for this.
+const REAL_SEND_WINDOW_MS = 15 * 60_000;
+const REAL_SEND_MAX_WRONG = 5;
+const wrongRealSendPasswords = new Map<string, number[]>();
+
+function requireRealSendPassword(req: Request): void {
+  const who = req.user!.id;
+  const now = Date.now();
+  const recent = (wrongRealSendPasswords.get(who) ?? []).filter((t) => now - t < REAL_SEND_WINDOW_MS);
+  if (recent.length >= REAL_SEND_MAX_WRONG) {
+    throw new HttpError(429, "Too many wrong passwords — wait 15 minutes, then try again.");
+  }
+  const given = typeof req.body?.password === "string" ? req.body.password : "";
+  // Compared as equal-length digests in constant time, so the response time reveals nothing.
+  const same = crypto.timingSafeEqual(
+    crypto.createHash("sha256").update(given).digest(),
+    crypto.createHash("sha256").update(REAL_SEND_PASSWORD).digest(),
+  );
+  if (!same) {
+    recent.push(now);
+    wrongRealSendPasswords.set(who, recent);
+    throw new HttpError(403, "Incorrect password — sending to all real clients requires the password.");
+  }
+  wrongRealSendPasswords.delete(who);
+}
 
 export const communicationsRouter = Router();
 
@@ -680,9 +708,7 @@ communicationsRouter.post(
   "/:id/schedule",
   requirePermission("schedule"),
   asyncHandler(async (req, res) => {
-    if (req.body?.password !== REAL_SEND_PASSWORD) {
-      throw new HttpError(403, "Incorrect password — sending to all real clients requires the password.");
-    }
+    requireRealSendPassword(req);
     const job = await getJobOr404(req.params.id);
     assertTransition(job.status, "SCHEDULED");
     const body = scheduleJobSchema.parse(req.body ?? {});
@@ -779,9 +805,7 @@ communicationsRouter.post(
   "/:id/send",
   requirePermission("send"),
   asyncHandler(async (req, res) => {
-    if (req.body?.password !== REAL_SEND_PASSWORD) {
-      throw new HttpError(403, "Incorrect password — sending to all real clients requires the password.");
-    }
+    requireRealSendPassword(req);
     const job = await getJobOr404(req.params.id);
     assertTransition(job.status, "SENDING");
 

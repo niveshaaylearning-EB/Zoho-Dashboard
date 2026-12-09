@@ -53,11 +53,18 @@ def seed_default_cities(db: Session) -> None:
 
 def match_city(db: Session, *texts: str | None) -> City | None:
     """Find the configured metro whose name/aliases appear in any of the given strings (address, city)."""
+    if not " ".join(t for t in texts if t):
+        return None
+    return match_city_in(list(db.scalars(select(City).where(City.is_active.is_(True)).order_by(City.id))), *texts)
+
+
+def match_city_in(cities: list[City], *texts: str | None) -> City | None:
+    """match_city over an already-loaded list of the active cities (imports load it once)."""
     hay = " ".join(t for t in texts if t).lower()
     if not hay:
         return None
     best: tuple[int, City] | None = None
-    for city in db.scalars(select(City).where(City.is_active.is_(True))):
+    for city in cities:
         for alias in [city.name, *(city.aliases or [])]:
             if re.search(r"\b" + re.escape(alias.lower()) + r"\b", hay):
                 # Prefer the longest alias match (e.g. "Navi Mumbai" over "Mumbai").
@@ -70,7 +77,7 @@ def match_city(db: Session, *texts: str | None) -> City | None:
         code = "".join(pin)
         for city_name, prefixes in PIN_PREFIXES.items():
             if code.startswith(prefixes):
-                city = db.scalar(select(City).where(City.name == city_name, City.is_active.is_(True)))
+                city = next((c for c in cities if c.name == city_name), None)
                 if city:
                     return city
     return None

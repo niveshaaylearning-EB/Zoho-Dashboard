@@ -143,7 +143,7 @@ def test_claude_grades_people_from_titles_only(db, monkeypatch):
     org = _org(db, "Kiran Capital Advisors LLP", website="https://kirancapital.in")
     sent: list[str] = []
 
-    def fake_ask(_db, system, content, schema, feature):
+    def fake_ask(_db, system, content, schema, feature, idle=None):
         sent.append(content)
         if schema is lp.CompanyPick:
             return lp.CompanyPick(match=0, confidence="high", reason="Same name and website, Surat, financial services")

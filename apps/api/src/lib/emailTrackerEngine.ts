@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { env } from "../config/env.js";
@@ -10,22 +9,14 @@ import { superviseEngine, type EngineHandle } from "./engineSupervisor.js";
  * this API knows (EMAIL_TRACKER_SECRET) — browsers reach it solely through /api/email-tracker,
  * after login and the Email tracker section check (routes/emailTracker.ts).
  *
- * It only starts once its data folder has data (mailbox sign-in or email history): on a fresh
- * server it waits for the data import (routes/dataImport.ts), so the sorter can't begin on an empty
- * state and then re-sort emails the imported history had already handled.
+ * All its data — the mailbox sign-in (encrypted with a key made from EMAIL_TRACKER_SECRET), the
+ * sorter's progress, the collected email records and the dashboard's files — is in the shared
+ * database (DATABASE_URL), schema hub_email_tracker. Nothing is kept on this machine's disk.
  */
 const ENGINE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../services/email-tracker");
-export const EMAIL_TRACKER_DATA = env.EMAIL_TRACKER_DATA_DIR || path.join(ENGINE_DIR, "data");
 
 let handle: EngineHandle | null = null;
 const log = (msg: string) => console.log(`[email-tracker] ${msg}`);
-
-export function emailTrackerHasData(): boolean {
-  return (
-    fs.existsSync(path.join(EMAIL_TRACKER_DATA, "signin_cache.bin")) ||
-    fs.existsSync(path.join(EMAIL_TRACKER_DATA, "tracker", "emails_master.jsonl"))
-  );
-}
 
 export function startEmailTrackerEngine() {
   if (handle) return;
@@ -33,7 +24,6 @@ export function startEmailTrackerEngine() {
   if (!env.EMAIL_TRACKER_SECRET || !env.INTERNAL_SECRET) {
     return log("not started: EMAIL_TRACKER_SECRET and INTERNAL_SECRET must be set in apps/api/.env");
   }
-  if (!emailTrackerHasData()) return log(`waiting for its data (none in ${EMAIL_TRACKER_DATA} yet) — use Import data`);
   log(`starting engine on 127.0.0.1:${env.EMAIL_TRACKER_PORT} (mailbox sorter ${env.EMAIL_TRACKER_SORTER_ENABLED ? "ON" : "off"})`);
   handle = superviseEngine({
     name: "email-tracker",
@@ -51,8 +41,11 @@ export function startEmailTrackerEngine() {
       INTERNAL_SECRET: env.INTERNAL_SECRET,
       ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY,
       SORTER_ENABLED: env.EMAIL_TRACKER_SORTER_ENABLED ? "1" : "0",
-      // Sign-in cache, sorter progress, and the tracker's record/dashboard files (DATA_DIR/tracker).
-      DATA_DIR: EMAIL_TRACKER_DATA,
+      DATABASE_URL: env.DATABASE_URL,
+      DATABASE_SCHEMA: "hub_email_tracker",
+      DATABASE_CA_FILE: env.DATABASE_CA_FILE,
+      // The database server is shared (80 connections in all).
+      DATABASE_POOL_SIZE: "2",
     },
   });
 }

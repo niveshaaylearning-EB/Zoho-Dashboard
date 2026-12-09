@@ -13,7 +13,7 @@ docker compose logs -f api  # migrations run on start; default metros + admin us
 | Service | Role |
 |---|---|
 | `db` | PostgreSQL 16, data in volume `pgdata` |
-| `redis` | Celery broker / result backend |
+| `redis` | Celery broker / result backend (SQLite development setups only: Celery is refused with PostgreSQL, see below) |
 | `api` | FastAPI on :8000. Runs `alembic upgrade head` on startup |
 | `worker` | Celery worker that executes discovery/enrichment/verification jobs |
 | `beat` | Celery beat: daily ARN expiry recheck (02:00 IST), daily Places-cache purge (03:00), weekly retention (Sun 04:00) |
@@ -45,7 +45,7 @@ To create a new migration after model changes, run `cd backend && alembic revisi
 ## Without Docker
 
 - API: `uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2`, with `DATABASE_URL=postgresql+psycopg://...`.
-- Jobs: either set `USE_CELERY=true` and run `celery -A app.jobs.celery_app:celery worker` and `... beat`, or leave `USE_CELERY=false` to run jobs in a thread inside the API process. In that mode an hourly local scheduler creates the maintenance jobs, and jobs interrupted by a restart become **paused** so they can be resumed from their checkpoint. Use a single API worker in that mode.
+- Jobs: leave `USE_CELERY=false` to run jobs in a thread inside the API process. An hourly local scheduler creates the maintenance jobs, a sender thread sends due communications every minute, and jobs interrupted by a restart become **paused** so they can be resumed from their checkpoint. Use a single API worker. With PostgreSQL, `USE_CELERY=true` is refused at start (by the API, a worker and beat): each Celery process would open its own job and sender connections, past this engine's 5-connection share of the database server (3 for requests, 1 for jobs, 1 for the sender and scheduler). Celery remains usable only with SQLite, for development.
 - Frontend: `npm ci && npm run build && node .next/standalone/server.js`, with `BACKEND_URL` pointing at the API. Copy `.next/static` and `public` beside the standalone server as the Dockerfile does.
 
 ## Local development notes

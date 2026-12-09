@@ -8,6 +8,8 @@ deploy
 **/.env.*
 !**/.env.example
 **/*.pem
+# ...except Amazon's public certificate list, used to verify the database server (not a secret).
+!certs/aws-rds-global-bundle.pem
 **/*.key
 
 # Engine data (mailbox sign-in, client emails, Distributor database and files)

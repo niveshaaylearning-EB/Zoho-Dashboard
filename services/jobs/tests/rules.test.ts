@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ruleMatch, weightedScore, labelFor, classifyCategory } from "@/lib/matching/rules";
-import { DEFAULT_CATEGORIES, DEFAULT_PREFERENCES, DEFAULT_PROFILE } from "@/lib/defaults-data";
+import { DEFAULT_CATEGORIES } from "@/lib/defaults-data";
+import { TEST_PREFERENCES as DEFAULT_PREFERENCES, TEST_PROFILE as DEFAULT_PROFILE } from "./fixtures/profile";
 
 const profile = { ...DEFAULT_PROFILE };
 const prefs = { ...DEFAULT_PREFERENCES };

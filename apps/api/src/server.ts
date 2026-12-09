@@ -12,12 +12,19 @@ import { startJobsEngine } from "./lib/jobsEngine.js";
 import { stopAllEngines } from "./lib/engineSupervisor.js";
 import { startExpoScheduler, stopExpoScheduler } from "./expo/scheduler.js";
 
+// The database is a remote server now, so a failed query in some background task (a network blip, the
+// server restarting) is a normal event: log it, don't let one forgotten .catch() stop the whole app and
+// every section with it (on the PC nothing restarts it).
+process.on("unhandledRejection", (reason) => {
+  console.error("[api] unhandled promise rejection:", reason instanceof Error ? reason.stack ?? reason.message : reason);
+});
+
 const app = createApp();
 const server = app.listen(env.PORT, () => {
   console.log(`CRM API listening on http://localhost:${env.PORT} (ZOHO_MOCK=${env.ZOHO_MOCK})`);
 });
-// Node's default is 5 minutes per request; the one-time data import uploads ~80 MB and loads the
-// whole database, which can take longer on a slow connection.
+// Node's default is 5 minutes per request; a large upload (mail history, an audience file) on a slow
+// connection can take longer.
 server.requestTimeout = 20 * 60_000;
 
 // Separate, minimal app for just the public email-content route — the only thing the tunnel

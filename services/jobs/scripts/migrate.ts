@@ -19,14 +19,15 @@ async function main() {
   if (url) {
     const postgres = (await import("postgres")).default;
     const { drizzle } = await import("drizzle-orm/postgres-js");
-    const { migrate } = await import("drizzle-orm/postgres-js/migrator");
-    const client = postgres(url, { prepare: false, max: 1 });
+    const { postgresOptions, migratePostgres, dbSchema } = await import("../src/db/postgres-options");
+    const { url: connectUrl, options } = postgresOptions(url);
+    const client = postgres(connectUrl, { ...options, max: 1 });
     try {
-      await migrate(drizzle(client), { migrationsFolder });
+      await migratePostgres(drizzle(client), client, migrationsFolder);
     } finally {
       await client.end();
     }
-    console.log("✓ Migrations applied (DATABASE_URL).");
+    console.log(`✓ Migrations applied (DATABASE_URL, schema ${dbSchema()}).`);
   } else {
     const { PGlite } = await import("@electric-sql/pglite");
     const { drizzle } = await import("drizzle-orm/pglite");

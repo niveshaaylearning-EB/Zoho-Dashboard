@@ -16,6 +16,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -150,10 +151,16 @@ class Organization(TimestampMixin, Base):
     linkedin_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     linkedin_people_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
 
-    locations: Mapped[list["BusinessLocation"]] = relationship(back_populates="organization", cascade="all, delete-orphan")
-    contacts: Mapped[list["BusinessContact"]] = relationship(back_populates="organization", cascade="all, delete-orphan")
-    registrations: Mapped[list["DistributorRegistration"]] = relationship(back_populates="organization")
-    products: Mapped[list["ProductSpecialization"]] = relationship(back_populates="organization", cascade="all, delete-orphan")
+    # In id order, so a firm's collections read the same whether loaded for one firm or for a batch of firms
+    # (the batch jobs load them for 200 firms at a time); ties in scoring rationale follow this order.
+    locations: Mapped[list["BusinessLocation"]] = relationship(back_populates="organization", cascade="all, delete-orphan",
+                                                               order_by="BusinessLocation.id")
+    contacts: Mapped[list["BusinessContact"]] = relationship(back_populates="organization", cascade="all, delete-orphan",
+                                                             order_by="BusinessContact.id")
+    registrations: Mapped[list["DistributorRegistration"]] = relationship(back_populates="organization",
+                                                                          order_by="DistributorRegistration.id")
+    products: Mapped[list["ProductSpecialization"]] = relationship(back_populates="organization", cascade="all, delete-orphan",
+                                                                   order_by="ProductSpecialization.id")
     assigned_rm: Mapped["User | None"] = relationship(foreign_keys=[assigned_rm_id])
 
     __table_args__ = (
@@ -288,6 +295,10 @@ class SourceEvidence(Base):
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     job_id: Mapped[int | None] = mapped_column(ForeignKey("discovery_jobs.id", ondelete="SET NULL"))
     merged_from_org_id: Mapped[int | None] = mapped_column(Integer)
+    # Declared so a flush writes the firm / registration before evidence pointing at it, also when the ids
+    # were assigned up front (imports take ids from the sequences instead of flushing each row).
+    organization: Mapped["Organization | None"] = relationship(foreign_keys=[organization_id])
+    registration: Mapped["DistributorRegistration | None"] = relationship(foreign_keys=[registration_id])
 
 
 class VerificationHistory(Base):
@@ -304,6 +315,7 @@ class VerificationHistory(Base):
     source_url: Mapped[str | None] = mapped_column(String(1000))
     verified_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    organization: Mapped["Organization | None"] = relationship()  # flush order only (see SourceEvidence)
 
 
 class DiscoveryJob(Base):
@@ -410,6 +422,20 @@ class ExportJob(Base):
     row_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     file_path: Mapped[str | None] = mapped_column(String(500))
     status: Mapped[str] = mapped_column(String(20), default="completed", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class StoredFile(Base):
+    """A file the engine keeps — communication attachments, archived AMFI uploads, exports and reports —
+    held in the database itself (services/filestore.py), so no data lives on disk. `key` is what other rows
+    store (CommStep.attachment_path, ExportJob.file_path), e.g. "exports/prospects_all_20261207_101500.xlsx"."""
+    __tablename__ = "stored_files"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(String(500), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(300), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(150), nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False, deferred=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -549,7 +575,7 @@ class CommMessage(Base):
     channel: Mapped[str] = mapped_column(String(10), nullable=False)
     recipient: Mapped[str | None] = mapped_column(String(300))
     subject: Mapped[str | None] = mapped_column(String(300))
-    status: Mapped[str] = mapped_column(String(20), nullable=False, index=True)  # sent | failed | skipped
+    status: Mapped[str] = mapped_column(String(20), nullable=False, index=True)  # sent | failed | skipped | sending (in flight)
     detail: Mapped[str | None] = mapped_column(Text)
     provider_message_id: Mapped[str | None] = mapped_column(String(200))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)

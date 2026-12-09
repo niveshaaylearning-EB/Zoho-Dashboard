@@ -12,6 +12,8 @@ coverage/
 !.env.example
 !**/.env.example
 *.pem
+# ...except Amazon's public certificate list, used to verify the database server (not a secret).
+!certs/aws-rds-global-bundle.pem
 *.key
 *.p12
 *.pfx
@@ -25,6 +27,7 @@ Thumbs.db
 .vscode/
 .idea/
 .claude/settings.local.json
+.claude/scheduled_tasks.lock
 .zoho-browser-profile/
 
 # ---- Email tracker engine: client emails, mailbox sign-in token and Python caches ----
@@ -56,3 +59,6 @@ services/**/.pytest_cache/
 deploy/
 # Data export for the server (client data)
 migration/
+
+# Real test recipients (personal numbers) for apps/api/scripts/seed-test-recipients.ts
+apps/api/scripts/test-recipients.local.json

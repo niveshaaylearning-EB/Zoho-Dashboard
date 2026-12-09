@@ -129,10 +129,14 @@ export async function startRun(type: RunType, opts: { userId?: string | null; ur
   if (running) throw new Error("A discovery run is already in progress — wait for it to finish.");
   const [run] = await db.insert(expoRuns).values({ runType: type, triggeredBy: opts.userId ?? null }).returning();
   running = run.id;
-  // Runs in the background; the caller gets the run id to follow.
-  void executeRun(run.id, type, opts).finally(() => {
-    running = null;
-  });
+  // Runs in the background; the caller gets the run id to follow. A failure that escapes the run (e.g. the
+  // database unreachable while saving its result) is logged, never left unhandled — that would stop the API.
+  // A run left RUNNING that way is closed by closeStaleRuns.
+  void executeRun(run.id, type, opts)
+    .catch((err) => console.error(`[expo] run ${run.id} failed: ${(err as Error).message}`))
+    .finally(() => {
+      running = null;
+    });
   return run.id;
 }
 

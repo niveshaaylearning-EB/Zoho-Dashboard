@@ -11,18 +11,13 @@ import { superviseEngine, type EngineHandle } from "./engineSupervisor.js";
  *    Distributor section check (routes/distributor.ts); its own login is switched off.
  *  - its screens (services/distributor/frontend), a Next.js build made for embedding — build it
  *    with `npm run build:embedded` in that folder after changing its code.
- * Data lives in services/distributor/data (SQLite database + uploaded/exported files), or
- * DISTRIBUTOR_DATA_DIR. It only starts once that holds its database: on a fresh server it waits for
- * the data import (routes/dataImport.ts) rather than creating an empty database of its own.
+ * All its data — every table and every stored file (uploads, exports, attachments) — is in the
+ * shared database (DATABASE_URL), schema hub_distributor. Nothing is kept on this machine's disk.
+ * (Its old SQLite database and files in services/distributor/data were copied in once, with
+ * backend/scripts/copy_sqlite_to_postgres.py, and are not used any more.)
  */
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../services/distributor");
-export const DISTRIBUTOR_DATA = env.DISTRIBUTOR_DATA_DIR || path.join(ROOT, "data");
-const DATA = DISTRIBUTOR_DATA;
 let handles: EngineHandle[] = [];
-
-export function distributorHasData(): boolean {
-  return fs.existsSync(path.join(DISTRIBUTOR_DATA, "distributor.db"));
-}
 
 function findServerJs(dir: string): string | null {
   if (!fs.existsSync(dir)) return null;
@@ -49,7 +44,6 @@ export function startDistributorEngine() {
   if (!fs.existsSync(python)) return log(`not started: no Python environment at ${python}`);
   const serverJs = findServerJs(path.join(ROOT, "frontend", ".next", "standalone"));
   if (!serverJs) return log("screens not built yet — run `npm run build:embedded` in services/distributor/frontend");
-  if (!distributorHasData()) return log(`waiting for its data (no distributor.db in ${DISTRIBUTOR_DATA} yet) — use Import data`);
 
   log(`starting server on 127.0.0.1:${env.DISTRIBUTOR_API_PORT} and screens on 127.0.0.1:${env.DISTRIBUTOR_WEB_PORT}`);
   const api = superviseEngine({
@@ -61,8 +55,11 @@ export function startDistributorEngine() {
     envPrefix: "DISTRIBUTOR_ENV_",
     env: {
       TRUSTED_PROXY_SECRET: env.DISTRIBUTOR_SECRET,
-      DATABASE_URL: `sqlite:///${path.join(DATA, "distributor.db").split(path.sep).join("/")}`,
-      STORAGE_DIR: path.join(DATA, "storage"),
+      DATABASE_URL: env.DATABASE_URL,
+      DATABASE_SCHEMA: "hub_distributor",
+      DATABASE_CA_FILE: env.DATABASE_CA_FILE,
+      // The database server is shared (80 connections in all): 3 kept open, 2 more at a peak.
+      DATABASE_POOL_SIZE: "3",
       MAIN_APP_URL: `http://127.0.0.1:${env.PORT}`,
       INTERNAL_SECRET: env.INTERNAL_SECRET,
       // The shared key, so Distributor Claude use is billed and capped with everything else.

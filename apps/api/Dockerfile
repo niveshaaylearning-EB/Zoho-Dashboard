@@ -9,18 +9,15 @@
 # rebalance PDFs). The Playwright version must match the one in package-lock.json.
 FROM mcr.microsoft.com/playwright:v1.62.1-noble
 
-# Python for the engines, and PostgreSQL 18's psql for the one-time data import (Ubuntu's own
-# client is older and can't read a PostgreSQL 18 export), from PostgreSQL's official repository.
+# Python for the engines.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 python3-venv python3-pip ca-certificates curl gnupg \
- && install -d /usr/share/postgresql-common/pgdg \
- && curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
- && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
- && apt-get update \
- && apt-get install -y --no-install-recommends postgresql-client-18 \
+ && apt-get install -y --no-install-recommends python3 python3-venv python3-pip ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+
+# Amazon's public certificate list: every section checks the shared database's certificate with it.
+COPY certs certs
 
 # ---- API and its workspace packages ----
 COPY package.json package-lock.json ./
@@ -53,7 +50,6 @@ RUN cd services/distributor/frontend \
  && MAIN_APP_URL=$MAIN_APP_URL npm run build:embedded
 
 # ---- CRM engine: Python server + its screens (a static build the API serves at /crm-app) ----
-# Its data is in its own PostgreSQL database (CRM_ENV_DATABASE_URL), not on the /data volume.
 COPY services/crm services/crm
 RUN python3 -m venv services/crm/backend/.venv \
  && services/crm/backend/.venv/bin/pip install --no-cache-dir -r services/crm/backend/requirements.txt \
@@ -63,26 +59,24 @@ RUN python3 -m venv services/crm/backend/.venv \
  && rm -rf node_modules
 
 # ---- Jobs engine (PRIVATE TO ONE PERSON — apps/api/src/config/jobsOwner.ts): a Next.js app built
-# with basePath /jobs-app, run by the API on 127.0.0.1. Its database folder is on the /data volume.
+# with basePath /jobs-app, run by the API on 127.0.0.1.
 COPY services/jobs services/jobs
 RUN cd services/jobs \
  && npm ci --no-audit --no-fund \
  && NEXT_TELEMETRY_DISABLED=1 npm run build
 
+# No volume: every section keeps all its data in the shared PostgreSQL database (DATABASE_URL), each
+# in its own schema, so the container holds nothing that must survive a redeploy.
 ENV NODE_ENV=production \
-    EMAIL_TRACKER_DATA_DIR=/data/email-tracker \
-    DISTRIBUTOR_DATA_DIR=/data/distributor \
-    JOBS_ENV_PGLITE_DIR=/data/jobs/pglite \
+    DATABASE_CA_FILE=/app/certs/aws-rds-global-bundle.pem \
     AUTO_TUNNEL=false \
     TEMPLATE_SYNC_INTERVAL_MINUTES=0
 
 # Easypanel (and Docker) restart the service if the API stops answering.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3   CMD curl -fsS http://127.0.0.1:4000/health || exit 1
 
-# /data must be a persistent volume: the Email tracker's mailbox sign-in and history, the
-# Distributor's database and files, and Jobs' database (/data/jobs).
-VOLUME ["/data"]
 EXPOSE 4000 4001
 
-# Apply any new database migrations, then start the API (which starts the engines).
+# Apply any new database migrations (schema DATABASE_SCHEMA, default hub), then start the API
+# (which starts the engines; each migrates its own schema).
 CMD ["sh", "-c", "node packages/db/dist/migrate.js && node apps/api/dist/server.js"]

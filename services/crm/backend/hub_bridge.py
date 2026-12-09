@@ -93,8 +93,11 @@ class TeamBody(BaseModel):
 
 
 @router.post("/api/internal/team")
-def sync_team(body: TeamBody, x_internal_secret: Optional[str] = Header(None), session: Session = Depends(get_session)):
-    if not secret_ok(x_internal_secret):
+def sync_team(body: TeamBody, x_internal_secret: Optional[str] = Header(None),
+              x_user_email: Optional[str] = Header(None), session: Session = Depends(get_session)):
+    # Only the hub API's own team sync, never a request it forwards for a signed-in person (those
+    # always carry X-User-Email): the secret alone isn't enough, as the proxy adds it to every request.
+    if not secret_ok(x_internal_secret) or x_user_email is not None:
         raise HTTPException(status_code=404, detail="Not found")
     ensure_users_table(session)
     emails = []

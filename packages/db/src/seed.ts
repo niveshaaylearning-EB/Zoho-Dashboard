@@ -1,7 +1,20 @@
 import "dotenv/config";
+import crypto from "node:crypto";
 import bcrypt from "bcryptjs";
 import { db, pool } from "./client.js";
 import { users, clients, clientPortfolios, communicationTemplates } from "./schema.js";
+
+// Sample data for a NEW development database only: never into the shared database, which holds the
+// real clients and users.
+const dbHost = new URL(process.env.DATABASE_URL ?? "").hostname.replace(/^\[|\]$/g, "");
+if (!["localhost", "127.0.0.1", "::1"].includes(dbHost)) {
+  console.error("Refusing to seed: DATABASE_URL is not a database on this machine (the shared database holds live data).");
+  process.exit(1);
+}
+
+// Sign-in is by one-time code (email/WhatsApp). Passwords are not used: these are random values
+// nobody knows, kept only because the column is required.
+const unusablePassword = () => bcrypt.hash(crypto.randomBytes(32).toString("base64url"), 10);
 
 const GREEN_ENERGY_EMAIL_HTML = `
 <h2>Your {{portfolio_name}} portfolio has been rebalanced</h2>
@@ -17,7 +30,7 @@ async function main() {
     .insert(users)
     .values({
       email: "jay.chaudhari@niveshaay.com",
-      passwordHash: await bcrypt.hash("Markets@*123", 10),
+      passwordHash: await unusablePassword(),
       name: "Jay Chaudhari",
       role: "ADMIN",
     })
@@ -28,7 +41,7 @@ async function main() {
     .insert(users)
     .values({
       email: "approver@niveshaay.com",
-      passwordHash: await bcrypt.hash("ChangeMe123!", 10),
+      passwordHash: await unusablePassword(),
       name: "Approver User",
       role: "APPROVER",
     })

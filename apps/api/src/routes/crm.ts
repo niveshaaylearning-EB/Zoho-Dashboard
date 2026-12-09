@@ -5,6 +5,7 @@ import express, { Router, type Request, type Response } from "express";
 import { eq } from "drizzle-orm";
 import { db, users } from "@crm/db";
 import { asyncHandler } from "../lib/asyncHandler.js";
+import { decodedEnginePath } from "../lib/enginePath.js";
 import { CRM_DIST } from "../lib/crmEngine.js";
 import { env } from "../config/env.js";
 
@@ -19,8 +20,9 @@ import { env } from "../config/env.js";
 export const crmRouter = Router();
 
 // The CRM's own login, its WhatsApp webhook (token-based, for a public address) and the team sync
-// (this API only) are never reachable from a browser.
-const BLOCKED_API = [/^\/auth\/(send-otp|verify-otp)(\/|$)/, /^\/webhooks(\/|$)/, /^\/internal(\/|$)/];
+// (this API only) are never reachable from a browser. Checked against the path as the engine will
+// decode it (lib/enginePath.ts), so "%69nternal" can't walk round it.
+const BLOCKED_API = [/^\/auth\/(send-otp|verify-otp)(\/|$)/i, /^\/webhooks(\/|$)/i, /^\/internal(\/|$)/i];
 
 const PASS_REQUEST = ["content-type", "content-length", "accept", "accept-encoding"];
 const PASS_RESPONSE = ["content-type", "content-length", "content-encoding", "content-disposition", "cache-control", "etag", "last-modified", "vary"];
@@ -81,7 +83,8 @@ crmRouter.use(
   "/api",
   asyncHandler(async (req: Request, res: Response) => {
     const apiPath = req.path;
-    if (BLOCKED_API.some((re) => re.test(apiPath))) return res.status(404).json({ detail: "Not found" });
+    const decoded = decodedEnginePath(apiPath);
+    if (decoded === null || BLOCKED_API.some((re) => re.test(decoded))) return res.status(404).json({ detail: "Not found" });
     try {
       await syncCrmTeam();
     } catch {

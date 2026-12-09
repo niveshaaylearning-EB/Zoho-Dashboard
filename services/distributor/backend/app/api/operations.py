@@ -6,9 +6,9 @@ from pathlib import Path
 import pandas as pd
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from ..config import get_settings
 from ..db import get_db
@@ -27,8 +27,8 @@ from ..models import (
 )
 from ..schemas import ExportIn, JobCreate, JobOut
 from ..security import can_export, can_manage, can_review, current_user, require
-from ..services import amfi_import, audit, dedup, exporter, review, scoring, usage
-from ..services.ingest import RawContactPerson, RawProspect, ingest_prospect
+from ..services import amfi_import, audit, dedup, exporter, filestore, org_batch, review, scoring, usage
+from ..services.ingest import IngestCache, RawContactPerson, RawProspect, ingest_prospect
 from ..services.prospect_query import review_queue_condition
 
 router = APIRouter(prefix="/api")
@@ -168,23 +168,37 @@ async def import_amfi(file: UploadFile = File(...), mode: str = Form("directory"
         raise HTTPException(400, "mode must be 'directory' or 'suspended'")
     content = await _read_upload(file)
     overrides = json.loads(header_overrides) if header_overrides else None
-    (get_settings().upload_dir / f"amfi_{pd.Timestamp.utcnow():%Y%m%d_%H%M%S}_{Path(file.filename).name}").write_bytes(content)
-    # Heavy, synchronous work: run it off the event loop so the rest of the API stays responsive.
-    return await run_in_threadpool(_run_amfi_import, db, content, file.filename, user.id, mode, create_prospects, overrides, dry_run)
+    # Everything that talks to the database runs off the event loop (the upload itself can be 25 MB).
+    return await run_in_threadpool(_archive_and_import, db, content, file.filename, user.id, mode, create_prospects,
+                                   overrides, dry_run)
+
+
+def _archive_and_import(db: Session, content: bytes, filename: str, user_id: int, mode: str, create_prospects: bool,
+                        overrides: dict | None, dry_run: bool) -> dict:
+    # Keep the original upload (audit trail), committed before the import runs, as before.
+    name = filestore.safe_name(filename, "amfi_upload")
+    filestore.put(db, f"uploads/amfi_{pd.Timestamp.utcnow():%Y%m%d_%H%M%S}_{name}", content, name)
+    db.commit()
+    return _run_amfi_import(db, content, filename, user_id, mode, create_prospects, overrides, dry_run)
 
 
 def _run_amfi_import(db: Session, content: bytes, filename: str, user_id: int, mode: str, create_prospects: bool,
                      overrides: dict | None, dry_run: bool) -> dict:
-    summary = amfi_import.import_amfi_file(db, content, filename, user_id, mode, create_prospects, overrides, dry_run)
+    summary = amfi_import.import_amfi_file(db, content, filename, user_id, mode, create_prospects, overrides, dry_run,
+                                           commit_chunks=not dry_run)
     if not dry_run:
-        for oid in db.scalars(select(Organization.id).where(Organization.lead_score.is_(None), Organization.merged_into_id.is_(None))):
-            org = db.get(Organization, oid)
-            scoring.compute(db, org)
-            review.refresh_review_reasons(db, org)
+        db.commit()  # the import's audit row, before the pass below (which may fail on some other firm)
+        ids = db.scalars(select(Organization.id).where(Organization.lead_score.is_(None), Organization.merged_into_id.is_(None))
+                         .order_by(Organization.id)).all()
+        for orgs, batch in org_batch.batches(db, ids):  # a few queries per 200 firms, not ~12 per firm
+            for org in orgs:
+                scoring.compute(db, org, batch)
+                review.refresh_review_reasons(db, org, batch)
         db.commit()
     return summary
 
 
+IMPORT_CHUNK = 500  # rows per committed chunk of a prospect import
 IMPORT_COLUMNS = ["name", "website", "phone", "email", "address", "city", "state", "arn", "contact_person", "designation", "source_url"]
 
 
@@ -214,25 +228,51 @@ def _run_prospect_import(db: Session, content: bytes, filename: str, source: str
         raise HTTPException(400, f"Required columns: name, source_url. Template columns: {', '.join(IMPORT_COLUMNS)}")
     created = matched = 0
     errors = []
+    rps: list[RawProspect] = []
     for i, r in df.iterrows():
         if not r.get("name", "").strip():
             continue
         if not r.get("source_url", "").strip():
             errors.append(f"Row {i + 2}: source_url is required for provenance")
             continue
-        rp = RawProspect(
+        rps.append(RawProspect(
             name=r["name"].strip(), source_key=source, source_url=r["source_url"].strip(), website=r.get("website") or None,
             phones=[r["phone"]] if r.get("phone") else [], emails=[r["email"]] if r.get("email") else [],
             address=r.get("address") or None, city=r.get("city") or None, state=r.get("state") or None,
             claimed_arns=[r["arn"]] if r.get("arn") else [],
             persons=[RawContactPerson(r["contact_person"], r.get("designation") or None)] if r.get("contact_person") else [],
             excerpt=f"Imported from {filename} by {user.email}",
-        )
-        res = ingest_prospect(db, rp)
-        scoring.compute(db, res.organization)
-        review.refresh_review_reasons(db, res.organization)
-        created += res.created
-        matched += not res.created
+        ))
+    # 500 rows at a time: their lookups prefetched, their changes written with one flush (see IngestCache), the
+    # firms they touched scored and reviewed, and committed, so a long file does not hold one long transaction
+    # and every committed firm is complete. A firm on rows of two chunks is scored twice and ends up the same.
+    cache = IngestCache(db)
+    done = None  # (rows, created, matched) as of the last committed chunk
+    try:
+        for start in range(0, len(rps), IMPORT_CHUNK):
+            part = rps[start:start + IMPORT_CHUNK]
+            cache.prefetch(part)
+            touched = []
+            for rp in part:
+                res = ingest_prospect(db, rp, cache=cache)
+                touched.append(res.organization.id)
+                created += res.created
+                matched += not res.created
+            db.flush()
+            for orgs, batch in org_batch.batches(db, sorted(set(touched))):
+                for org in orgs:
+                    scoring.compute(db, org, batch)
+                    review.refresh_review_reasons(db, org, batch)
+            db.commit()
+            done = (start + len(part), created, matched)
+    except Exception as e:
+        if done is not None:
+            db.rollback()
+            audit.log(db, "import.prospects", user.id, "import", filename,
+                      {"created": done[1], "matched": done[2], "source": source, "partial": True, "rows_committed": done[0],
+                       "rows_total": len(rps), "error": f"{type(e).__name__}: {e}"[:300]})
+            db.commit()
+        raise
     audit.log(db, "import.prospects", user.id, "import", filename, {"created": created, "matched": matched, "source": source})
     db.commit()
     return {"rows": len(df), "created": created, "matched_existing": matched, "errors": errors[:100]}
@@ -245,7 +285,9 @@ def list_duplicates(status: str = "pending", limit: int = 100, db: Session = Dep
     cands = db.scalars(select(DuplicateCandidate).where(DuplicateCandidate.status == status)
                        .order_by(DuplicateCandidate.score.desc()).limit(min(limit, 500))).all()
     ids = {c.org_a_id for c in cands} | {c.org_b_id for c in cands}
-    orgs = {o.id: o for o in db.scalars(select(Organization).where(Organization.id.in_(ids)))}
+    # Contacts and locations in two batched queries, not two per firm (up to 1,000 firms on a page).
+    orgs = {o.id: o for o in db.scalars(select(Organization).where(Organization.id.in_(ids))
+                                        .options(selectinload(Organization.contacts), selectinload(Organization.locations)))}
 
     def brief(o: Organization) -> dict:
         return {"id": o.id, "prospect_code": o.prospect_code, "name": o.name, "city": o.city_name, "website": o.website,
@@ -330,12 +372,12 @@ def download_export(export_id: int, db: Session = Depends(get_db), user: User = 
     e = db.get(ExportJob, export_id) or _404("Export")
     if user.role == Role.RM and e.user_id != user.id:
         raise HTTPException(403, "Not your export")
-    path = Path(e.file_path or "")
-    if not path.is_file() or get_settings().export_dir.resolve() not in path.resolve().parents:
+    f = filestore.get(db, e.file_path) if (e.file_path or "").startswith("exports/") else None
+    if not f:
         raise HTTPException(404, "Export file no longer available")
     audit.log(db, "export.download", user.id, "export", e.id)
     db.commit()
-    return FileResponse(path, filename=path.name)
+    return filestore.download(f)
 
 
 @router.get("/reports/data-quality")
@@ -345,10 +387,10 @@ def data_quality(db: Session = Depends(get_db), _: User = Depends(current_user))
 
 @router.get("/reports/data-quality.xlsx")
 def data_quality_file(db: Session = Depends(get_db), user: User = Depends(can_export)):
-    path = exporter.data_quality_xlsx(db)
+    f = exporter.data_quality_xlsx(db)
     audit.log(db, "report.data_quality", user.id)
     db.commit()
-    return FileResponse(path, filename=path.name)
+    return filestore.download(f)
 
 
 def _404(what: str):

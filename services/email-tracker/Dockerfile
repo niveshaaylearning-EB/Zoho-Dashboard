@@ -14,7 +14,8 @@ COPY *.py base_request.json enrich_prompt.md ./
 COPY web ./web
 
 # Sign-in, sorter progress, the permanent email record and dashboard files live here:
-# mount a persistent volume at /data
+# mount a persistent volume at /data. (With DATABASE_URL set they are kept in the database instead,
+# and no volume is needed; for a remote database also provide the certificate list, DATABASE_CA_FILE.)
 VOLUME /data
 EXPOSE 8080
 HEALTHCHECK --interval=60s --timeout=5s --start-period=30s CMD python -c "import urllib.request,os;urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('PORT','8080')+'/health')"

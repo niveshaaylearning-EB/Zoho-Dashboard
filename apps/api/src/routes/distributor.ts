@@ -3,6 +3,7 @@ import { Router, type Request, type Response } from "express";
 import { eq } from "drizzle-orm";
 import { db, users } from "@crm/db";
 import { asyncHandler } from "../lib/asyncHandler.js";
+import { decodedEnginePath } from "../lib/enginePath.js";
 import { env } from "../config/env.js";
 
 /**
@@ -18,8 +19,9 @@ export const distributorRouter = Router();
 
 // The engine's own sign-in and access-request endpoints are replaced by this app's login and its
 // Access requests page; its public endpoints (unsubscribe links, attachment links for WhatsApp)
-// are not served through a signed-in route.
-const BLOCKED_API = [/^\/auth\/otp(\/|$)/, /^\/auth\/access-request/, /^\/auth\/whatsapp(\/|$)/, /^\/admin\/access-requests/, /^\/public(\/|$)/];
+// are not served through a signed-in route. Checked against the path as the engine will decode it
+// (lib/enginePath.ts), so "%70ublic" can't walk round it.
+const BLOCKED_API = [/^\/auth\/otp(\/|$)/i, /^\/auth\/access-request/i, /^\/auth\/whatsapp(\/|$)/i, /^\/admin\/access-requests/i, /^\/public(\/|$)/i];
 
 const PASS_REQUEST = ["content-type", "content-length", "accept"];
 const PASS_RESPONSE = ["content-type", "content-length", "content-encoding", "content-disposition", "cache-control", "etag", "last-modified", "location", "vary"];
@@ -59,7 +61,8 @@ distributorRouter.use(
   "/api",
   asyncHandler(async (req: Request, res: Response) => {
     const apiPath = req.path;
-    if (BLOCKED_API.some((re) => re.test(apiPath))) return res.status(404).json({ detail: "Not found" });
+    const decoded = decodedEnginePath(apiPath);
+    if (decoded === null || BLOCKED_API.some((re) => re.test(decoded))) return res.status(404).json({ detail: "Not found" });
     const [u] = await db.select({ name: users.name, phone: users.whatsappPhone }).from(users).where(eq(users.id, req.user!.id)).limit(1);
     const query = req.originalUrl.includes("?") ? req.originalUrl.slice(req.originalUrl.indexOf("?")) : "";
     forward(

@@ -1,5 +1,6 @@
 from celery import Celery
 from celery.schedules import crontab
+from celery.signals import beat_init, worker_init
 
 from ..config import get_settings
 
@@ -16,6 +17,16 @@ celery.conf.beat_schedule = {
 }
 
 
+@worker_init.connect
+@beat_init.connect
+def _refuse_with_postgresql(**_) -> None:
+    """A worker or beat on PostgreSQL would go past the engine's connection budget (see main.check_deployment)."""
+    from ..main import CELERY_REFUSED
+
+    if not get_settings().is_sqlite:
+        raise SystemExit(CELERY_REFUSED)
+
+
 @celery.task(name="niveshaay.run_job")
 def run_job_task(job_id: int) -> None:
     from .runner import run_job
@@ -25,19 +36,15 @@ def run_job_task(job_id: int) -> None:
 
 @celery.task(name="niveshaay.process_communications")
 def process_communications() -> dict:
-    from ..db import SessionLocal
     from ..services.communications import process_due
 
-    with SessionLocal() as db:
-        counts = process_due(db)
-        db.commit()
-        return counts
+    return process_due()  # its own connection; one pass at a time across workers (PostgreSQL advisory lock)
 
 
 @celery.task(name="niveshaay.scheduled_job")
 def scheduled_job(job_type: str, params: dict) -> None:
-    from ..db import SessionLocal
+    from ..db import BackgroundSessionLocal
     from .runner import create_job
 
-    with SessionLocal() as db:
+    with BackgroundSessionLocal() as db:
         create_job(db, job_type, {**params, "scheduled": True}, user_id=None)

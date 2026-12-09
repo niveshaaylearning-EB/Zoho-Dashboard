@@ -1,31 +1,33 @@
-"""Per-provider daily API request/cost accounting used for quotas and budget limits."""
+"""Per-provider daily API request/cost accounting used for quotas and budget limits.
+
+Several sessions spend at once (API requests, a job, the sender), so a spend is one atomic statement:
+INSERT ... ON CONFLICT (provider, day) DO UPDATE adding to the row, never a read-modify-write through an
+ORM object (two sessions would both insert the day's first row, or write back totals from a stale copy).
+Reads select the columns afresh for the same reason."""
 
 from datetime import date
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from ..models import ApiUsage
 
 
-def _row(db: Session, provider: str) -> ApiUsage:
-    today = date.today()
-    row = db.scalar(select(ApiUsage).where(ApiUsage.provider == provider, ApiUsage.day == today))
-    if row is None:
-        row = ApiUsage(provider=provider, day=today, requests=0, cost_usd=0.0)
-        db.add(row)
-        db.flush()
-    return row
-
-
 def record(db: Session, provider: str, requests: int = 1, cost_usd: float = 0.0) -> None:
-    row = _row(db, provider)
-    row.requests += requests
-    row.cost_usd += cost_usd
+    """Add to today's count for a provider (in the caller's transaction)."""
+    insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+    t = ApiUsage.__table__
+    stmt = insert(t).values(provider=provider, day=date.today(), requests=requests, cost_usd=cost_usd)
+    db.execute(stmt.on_conflict_do_update(index_elements=[t.c.provider, t.c.day],
+                                          set_={"requests": t.c.requests + stmt.excluded.requests,
+                                                "cost_usd": t.c.cost_usd + stmt.excluded.cost_usd}))
 
 
 def today(db: Session, provider: str) -> tuple[int, float]:
-    row = db.scalar(select(ApiUsage).where(ApiUsage.provider == provider, ApiUsage.day == date.today()))
+    row = db.execute(select(ApiUsage.requests, ApiUsage.cost_usd)
+                     .where(ApiUsage.provider == provider, ApiUsage.day == date.today())).first()
     return (row.requests, row.cost_usd) if row else (0, 0.0)
 
 

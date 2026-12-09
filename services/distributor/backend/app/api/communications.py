@@ -3,20 +3,20 @@
 import hmac
 import re
 from datetime import datetime, timezone
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from ..config import get_settings
 from ..db import get_db
 from ..enums import Role
 from ..models import CommEnrollment, CommMessage, CommStep, CommTrack, Organization, User
 from ..security import can_edit_pipeline, can_manage, current_user
-from ..services import audit
+from ..services import audit, filestore
 from ..services import communications as comm
 from ..services.prospect_query import load_options
 
@@ -100,7 +100,8 @@ def list_tracks(db: Session = Depends(get_db), _: User = Depends(current_user)):
                                                .group_by(CommEnrollment.track_id, CommEnrollment.status))}
     msg = {(t, s): n for t, s, n in db.execute(select(CommMessage.track_id, CommMessage.status, func.count())
                                                .group_by(CommMessage.track_id, CommMessage.status))}
-    return [_track_out(t, enr, msg) for t in db.scalars(select(CommTrack).order_by(CommTrack.sort_order, CommTrack.id))]
+    tracks = db.scalars(select(CommTrack).order_by(CommTrack.sort_order, CommTrack.id).options(selectinload(CommTrack.steps)))
+    return [_track_out(t, enr, msg) for t in tracks]
 
 
 @router.put("/comm/tracks/{track_id}")
@@ -153,19 +154,21 @@ def delete_step(step_id: int, db: Session = Depends(get_db), user: User = Depend
 
 @router.post("/comm/steps/{step_id}/attachment")
 async def upload_attachment(step_id: int, file: UploadFile = File(...), db: Session = Depends(get_db), user: User = Depends(can_manage)):
-    step = db.get(CommStep, step_id)
-    if not step:
-        raise HTTPException(404, "Step not found")
     content = await file.read()
     if len(content) > 15 * 1024 * 1024:
         raise HTTPException(413, "Attachment must be under 15 MB")
-    folder = get_settings().storage_dir / "comm_attachments"
-    folder.mkdir(parents=True, exist_ok=True)
     safe = re.sub(r"[^\w.\- ]", "_", file.filename or "attachment")[:150]
-    path = folder / f"step{step.id}_{datetime.now(timezone.utc):%Y%m%d%H%M%S}_{safe}"
-    path.write_bytes(content)
-    step.attachment_path, step.attachment_name = str(path), safe
-    audit.log(db, "comm.attachment", user.id, "step", step.id, {"file": safe})
+    # The database work (up to 15 MB sent to it) runs off the event loop, so other requests are not held up.
+    return await run_in_threadpool(_store_attachment, db, step_id, content, safe, user.id)
+
+
+def _store_attachment(db: Session, step_id: int, content: bytes, safe: str, user_id: int) -> dict:
+    step = db.get(CommStep, step_id)
+    if not step:
+        raise HTTPException(404, "Step not found")
+    key = filestore.put(db, f"comm_attachments/step{step.id}_{datetime.now(timezone.utc):%Y%m%d%H%M%S}_{safe}", content, safe)
+    step.attachment_path, step.attachment_name = key, safe
+    audit.log(db, "comm.attachment", user_id, "step", step.id, {"file": safe})
     db.commit()
     return _step_out(step)
 
@@ -187,7 +190,9 @@ def track_enrollments(track_id: int, status: str | None = None, page: int = Quer
     if status:
         q = q.where(CommEnrollment.status == status)
     total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
-    items = db.scalars(q.order_by(CommEnrollment.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
+    # Each row's firm and its contacts (for the recipients) in two batched queries, not two per row.
+    items = db.scalars(q.order_by(CommEnrollment.id.desc()).offset((page - 1) * page_size).limit(page_size)
+                       .options(selectinload(CommEnrollment.organization).selectinload(Organization.contacts))).all()
     out = []
     for e in items:
         rc = comm.recipients(e.organization)
@@ -258,10 +263,23 @@ def enroll(body: EnrollIn, db: Session = Depends(get_db), user: User = Depends(c
             errors[oid] = str(e)
     db.commit()
     if enrolled:
-        # Send the immediate steps straight away rather than waiting for the next scheduler tick.
-        comm.process_due(db, limit=enrolled)
-        db.commit()
+        # Send the immediate steps straight away rather than waiting for the next scheduler tick: in the
+        # background, on the sender's own connection and under its one-pass-at-a-time lock, not in this request.
+        db.close()
+        result = _background_pass(limit=500)
+        return {"enrolled": enrolled, "errors": errors, "sending": result.pop("sending"), "pass": result or None}
     return {"enrolled": enrolled, "errors": errors}
+
+
+def _background_pass(limit: int) -> dict:
+    """Start a sending pass in the background and answer at once with sending=True (the messages show up in the
+    log as they go out). comm.REQUEST_WAIT > 0 waits that long for the pass and returns its counts if it ended."""
+    t = comm.start_pass(limit=limit)
+    if comm.REQUEST_WAIT > 0:
+        t.join(comm.REQUEST_WAIT)
+        if not t.is_alive() and t.result is not None:
+            return {**t.result, "sending": False}
+    return {"sending": True}
 
 
 @router.post("/comm/enrollments/{enrollment_id}/stop")
@@ -294,10 +312,8 @@ def messages(track_id: int | None = None, organization_id: int | None = None, st
 
 
 @router.post("/comm/process-now")
-def process_now(db: Session = Depends(get_db), _: User = Depends(can_manage)):
-    counts = comm.process_due(db, limit=500)
-    db.commit()
-    return counts
+def process_now(_: User = Depends(can_manage)):
+    return _background_pass(limit=500)
 
 
 @router.post("/comm/tracks/{track_id}/send-now")
@@ -356,7 +372,9 @@ def public_unsubscribe(e: str, t: str, db: Session = Depends(get_db)):
 def public_comm_file(step_id: int, t: str, db: Session = Depends(get_db)):
     """Signed link DoubleTick uses to fetch a step's attachment (e.g. the factsheet PDF) for a template header."""
     step = db.get(CommStep, step_id)
-    if not step or not hmac.compare_digest(comm.attachment_token(step_id), t) or not step.attachment_path \
-            or not Path(step.attachment_path).is_file():
+    if not step or not hmac.compare_digest(comm.attachment_token(step_id), t):
         raise HTTPException(404, "Not found")
-    return FileResponse(step.attachment_path, filename=step.attachment_name or Path(step.attachment_path).name)
+    f = filestore.get(db, step.attachment_path)
+    if not f:
+        raise HTTPException(404, "Not found")
+    return filestore.download(f, step.attachment_name or f.name)

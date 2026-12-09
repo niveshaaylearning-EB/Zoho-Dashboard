@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -32,7 +33,8 @@ describe("database pipeline", () => {
   it("migrates and seeds defaults once", async () => {
     const profile = await db.select().from(schema.candidateProfile);
     expect(profile).toHaveLength(1);
-    expect(profile[0].experienceYears).toBe(6);
+    expect(profile[0].experienceYears).toBe(0); // the profile is filled in from Settings, never shipped in code
+    expect(profile[0].fullName).toBe("");
     const companies = await db.select().from(schema.companies);
     expect(companies.length).toBe(43); // 29 Indian targets, Paytm's group board, 13 international product companies
     const sources = await db.select().from(schema.jobSources);
@@ -76,6 +78,10 @@ describe("database pipeline", () => {
   it("scores with rules when AI is not configured and notifies high matches once", async () => {
     const { analyzeJobs } = await import("@/lib/matching");
     const { notifyForJobs } = await import("@/lib/notify");
+    // A filled-in profile, as after the owner completes Settings (fictional person).
+    const { TEST_PROFILE, TEST_PREFERENCES } = await import("./fixtures/profile");
+    await db.update(schema.candidateProfile).set(TEST_PROFILE).where(eq(schema.candidateProfile.id, 1));
+    await db.update(schema.searchPreferences).set(TEST_PREFERENCES).where(eq(schema.searchPreferences.id, 1));
     const ids = (await db.select({ id: schema.jobs.id }).from(schema.jobs)).map((r) => r.id);
     const out = await analyzeJobs(ids);
     expect(out.analyzedAi).toBe(0);
@@ -83,6 +89,14 @@ describe("database pipeline", () => {
     const [m] = await db.select().from(schema.jobMatches);
     expect(m.method).toBe("rules");
     expect(m.score).toBeGreaterThanOrEqual(70);
+    const [job] = await db.select().from(schema.jobs).where(eq(schema.jobs.id, ids[0]));
+    expect(job.categoryKey).not.toBeNull();
+    // Re-scoring (e.g. after a profile edit) updates the match in place: still one row per job, same score.
+    const again = await analyzeJobs(ids);
+    expect(again.analyzedRules).toBe(1);
+    const matches = await db.select().from(schema.jobMatches);
+    expect(matches).toHaveLength(1);
+    expect(matches[0].score).toBe(m.score);
     const n1 = await notifyForJobs(ids);
     const n2 = await notifyForJobs(ids);
     expect(n1 + n2).toBeLessThanOrEqual(1);

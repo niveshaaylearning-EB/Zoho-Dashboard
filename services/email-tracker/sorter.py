@@ -13,10 +13,12 @@ Settings come from environment variables (or a .env file next to this script):
   ANTHROPIC_API_KEY         Claude API key
   START_FROM                optional ISO time for the very first run
   DATA_DIR                  where progress, the sign-in and the sort log are kept (default ./data)
+  DATABASE_URL              keep them in the shared database instead (see datastore.py)
   INTERVAL_MINUTES          how often to check in --loop mode (default 5)
 
 Usage:
   python sorter.py --login                    sign in once as the mailbox (shows a code)
+  python sorter.py --login --hub              the same, for the engine the Niveshaay app runs (its database)
   python sorter.py --loop                     keep running, check every INTERVAL_MINUTES
   python sorter.py                            one pass, then exit
   python sorter.py --dry-run --since 2026-11-04T00:00:00Z --max 10
@@ -33,6 +35,7 @@ from pathlib import Path
 
 import anthropic
 
+import datastore
 import shared_budget
 import msal
 import requests
@@ -64,11 +67,11 @@ log = logging.getLogger("inbox_sorter")
 # ---------- progress store ----------
 
 class Store:
-    """Progress (state.json) and a monthly sort log, kept in DATA_DIR (a persistent volume)."""
+    """Progress (state.json) and a monthly sort log, kept in DATA_DIR (a persistent volume) or the database."""
 
     def __init__(self, dry_run=False):
         self.dry_run = dry_run
-        self.dir = Path(os.environ.get("DATA_DIR", HERE / "data"))
+        self.dir = datastore.data_root()
         self.dir.mkdir(parents=True, exist_ok=True)
 
     def load_state(self):
@@ -80,10 +83,8 @@ class Store:
     def save_state(self, state):
         if self.dry_run:
             return
-        # Write then rename, so a crash mid-write never leaves a broken file
-        tmp = self.dir / "state.json.tmp"
-        tmp.write_text(json.dumps(state), encoding="utf-8")
-        tmp.replace(self.dir / "state.json")
+        # Write then rename (one transaction in the database), so a crash never leaves a broken file
+        datastore.write_atomic(self.dir / "state.json", json.dumps(state), tmp=self.dir / "state.json.tmp")
 
     def append_log(self, row):
         line = json.dumps(row, ensure_ascii=False) + "\n"
@@ -118,10 +119,12 @@ class Mailbox:
                 os.environ["CLIENT_ID"], authority=authority, client_credential=os.environ["CLIENT_SECRET"])
             self.base = f"{GRAPH}/users/{self.address}"
         else:
-            self.cache_path = Path(os.environ.get("DATA_DIR", HERE / "data")) / "signin_cache.bin"
+            # In the database the sign-in is stored encrypted (datastore.save_signin_cache)
+            self.cache_path = datastore.data_root() / datastore.SIGNIN_CACHE
             self.cache = msal.SerializableTokenCache()
-            if self.cache_path.exists():
-                self.cache.deserialize(self.cache_path.read_text())
+            saved = datastore.load_signin_cache(self.cache_path)
+            if saved:
+                self.cache.deserialize(saved)
             self.app = msal.PublicClientApplication(
                 os.environ["CLIENT_ID"], authority=authority, token_cache=self.cache)
             self.base = f"{GRAPH}/me"
@@ -129,12 +132,7 @@ class Mailbox:
 
     def _save_cache(self):
         if self.cache.has_state_changed:
-            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-            self.cache_path.write_text(self.cache.serialize())
-            try:
-                self.cache_path.chmod(0o600)
-            except OSError:
-                pass
+            datastore.save_signin_cache(self.cache_path, self.cache.serialize())
 
     def _token(self):
         if self.app_only:
@@ -144,7 +142,8 @@ class Mailbox:
             token = self.app.acquire_token_silent(DELEGATED_SCOPES, account=accounts[0]) if accounts else None
             self._save_cache()
             if not token:
-                raise NeedsLogin("Not signed in, or the sign-in expired: run `python sorter.py --login`")
+                how = "python sorter.py --login --hub" if datastore.db_mode() else "python sorter.py --login"
+                raise NeedsLogin(f"Not signed in, or the sign-in expired: run `{how}`")
         if "access_token" not in token:
             raise RuntimeError(f"Sign-in failed: {token.get('error')}: {token.get('error_description')}")
         return token["access_token"]
@@ -260,6 +259,18 @@ def over_budget(spend):
 
 # ---------- main loop ----------
 
+def _after_copy(write, *args):
+    """A progress write right after an email was copied (the database is remote): retry for about a minute
+    through a network blip, so a short outage doesn't make the next run copy and classify the same email again."""
+    for wait in (5, 15, 40):
+        try:
+            return write(*args)
+        except Exception as exc:  # noqa: BLE001 - any database/network error; the last try raises
+            log.warning("Saving progress failed (%s); trying again in %ss", exc, wait)
+            time.sleep(wait)
+    return write(*args)
+
+
 def run(dry_run=False, since=None, max_messages=None):
     max_messages = max_messages or int(os.environ.get("MAX_PER_RUN", "40"))
     store = Store(dry_run)
@@ -272,6 +283,8 @@ def run(dry_run=False, since=None, max_messages=None):
     elif state.get("checkpoint"):
         checkpoint = datetime.fromisoformat(state["checkpoint"])
     else:
+        if not dry_run:
+            datastore.check_may_start_fresh("Inbox sorter")
         start = os.environ.get("START_FROM")
         checkpoint = datetime.fromisoformat(start.replace("Z", "+00:00")) if start else datetime.now(timezone.utc)
 
@@ -309,7 +322,7 @@ def run(dry_run=False, since=None, max_messages=None):
             result = {"label": "QUERY", "confidence": "low", "reason": f"Not classified: {limit}"}
             if not dry_run:
                 mailbox.copy(mid, folders["QUERY"], flag=True)
-            store.append_log({**row, **result, "sorted_at": datetime.now(timezone.utc).isoformat()})
+            _after_copy(store.append_log, {**row, **result, "sorted_at": datetime.now(timezone.utc).isoformat()})
             counts["QUERY"] += 1
         else:
             try:
@@ -328,7 +341,7 @@ def run(dry_run=False, since=None, max_messages=None):
             low = result["confidence"] == "low"
             if not dry_run:
                 mailbox.copy(mid, folders[result["label"]], flag=low)
-            store.append_log({**row, **result, "sorted_at": datetime.now(timezone.utc).isoformat()})
+            _after_copy(store.append_log, {**row, **result, "sorted_at": datetime.now(timezone.utc).isoformat()})
             counts[result["label"]] += 1
             attempts.pop(mid, None)
 
@@ -337,7 +350,7 @@ def run(dry_run=False, since=None, max_messages=None):
         cutoff = (checkpoint - OVERLAP - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         done = {k: v for k, v in done.items() if v >= cutoff}
         state.update(checkpoint=checkpoint.isoformat(), done=done, attempts=attempts, folders=folders, spend=spend)
-        store.save_state(state)
+        _after_copy(store.save_state, state)
 
     state["last_run"] = datetime.now(timezone.utc).isoformat()
     state["spend"] = spend
@@ -357,8 +370,8 @@ def loop():
             # A full batch means more are waiting (catching up after a gap): go again straight away
             if sum(counts.values()) >= int(os.environ.get("MAX_PER_RUN", "40")):
                 continue
-        except NeedsLogin as exc:
-            # Nothing can be done (and nothing is spent) until someone signs in again
+        except (NeedsLogin, datastore.NotImported) as exc:
+            # Nothing can be done (and nothing is spent) until someone signs in again / imports the data
             log.error("%s. Checking again in 30 min.", exc)
             time.sleep(1800)
             continue
@@ -388,7 +401,11 @@ if __name__ == "__main__":
     p.add_argument("--dry-run", action="store_true", help="classify and print only; copy nothing, save nothing")
     p.add_argument("--since", help="ISO time to start from instead of the saved checkpoint")
     p.add_argument("--max", type=int, help="most emails to handle in this run")
+    p.add_argument("--hub", action="store_true",
+                   help="use the settings the Niveshaay app gives this engine (its database and secret)")
     a = p.parse_args()
+    if a.hub:
+        datastore.apply_hub_settings()
     if a.login:
         Mailbox().login()
     elif a.loop:

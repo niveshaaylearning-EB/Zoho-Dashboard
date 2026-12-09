@@ -1,13 +1,12 @@
 """Excel/CSV exports with source attribution and verification timestamps, plus a data-quality report."""
 
+import io
 from datetime import datetime, timezone
-from pathlib import Path
 
 import pandas as pd
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..config import get_settings
 from ..enums import ArnStatus, ContactStatus, Priority, ReviewStatus
 from ..models import (
     BusinessContact,
@@ -16,8 +15,9 @@ from ..models import (
     ExportJob,
     Organization,
     SourceEvidence,
+    StoredFile,
 )
-from . import audit, governance
+from . import audit, filestore, governance
 from .prospect_query import ProspectFilters, build_query, load_options, name_sources, review_queue_condition, to_row
 
 EXPORT_TYPES = {
@@ -98,11 +98,12 @@ def run_export(db: Session, params: dict, user_id: int) -> ExportJob:
 
     fmt = params.get("file_format", "xlsx")
     stamp = generated.strftime("%Y%m%d_%H%M%S")
-    path: Path = get_settings().export_dir / f"prospects_{params.get('export_type', 'all')}_{stamp}.{fmt}"
+    name = f"prospects_{params.get('export_type', 'all')}_{stamp}.{fmt}"
+    buf = io.BytesIO()
     if fmt == "csv":
-        df.to_csv(path, index=False, encoding="utf-8-sig")
+        df.to_csv(buf, index=False, encoding="utf-8-sig")
     else:
-        with pd.ExcelWriter(path, engine="openpyxl") as xw:
+        with pd.ExcelWriter(buf, engine="openpyxl") as xw:
             df.to_excel(xw, sheet_name="Prospects", index=False)
             _evidence_sheet(db, [r.id for r in data]).to_excel(xw, sheet_name="Source Evidence", index=False)
             pd.DataFrame([
@@ -115,10 +116,11 @@ def run_export(db: Session, params: dict, user_id: int) -> ExportJob:
             for ws in xw.book.worksheets:
                 for col in ws.columns:
                     ws.column_dimensions[col[0].column_letter].width = min(45, max(12, max(len(str(c.value or "")) for c in col[:50]) + 2))
+    key = filestore.put(db, f"exports/{name}", buf.getvalue(), name)
     job = ExportJob(user_id=user_id, export_type=params.get("export_type", "all"), file_format=fmt, filters=params,
-                    row_count=len(df), file_path=str(path))
+                    row_count=len(df), file_path=key)
     db.add(job)
-    audit.log(db, "export.create", user_id, "export", None, {"params": params, "rows": len(df), "file": path.name})
+    audit.log(db, "export.create", user_id, "export", None, {"params": params, "rows": len(df), "file": name})
     db.flush()
     return job
 
@@ -168,11 +170,13 @@ def data_quality_report(db: Session) -> dict:
     }
 
 
-def data_quality_xlsx(db: Session) -> Path:
+def data_quality_xlsx(db: Session) -> StoredFile:
+    """The data-quality report as an Excel file, kept with the exports (as the folder copy was before)."""
     rep = data_quality_report(db)
-    path = get_settings().export_dir / f"data_quality_{datetime.now(timezone.utc):%Y%m%d_%H%M%S}.xlsx"
-    with pd.ExcelWriter(path, engine="openpyxl") as xw:
+    name = f"data_quality_{datetime.now(timezone.utc):%Y%m%d_%H%M%S}.xlsx"
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as xw:
         pd.DataFrame(rep["metrics"]).to_excel(xw, sheet_name="Metrics", index=False)
         pd.DataFrame([{k: v for k, v in rep.items() if k != "metrics"}]).T.reset_index().rename(
             columns={"index": "Item", 0: "Value"}).to_excel(xw, sheet_name="Other", index=False)
-    return path
+    return filestore.get(db, filestore.put(db, f"exports/{name}", buf.getvalue(), name))

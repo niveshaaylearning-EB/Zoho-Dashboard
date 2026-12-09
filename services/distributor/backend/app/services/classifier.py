@@ -18,6 +18,7 @@ from ..config import get_settings
 from ..enums import DistributorCategory, Product
 from ..models import Organization, ProductSpecialization, SourceEvidence
 from . import shared_budget, usage
+from .org_batch import OrgBatch, load_evidence
 
 CategoryLit = Literal[
     "AMFI-registered Mutual Fund Distributor", "Independent Financial Advisor", "Wealth Management Company",
@@ -35,7 +36,7 @@ class ProductClaim(BaseModel):
 class Classification(BaseModel):
     categories: list[CategoryLit]
     products: list[ProductClaim]
-    business_model: str = Field(description="One sentence on how the firm earns money / serves clients, from the text only")
+    business_model: str = Field(description="One sentence (under 300 characters) on how the firm earns money / serves clients, from the text only")
     activity_status: Literal["active", "likely_active", "inactive", "unknown"]
     activity_evidence: str
     relevance: Literal["high", "medium", "low"]
@@ -79,7 +80,7 @@ def _quote_supported(quote: str, corpus: str) -> bool:
     return q in c or fuzz.partial_ratio(q, c) >= 90
 
 
-def classify_with_claude(db: Session, org: Organization) -> bool:
+def classify_with_claude(db: Session, org: Organization, batch: OrgBatch | None = None) -> bool:
     s = get_settings()
     if not s.anthropic_api_key:
         return False
@@ -112,12 +113,12 @@ def classify_with_claude(db: Session, org: Organization) -> bool:
     _apply(db, org, method="ai", categories=list(result.categories), source_url=source_url,
            products={p.product: p.evidence_quote for p in products}, business_model=result.business_model,
            activity=result.activity_status, relevance=result.relevance,
-           relevance_reason=f"{result.relevance_reason} (activity: {result.activity_evidence})"[:2000])
+           relevance_reason=f"{result.relevance_reason} (activity: {result.activity_evidence})"[:2000], flush=batch is None)
     return True
 
 
-def classify_with_rules(db: Session, org: Organization) -> None:
-    evidence = list(db.scalars(select(SourceEvidence).where(SourceEvidence.organization_id == org.id)))
+def classify_with_rules(db: Session, org: Organization, batch: OrgBatch | None = None) -> None:
+    evidence = batch.evidence(org.id) if batch is not None else load_evidence(db, org.id)
     products: dict[str, str] = {}
     source_url = org.website
     for e in evidence:
@@ -161,11 +162,12 @@ def classify_with_rules(db: Session, org: Organization) -> None:
         activity = "unknown"
     _apply(db, org, method="rules", categories=cats, products=products, source_url=source_url,
            business_model=None, activity=activity, relevance=relevance,
-           relevance_reason=f"Rules: products={sorted(products) or 'none'}, ARN claim={has_arn}")
+           relevance_reason=f"Rules: products={sorted(products) or 'none'}, ARN claim={has_arn}", flush=batch is None)
 
 
 def _apply(db: Session, org: Organization, method: str, categories: list[str], products: dict[str, str],
-           source_url: str | None, business_model: str | None, activity: str, relevance: str, relevance_reason: str) -> None:
+           source_url: str | None, business_model: str | None, activity: str, relevance: str, relevance_reason: str,
+           flush: bool = True) -> None:
     # Keep categories already confirmed by official data (e.g. MFD from an AMFI import).
     keep = [c for c in (org.categories or []) if c == DistributorCategory.MFD and org.registrations]
     cats = list(dict.fromkeys([*keep, *categories]))
@@ -173,7 +175,7 @@ def _apply(db: Session, org: Organization, method: str, categories: list[str], p
         cats.remove(DistributorCategory.UNCLASSIFIED)
     org.categories = cats
     org.category = cats[0] if cats else DistributorCategory.UNCLASSIFIED
-    org.business_model = business_model or org.business_model
+    org.business_model = (business_model or org.business_model or "")[:300] or None  # the column is String(300)
     org.activity_status = activity
     org.relevance = relevance
     org.relevance_reason = relevance_reason
@@ -188,18 +190,20 @@ def _apply(db: Session, org: Organization, method: str, categories: list[str], p
                                                       evidence=quote[:1000], source_url=source_url, method=method))
         elif p.method != "manual":
             p.evidence, p.source_url, p.method = quote[:1000], source_url, method
-    db.flush()
+    if flush:  # in a batch job the job's commit writes it
+        db.flush()
 
 
-def classify(db: Session, org: Organization, use_ai: bool = True) -> str:
+def classify(db: Session, org: Organization, use_ai: bool = True, batch: OrgBatch | None = None) -> str:
+    """With a batch (the batch jobs) the rules read the firm's evidence from it and nothing is flushed here."""
     if use_ai:
         try:
-            if classify_with_claude(db, org):
+            if classify_with_claude(db, org, batch):
                 return "ai"
         except anthropic.APIStatusError as e:
             if e.status_code < 500 and e.status_code != 429:
                 raise
         except anthropic.APIConnectionError:
             pass
-    classify_with_rules(db, org)
+    classify_with_rules(db, org, batch)
     return "rules"

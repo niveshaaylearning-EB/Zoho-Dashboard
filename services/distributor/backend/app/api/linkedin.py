@@ -96,6 +96,7 @@ def status(db: Session = Depends(get_db), _: User = Depends(current_user)):
         "budget_error": None,
     }
     if out["configured"]:
+        db.commit()  # no connection held during the account read
         try:
             out["budget"] = apify_linkedin.get_client().budget()  # an account read; Apify doesn't charge for it
         except Exception as e:  # noqa: BLE001 — show the page anyway
@@ -123,12 +124,11 @@ def find_company(org_id: int, db: Session = Depends(get_db), user: User = Depend
     org = _org(db, org_id)
     client = _ready(db)
     with _Hold(org.id):
-        prev = (org.linkedin_url, org.linkedin_company_id, org.linkedin_status)
-        org.linkedin_url = org.linkedin_company_id = org.linkedin_status = None
         try:
-            status_, cost = lp.find_company(db, org, client)
+            # Commits before the Apify run and the Claude call (idle), so the request holds no database
+            # connection or lock while they run; the firm's page changes only once the search has answered.
+            status_, cost = lp.find_company(db, org, client, idle=db.commit)
         except ApifyError as e:
-            org.linkedin_url, org.linkedin_company_id, org.linkedin_status = prev
             raise _apify_failed(db, user, org, "linkedin.find_company", e) from e
         audit.log(db, "linkedin.find_company", user.id, "organization", org.id,
                   {"status": status_, "url": org.linkedin_url, "cost_usd": round(cost, 4)})
@@ -149,7 +149,7 @@ def find_people(org_id: int, body: PeopleIn, db: Session = Depends(get_db), user
     groups = lp.clean_groups(body.groups)
     with _Hold(org.id):
         try:
-            res = lp.fetch_people(db, org, client, groups, body.max_people)
+            res = lp.fetch_people(db, org, client, groups, body.max_people, idle=db.commit)
         except ApifyError as e:
             raise _apify_failed(db, user, org, "linkedin.people", e) from e
         audit.log(db, "linkedin.people", user.id, "organization", org.id,

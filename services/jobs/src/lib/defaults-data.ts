@@ -6,54 +6,17 @@ import type { NotificationPrefs, ScoringWeights, WorkHistoryItem } from "@/db/sc
  * This is configuration (your profile and search intent), not job data.
  */
 
+// Filled in from Settings -> Profile on first use (kept in the database, never in code).
 export const DEFAULT_PROFILE = {
   fullName: "",
-  headline: "Financial Operations & Wealth Management Team Leader",
-  experienceYears: 6,
-  education: "Bachelor of Computer Applications (BCA)",
-  summary:
-    "6+ years in financial services across equity dealing, wealth management and broking operations. Led wealth-management teams, managed client servicing, onboarding, KYC/AML compliance, CRM and marketing automation (Salesforce Marketing Cloud, Zoho), and MIS reporting.",
-  workHistory: [
-    {
-      title: "Team Leader – Wealth Department",
-      company: "Jainam Broking Pvt. Ltd.",
-      highlights: [],
-    },
-    {
-      title: "Team Leader – Wealth Management",
-      company: "N2 Markets",
-      highlights: [],
-    },
-    {
-      title: "Equity Dealer",
-      company: "Infinity Financial Services",
-      highlights: [],
-    },
-  ] satisfies WorkHistoryItem[],
-  skills: [
-    "Financial Operations Management",
-    "Wealth Management Operations",
-    "Equity & Derivatives Trading",
-    "Mutual Fund and PMS Operations",
-    "Client Relationship Management",
-    "Customer Support Management",
-    "CRM Management",
-    "Salesforce Marketing Cloud (SFMC)",
-    "Zoho CRM",
-    "Zoho Marketing Automation",
-    "Team Leadership",
-    "MIS & Reporting",
-    "KYC and AML Compliance",
-    "Client Onboarding",
-    "Business Development Support",
-    "Sales Operations",
-    "Process Improvement",
-    "Financial Product Sales",
-    "Operational Reporting",
-    "Excel and Microsoft Office",
-  ],
-  certifications: ["NISM AML/KYC and Customer Due Diligence", "NISM Series XXV-A"],
-  industries: ["Financial Services", "Wealth Management", "Stock Broking", "Equity Markets"],
+  headline: "",
+  experienceYears: 0,
+  education: "",
+  summary: "",
+  workHistory: [] as WorkHistoryItem[],
+  skills: [] as string[],
+  certifications: [] as string[],
+  industries: [] as string[],
   noticePeriod: "",
   openToRelocation: false,
 };
@@ -81,13 +44,14 @@ export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   interviewLeadHours: 24,
 };
 
+// Salary figures are set in Settings (0 = not set yet).
 export const DEFAULT_PREFERENCES = {
-  minMonthlySalary: 60000,
-  idealMonthlyMin: 80000,
-  idealMonthlyMax: 100000,
-  preferredLpaMin: 12,
-  preferredLpaMax: 15,
-  highPayingLpa: 15,
+  minMonthlySalary: 0,
+  idealMonthlyMin: 0,
+  idealMonthlyMax: 0,
+  preferredLpaMin: 0,
+  preferredLpaMax: 0,
+  highPayingLpa: 0,
   experienceMin: 5,
   experienceMax: 10,
   employmentTypes: ["full-time"],

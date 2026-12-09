@@ -2,7 +2,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { ConnectorContext, RawJob } from "@/lib/sources/types";
 import { detectWorkMode, locationStatementRegion, openRemoteRegion, parseLocation, regionFromPlaces, titleExcludesIndia } from "@/lib/parse/job-fields";
 import { ruleMatch } from "@/lib/matching/rules";
-import { DEFAULT_CATEGORIES, DEFAULT_PREFERENCES, DEFAULT_PROFILE } from "@/lib/defaults-data";
+import { DEFAULT_CATEGORIES } from "@/lib/defaults-data";
+import { TEST_PREFERENCES as DEFAULT_PREFERENCES, TEST_PROFILE as DEFAULT_PROFILE } from "./fixtures/profile";
 
 // International remote discovery: eligibility parsing, the remote-board connectors and the Oracle careers reader,
 // with the network stubbed. Every payload below follows the provider's documented shape and is a test fixture only.
@@ -640,7 +641,7 @@ describe("matching international remote roles", () => {
       DEFAULT_CATEGORIES,
     );
     expect(m.salaryAssessment).toBe(
-      "Advertised range reaches your preferred ₹12 LPA+. Converted from USD 30,000–40,000/yr (≈₹92.50/USD, ECB 2026-12-01).",
+      "Advertised range reaches your preferred ₹10 LPA+. Converted from USD 30,000–40,000/yr (≈₹92.50/USD, ECB 2026-12-01).",
     );
   });
 });

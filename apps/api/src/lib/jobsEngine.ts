@@ -13,9 +13,8 @@ import { superviseEngine, type EngineHandle } from "./engineSupervisor.js";
  *
  * Build it once before starting the API: `npm run build` in services/jobs.
  *
- * Its data is an embedded database folder (PGLITE_DIR): locally services/jobs/.env.local, on the
- * server JOBS_ENV_PGLITE_DIR on the /data volume. Only one process may open that folder, so the
- * old stand-alone copy of the app must not run at the same time.
+ * Its data is in the shared database (DATABASE_URL), schema hub_jobs; its tables are created and
+ * updated there when it starts. (Run on its own, without DATABASE_URL, it uses a local PGlite folder.)
  */
 export const JOBS_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../services/jobs");
 let handle: EngineHandle | null = null;
@@ -45,6 +44,11 @@ export function startJobsEngine() {
       HUB_WEB_ORIGIN: env.WEB_ORIGIN,
       // Links in its alerts open the Jobs page of this app.
       APP_URL: `${env.WEB_ORIGIN}/jobs`,
+      DATABASE_URL: env.DATABASE_URL,
+      DATABASE_SCHEMA: "hub_jobs",
+      DATABASE_CA_FILE: env.DATABASE_CA_FILE,
+      // The database server is shared (80 connections in all).
+      DATABASE_POOL_MAX: "3",
     },
   });
 }

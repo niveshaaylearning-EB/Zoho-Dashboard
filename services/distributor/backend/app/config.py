@@ -1,9 +1,25 @@
+import re
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def default_ca_file(base: Path = BASE_DIR) -> Path:
+    """Amazon's public certificate list, used to verify a remote PostgreSQL server: certs/ at the repo root
+    (<repo>/services/distributor/backend), else the nearest certs/ above the backend (e.g. the standalone image,
+    where the backend is /app). Only a path; whether it exists is checked when a remote server is used."""
+    name = Path("certs") / "aws-rds-global-bundle.pem"
+    parents = [base, *base.parents]
+    if len(parents) > 3 and (parents[3] / name).is_file():
+        return parents[3] / name
+    return next((p / name for p in parents if (p / name).is_file()), (parents[3] if len(parents) > 3 else base) / name)
+
+
+DEFAULT_CA_FILE = default_ca_file()
 
 
 class Settings(BaseSettings):
@@ -12,8 +28,20 @@ class Settings(BaseSettings):
     app_name: str = "Niveshaay Distributor Intelligence"
     environment: str = "development"
 
-    # Persistence. PostgreSQL is the production target; SQLite is only for local dev/tests.
+    # Persistence. PostgreSQL is the production target; SQLite is only for local dev/tests. A plain
+    # postgresql:// URL is used with the psycopg 3 driver. Every table and stored file lives there.
     database_url: str = f"sqlite:///{(BASE_DIR / 'niveshaay_dev.db').as_posix()}"
+    # PostgreSQL only. DATABASE_SCHEMA: the schema holding all of this engine's tables (created if
+    # missing, set as search_path on every connection), so it can share a database with other apps.
+    # DATABASE_CA_FILE: certificates used to verify a remote server (verify-full; default: the repo's
+    # Amazon RDS list). DATABASE_POOL_SIZE: connections for API requests. DATABASE_JOB_CONNECTIONS: connections
+    # for background jobs, which run that many at a time (the rest wait their turn, queued). The communication
+    # sender and the scheduler have 1 more of their own (db.py): 3 + 1 + 1 = 5 in all by default, as the shared
+    # server's limit is small.
+    database_schema: str | None = None
+    database_ca_file: Path | None = None
+    database_pool_size: int = 3
+    database_job_connections: int = 1
 
     # Background jobs. When USE_CELERY is false, jobs run in an in-process worker thread.
     use_celery: bool = False
@@ -123,25 +151,43 @@ class Settings(BaseSettings):
     # entirely: its JWTs are refused, and its OTP / access-request endpoints aren't reachable.
     trusted_proxy_secret: str | None = None
 
+    # Older versions kept uploads, exports and attachments in this folder. They are now stored in the
+    # database (services/filestore.py). Files still found here are moved in at startup only when STORAGE_DIR
+    # is set in the environment: the one-time move (scripts/copy_sqlite_to_postgres.py does it at cutover).
     storage_dir: Path = BASE_DIR / "storage"
+
+    @field_validator("database_schema")
+    @classmethod
+    def _plain_schema_name(cls, v: str | None) -> str | None:
+        if not v:
+            return None
+        if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", v):
+            raise ValueError("DATABASE_SCHEMA must be a plain lowercase name (letters, digits and _)")
+        return v
 
     @property
     def is_sqlite(self) -> bool:
         return self.database_url.startswith("sqlite")
 
     @property
-    def export_dir(self) -> Path:
-        p = self.storage_dir / "exports"
-        p.mkdir(parents=True, exist_ok=True)
-        return p
+    def sqlalchemy_url(self) -> str:
+        """DATABASE_URL with the driver SQLAlchemy uses: psycopg 3 for PostgreSQL."""
+        for prefix in ("postgres://", "postgresql://"):
+            if self.database_url.startswith(prefix):
+                return "postgresql+psycopg://" + self.database_url[len(prefix):]
+        return self.database_url
 
     @property
-    def upload_dir(self) -> Path:
-        p = self.storage_dir / "uploads"
-        p.mkdir(parents=True, exist_ok=True)
-        return p
+    def ca_file(self) -> Path:
+        return self.database_ca_file or DEFAULT_CA_FILE
 
 
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
+def weak_secret_key(key: str | None) -> bool:
+    """True for a SECRET_KEY nobody should run a real deployment with: unset, short, or a placeholder."""
+    key = (key or "").strip()
+    return len(key) < 32 or any(w in key.lower() for w in ("change-me", "changeme", "replace", "example", "secret-key"))

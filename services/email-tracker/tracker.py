@@ -9,6 +9,7 @@ Settings (environment):
   TRACKER_START          first run: collect mail received after this time (default 2026-07-01T00:00:00Z)
   REFRESH_HOURS          how often to collect (default 24)
   TRACKER_DATA           where the record and dashboard files live (default DATA_DIR/tracker)
+  DATABASE_URL           keep all of it in the shared database instead (see datastore.py)
 
 Usage:
   python tracker.py      collect once and rebuild, then exit
@@ -19,10 +20,13 @@ import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import datastore  # noqa: E402
+
 HERE = Path(__file__).parent
-DATA_DIR = Path(os.environ.get("DATA_DIR", HERE / "data"))
-os.environ.setdefault("TRACKER_DATA", str(DATA_DIR / "tracker"))
-TRACKER_DATA = Path(os.environ["TRACKER_DATA"])
+DATA_DIR = datastore.data_root()                 # a folder, or the database (DATABASE_URL)
+if not datastore.db_mode():
+    os.environ.setdefault("TRACKER_DATA", str(DATA_DIR / "tracker"))
+TRACKER_DATA = datastore.tracker_root()
 
 import dashboard_export  # noqa: E402  (both read TRACKER_DATA on import)
 import enrich  # noqa: E402
@@ -49,9 +53,7 @@ def load_state():
 
 
 def save_state(state):
-    tmp = state_path().with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=1), encoding="utf-8")
-    tmp.replace(state_path())
+    datastore.write_atomic(state_path(), json.dumps(state, indent=1), tmp=state_path().with_suffix(".tmp"))
 
 
 def find_folder(mb, name):
@@ -128,6 +130,7 @@ def run_once():
     elif latest_stored:
         since = latest_stored - OVERLAP     # e.g. the laptop record, or an uploaded history
     else:
+        datastore.check_may_start_fresh("Tracker")
         since = datetime.fromisoformat(os.environ.get("TRACKER_START", "2026-07-01T00:00:00Z").replace("Z", "+00:00"))
 
     rows = collect(Mailbox(), since)
@@ -176,9 +179,14 @@ def refresh_safely():
         return run_once()
     except Exception as exc:
         from sorter import NeedsLogin
-        msg = ("Sign-in needed: run  python cloud\\sorter.py --login  (laptop) or  python sorter.py --login  "
-               "(Easypanel console), sign in as the mailbox, then update again." if isinstance(exc, NeedsLogin)
-               else f"Update failed: {exc}")
+        if not isinstance(exc, NeedsLogin):
+            msg = f"Update failed: {exc}"
+        elif datastore.db_mode():
+            msg = ("Sign-in needed: in services/email-tracker run  python sorter.py --login --hub  (on the PC or the "
+                   "server console), sign in as the mailbox, then update again.")
+        else:
+            msg = ("Sign-in needed: run  python cloud\\sorter.py --login  (laptop) or  python sorter.py --login  "
+                   "(Easypanel console), sign in as the mailbox, then update again.")
         state = load_state()
         state["last_error"] = {"at": datetime.now(timezone.utc).isoformat(), "message": msg}
         TRACKER_DATA.mkdir(parents=True, exist_ok=True)

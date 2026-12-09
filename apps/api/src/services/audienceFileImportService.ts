@@ -243,67 +243,100 @@ export interface ReplaceResult {
   portfolioLinksRemoved: number;
 }
 
-/** Replaces one portfolio's file-imported audience in our own DB. */
+/** Rows per statement: well under PostgreSQL's 65,535-parameter limit (5 values per row). */
+const APPLY_CHUNK = 1000;
+
+/**
+ * Replaces one portfolio's file-imported audience in our own DB.
+ *
+ * Done in batches inside ONE transaction: the database is a remote server (~20 ms a round trip), so
+ * the old one-contact-at-a-time loop took most of an hour for a full file; this is a few dozen
+ * statements per basket. Being one transaction, nobody ever sees a basket half-replaced, and a
+ * failure part-way leaves the previous audience untouched.
+ *
+ * Same rules as before: a contact's name always comes from the file; a blank phone/PAN never
+ * overwrites one already on file; if an email appears twice, the later row's name and non-blank
+ * phone/PAN win and the first row's status is used for the basket link; a link the client already
+ * has to this basket from another source is kept as it is.
+ */
 export async function replacePortfolioAudience(portfolioCode: PortfolioCode, contacts: ParsedContact[]): Promise<ReplaceResult> {
   const portfolioName = portfolioCodeToName(portfolioCode);
 
-  const removed = await db
-    .delete(clientPortfolios)
-    .where(and(eq(clientPortfolios.portfolioCode, portfolioCode), isNotNull(clientPortfolios.sourceListKey)))
-    .returning();
-
-  let clientsCreated = 0;
-  let clientsUpdated = 0;
-  let portfolioLinksCreated = 0;
-
+  // One entry per email, folding repeats the way the old row-by-row loop did.
+  const byEmail = new Map<string, { firstName: string; phone: string | null; pan: string | null; cycleStatus: string }>();
   for (const c of contacts) {
-    const existing = await db.select().from(clients).where(eq(clients.email, c.email)).limit(1);
-    let client = existing[0];
-
-    if (!client) {
-      const inserted = await db
-        .insert(clients)
-        .values({
-          clientCode: `CL-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
-          firstName: c.firstName,
-          email: c.email,
-          phone: c.phone || null,
-          pan: c.pan || null,
-        })
-        .onConflictDoNothing({ target: clients.email })
-        .returning();
-      client = inserted[0];
-      if (client) clientsCreated++;
-      else client = (await db.select().from(clients).where(eq(clients.email, c.email)).limit(1))[0];
-    } else {
-      // A blank phone/PAN never overwrites one already on file for this client.
-      await db
-        .update(clients)
-        .set({
-          firstName: c.firstName,
-          ...(c.phone ? { phone: c.phone } : {}),
-          ...(c.pan ? { pan: c.pan } : {}),
-        })
-        .where(eq(clients.id, client.id));
-      clientsUpdated++;
-    }
-    if (!client) continue;
-
-    const linked = await db
-      .insert(clientPortfolios)
-      .values({
-        clientId: client.id,
-        portfolioCode,
-        portfolioName,
-        sourceListKey: "file-import",
-        subscriptionStatus: c.cycleStatus || "ACTIVE",
-      })
-      .onConflictDoNothing({ target: [clientPortfolios.clientId, clientPortfolios.portfolioCode] })
-      .returning();
-    if (linked[0]) portfolioLinksCreated++;
+    const prev = byEmail.get(c.email);
+    byEmail.set(c.email, {
+      firstName: c.firstName,
+      phone: c.phone || prev?.phone || null,
+      pan: c.pan || prev?.pan || null,
+      cycleStatus: prev ? prev.cycleStatus : c.cycleStatus || "ACTIVE",
+    });
   }
+  const entries = [...byEmail.entries()];
 
-  return { clientsCreated, clientsUpdated, portfolioLinksCreated, portfolioLinksRemoved: removed.length };
+  return db.transaction(async (tx) => {
+    const removed = await tx
+      .delete(clientPortfolios)
+      .where(and(eq(clientPortfolios.portfolioCode, portfolioCode), isNotNull(clientPortfolios.sourceListKey)))
+      .returning({ id: clientPortfolios.id });
+
+    let clientsCreated = 0;
+    let clientsUpdated = 0;
+    let portfolioLinksCreated = 0;
+
+    for (let i = 0; i < entries.length; i += APPLY_CHUNK) {
+      const chunk = entries.slice(i, i + APPLY_CHUNK);
+      const upserted = await tx
+        .insert(clients)
+        .values(
+          chunk.map(([email, v]) => ({
+            clientCode: `CL-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
+            firstName: v.firstName,
+            email,
+            phone: v.phone,
+            pan: v.pan,
+          })),
+        )
+        .onConflictDoUpdate({
+          target: clients.email,
+          set: {
+            firstName: sql`excluded.first_name`,
+            phone: sql`coalesce(excluded.phone, ${clients.phone})`,
+            pan: sql`coalesce(excluded.pan, ${clients.pan})`,
+          },
+        })
+        // xmax = 0 only on a row this statement inserted (an updated row carries this transaction's id).
+        .returning({ id: clients.id, email: clients.email, inserted: sql<boolean>`(xmax = 0)` });
+
+      const idByEmail = new Map<string, string>();
+      for (const r of upserted) {
+        if (r.inserted) clientsCreated++;
+        else clientsUpdated++;
+        if (r.email) idByEmail.set(r.email, r.id);
+      }
+
+      const links = chunk
+        .filter(([email]) => idByEmail.has(email))
+        .map(([email, v]) => ({
+          clientId: idByEmail.get(email)!,
+          portfolioCode,
+          portfolioName,
+          sourceListKey: "file-import",
+          subscriptionStatus: v.cycleStatus,
+        }));
+      if (links.length) {
+        const linked = await tx
+          .insert(clientPortfolios)
+          .values(links)
+          .onConflictDoNothing({ target: [clientPortfolios.clientId, clientPortfolios.portfolioCode] })
+          .returning({ id: clientPortfolios.id });
+        portfolioLinksCreated += linked.length;
+      }
+    }
+
+    return { clientsCreated, clientsUpdated, portfolioLinksCreated, portfolioLinksRemoved: removed.length };
+  });
 }
 
 /** Replaces every portfolio's file-imported audience in one go, one basket after another. */

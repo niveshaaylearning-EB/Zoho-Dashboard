@@ -1,6 +1,7 @@
 import http from "node:http";
 import { Router, type NextFunction, type Request, type Response } from "express";
 import { asyncHandler } from "../lib/asyncHandler.js";
+import { decodedEnginePath } from "../lib/enginePath.js";
 import { env } from "../config/env.js";
 import { isJobsOwner } from "../config/jobsOwner.js";
 
@@ -45,8 +46,9 @@ export function framedSignIn(req: Request, res: Response, next: NextFunction) {
 }
 
 // Its own password login and the cron endpoints (CRON_SECRET, for outside schedulers) are never
-// reachable from a browser; the scheduler inside the engine needs neither.
-const BLOCKED = [/^\/login(\/|$)/, /^\/api\/auth(\/|$)/, /^\/api\/cron(\/|$)/];
+// reachable from a browser; the scheduler inside the engine needs neither. Checked against the path
+// as the engine will decode it (lib/enginePath.ts), so "/%61pi/cron" can't walk round it.
+const BLOCKED = [/^\/login(\/|$)/i, /^\/api\/auth(\/|$)/i, /^\/api\/cron(\/|$)/i];
 
 // Request headers never passed on: hop-by-hop ones, the browser's credentials, and anything the
 // engine could mistake for a statement from this API (who the user is, internal Next.js headers).
@@ -64,7 +66,8 @@ const DROP_RESPONSE = new Set([
 const UNAVAILABLE = "Jobs is starting up or unavailable — try again in a minute.";
 
 jobsRouter.use((req: Request, res: Response) => {
-  if (BLOCKED.some((re) => re.test(req.path))) return res.status(404).type("text/plain").send("Not found");
+  const decoded = decodedEnginePath(req.path);
+  if (decoded === null || BLOCKED.some((re) => re.test(decoded))) return res.status(404).type("text/plain").send("Not found");
 
   const headers: Record<string, string | string[]> = {};
   for (const [k, v] of Object.entries(req.headers)) {

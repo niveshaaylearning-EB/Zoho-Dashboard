@@ -1,7 +1,10 @@
 """Send Communication: email + WhatsApp programmes that distributors are enrolled into.
 
 A prospect is enrolled into a track (introduction, onboarding, follow-up, reminder, booking, factsheet).
-`process_due` runs every minute and sends whatever is due. Nothing is simulated: without SMTP settings
+`process_due` runs every minute and sends whatever is due: one pass at a time, each enrolment claimed and read
+fresh before it is worked on, and every message recorded as 'sending' (and its step passed) before the provider
+is called, so neither an overlapping pass nor a lost commit can send a message twice.
+Nothing is simulated: without SMTP settings
 email steps wait, and WhatsApp steps are skipped (and logged) unless WhatsApp is configured AND the
 distributor has opted in, as WhatsApp Business policy requires for business-initiated messages.
 WhatsApp goes out through DoubleTick using templates approved on that account.
@@ -14,15 +17,16 @@ import logging
 import mimetypes
 import re
 import smtplib
+import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select, text
+from sqlalchemy.orm import Session, object_session
 
 from ..config import get_settings
 from ..enums import PipelineStatus, ReviewStatus
@@ -36,7 +40,7 @@ from ..models import (
     SuppressionRecord,
     User,
 )
-from . import audit, governance
+from . import audit, filestore, governance
 from .prospect_query import _best
 
 log = logging.getLogger(__name__)
@@ -181,7 +185,7 @@ def channel_status() -> dict:
 def _sent_today(db: Session, channel: str) -> int:
     start = datetime.now(IST).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
     return db.scalar(select(func.count()).select_from(CommMessage).where(
-        CommMessage.channel == channel, CommMessage.status == "sent", CommMessage.created_at >= start)) or 0
+        CommMessage.channel == channel, CommMessage.status.in_(("sent", "sending")), CommMessage.created_at >= start)) or 0
 
 
 def unsubscribe_token(email: str) -> str:
@@ -231,8 +235,9 @@ def _from_address() -> str | None:
     return s.email_from or (s.otp_email_from if s.zoho_mail_api_key else None)
 
 
-def send_email(to: str, subject: str, body: str, attachment: tuple[str, str] | None = None,
+def send_email(to: str, subject: str, body: str, attachment: tuple[str, bytes] | None = None,
                reply_to: str | None = None) -> str:
+    """attachment = (file name, content)."""
     s = get_settings()
     unsubscribe_url = (f"{s.public_base_url.rstrip('/')}/api/public/unsubscribe?e={to}&t={unsubscribe_token(to)}"
                        if s.public_base_url else None)
@@ -252,10 +257,10 @@ def send_email(to: str, subject: str, body: str, attachment: tuple[str, str] | N
     msg.set_content(body + tail)
     msg.add_alternative(_email_html(body, s.comm_footer, unsubscribe_url), subtype="html")
     if attachment:
-        path, name = attachment
+        name, content = attachment
         ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
         maintype, subtype = ctype.split("/", 1)
-        msg.add_attachment(Path(path).read_bytes(), maintype=maintype, subtype=subtype, filename=name)
+        msg.add_attachment(content, maintype=maintype, subtype=subtype, filename=name)
     with smtplib.SMTP(s.smtp_host, s.smtp_port, timeout=30) as smtp:
         if s.smtp_use_tls:
             smtp.starttls()
@@ -265,7 +270,7 @@ def send_email(to: str, subject: str, body: str, attachment: tuple[str, str] | N
     return msg["Message-ID"]
 
 
-def _send_email_zoho(to: str, subject: str, body: str, attachment: tuple[str, str] | None,
+def _send_email_zoho(to: str, subject: str, body: str, attachment: tuple[str, bytes] | None,
                      reply_to: str | None, unsubscribe_url: str | None) -> str:
     """Same message (footer, unsubscribe line, attachment) through the Zoho CPaaS / ZeptoMail API."""
     from . import otp
@@ -277,8 +282,8 @@ def _send_email_zoho(to: str, subject: str, body: str, attachment: tuple[str, st
     headers = {"List-Unsubscribe": (f"<{unsubscribe_url}>, " if unsubscribe_url else "") + f"<mailto:{unsub_to}?subject=Unsubscribe>"}
     att = None
     if attachment:
-        path, name = attachment
-        att = (name, mimetypes.guess_type(name)[0] or "application/octet-stream", Path(path).read_bytes())
+        name, content = attachment
+        att = (name, mimetypes.guess_type(name)[0] or "application/octet-stream", content)
     return otp.send_mail(to, "", subject, body + tail, _email_html(body, s.comm_footer, unsubscribe_url),
                          from_address=_from_address(), from_name=s.email_from_name, reply_to=reply_to,
                          headers=headers, attachment=att, wrap=False)
@@ -344,7 +349,8 @@ def whatsapp_problem(step: CommStep) -> str | None:
         return (f"Template '{tpl['name']}' needs {tpl['variables']} value(s) but the step fills "
                 f"{len(step.wa_params or [])}")
     if tpl["header"] in ("DOCUMENT", "IMAGE", "VIDEO"):
-        if not step.attachment_path or not Path(step.attachment_path).is_file():
+        db = object_session(step)
+        if db is None or not filestore.exists(db, step.attachment_path):
             return f"Template '{tpl['name']}' has a {tpl['header'].lower()} header: attach the file to this step"
         if not attachment_url(step):
             return "Template has a file header; DoubleTick needs PUBLIC_BASE_URL set so it can fetch the file"
@@ -423,9 +429,16 @@ def enroll(db: Session, org: Organization, track: CommTrack, user: User, *, appr
     return enr
 
 
+REASON_MAX = 300  # CommEnrollment.stopped_reason / waiting_reason are String(300)
+
+
+def _cap(text: str, n: int = REASON_MAX) -> str:
+    return text if len(text) <= n else text[:n - 1] + "…"
+
+
 def stop(db: Session, enr: CommEnrollment, reason: str, user_id: int | None) -> None:
     if enr.status == "active":
-        enr.status, enr.stopped_reason, enr.next_due_at = "stopped", reason, None
+        enr.status, enr.stopped_reason, enr.next_due_at = "stopped", _cap(reason), None
         audit.log(db, "comm.stop", user_id, "enrollment", enr.id, {"reason": reason})
 
 
@@ -454,8 +467,41 @@ def next_occurrence(track: CommTrack, after: datetime) -> datetime:
     raise ValueError("Could not compute next occurrence")
 
 
-def _send_step(db: Session, enr: CommEnrollment, step: CommStep, org: Organization, now: datetime) -> str:
-    """Returns sent | failed | skipped | hold (hold = retry later without advancing)."""
+def _intent(db: Session, enr: CommEnrollment, step: CommStep, org: Organization, subject: str, recipient: str) -> CommMessage:
+    """Record that this message is about to go out and move the enrolment past its step, committed BEFORE the
+    provider is called. If anything fails after the call (the commit of the outcome, the process), the row
+    stays 'sending': the next pass marks it for a manual check and the step is never sent again on its own."""
+    msg = CommMessage(enrollment_id=enr.id, organization_id=org.id, track_id=enr.track_id, step_id=step.id,
+                      channel=step.channel, recipient=recipient[:300], subject=_cap(subject), status="sending")
+    db.add(msg)
+    enr.step_index += 1
+    db.commit()
+    return msg
+
+
+def _outcome(db: Session, enr: CommEnrollment, org: Organization, msg: CommMessage, now: datetime,
+             pid: str | None, error: Exception | None) -> str:
+    if error is not None:
+        log.warning("%s to %s failed: %s", msg.channel, msg.recipient, error)
+        msg.status, msg.detail = "failed", str(error)[:500]
+    else:
+        msg.status, msg.provider_message_id = "sent", pid and pid[:200]
+        enr.last_sent_at = org.last_contacted_at = now
+        db.add(SalesActivity(organization_id=org.id, activity_type=msg.channel,
+                             note=f"{enr.track.name}: {msg.subject} (sent to {msg.recipient})"))
+        if org.pipeline_status in (PipelineStatus.NEW, PipelineStatus.READY, PipelineStatus.VERIFICATION_PENDING):
+            db.add(SalesActivity(organization_id=org.id, activity_type="status_change", from_status=org.pipeline_status,
+                                 to_status=PipelineStatus.CONTACTED, note=f"First message sent via {enr.track.name}"))
+            org.pipeline_status = PipelineStatus.CONTACTED
+    db.commit()
+    return msg.status
+
+
+def _send_step(db: Session, enr: CommEnrollment, step: CommStep, org: Organization, now: datetime,
+               attachments: dict | None = None) -> str:
+    """Returns sent | failed | skipped | hold (hold = retry later without advancing). Advances the enrolment
+    and commits for every outcome but hold; no transaction is open while the provider is called.
+    `attachments` caches each step's attachment (name, bytes) for one pass, so it is read from the database once."""
     s = get_settings()
     st = channel_status()
     rcpt = recipients(org)
@@ -463,18 +509,12 @@ def _send_step(db: Session, enr: CommEnrollment, step: CommStep, org: Organizati
     ctx = context(org, org.assigned_rm or (db.get(User, enr.enrolled_by_id) if enr.enrolled_by_id else None))
     subject = render(step.subject, ctx) if step.channel == "email" else (step.wa_template_name or "")
 
-    def record(status: str, detail: str | None = None, recipient: str | None = None, pid: str | None = None) -> str:
-        db.add(CommMessage(enrollment_id=enr.id, organization_id=org.id, track_id=enr.track_id, step_id=step.id, channel=step.channel,
-                           recipient=recipient, subject=subject, status=status, detail=detail, provider_message_id=pid))
-        if status == "sent":
-            enr.last_sent_at = org.last_contacted_at = now
-            db.add(SalesActivity(organization_id=org.id, activity_type=step.channel,
-                                 note=f"{enr.track.name}: {subject} (sent to {recipient})"))
-            if org.pipeline_status in (PipelineStatus.NEW, PipelineStatus.READY, PipelineStatus.VERIFICATION_PENDING):
-                db.add(SalesActivity(organization_id=org.id, activity_type="status_change", from_status=org.pipeline_status,
-                                     to_status=PipelineStatus.CONTACTED, note=f"First message sent via {enr.track.name}"))
-                org.pipeline_status = PipelineStatus.CONTACTED
-        return status
+    def skipped(detail: str) -> str:
+        db.add(CommMessage(enrollment_id=enr.id, organization_id=org.id, track_id=enr.track_id, step_id=step.id,
+                           channel=step.channel, subject=_cap(subject), status="skipped", detail=detail))
+        enr.step_index += 1
+        db.commit()
+        return "skipped"
 
     if step.channel == "email":
         if not st["email"]:
@@ -484,87 +524,315 @@ def _send_step(db: Session, enr: CommEnrollment, step: CommStep, org: Organizati
             enr.waiting_reason = f"Daily email limit ({s.email_daily_limit}) reached; continues tomorrow"
             return "hold"
         if not rcpt["email"]:
-            return record("skipped", "No usable business email on file")
-        attachment = (step.attachment_path, step.attachment_name or Path(step.attachment_path).name) \
-            if step.attachment_path and Path(step.attachment_path).is_file() else None
+            return skipped("No usable business email on file")
+        attachment = _attachment(db, step, attachments if attachments is not None else {})
+        body, reply_to = render(step.body, ctx), ctx.get("rm_email") or None
+        msg = _intent(db, enr, step, org, subject, rcpt["email"])
         try:
-            pid = send_email(rcpt["email"], subject, render(step.body, ctx), attachment, reply_to=ctx.get("rm_email") or None)
-            return record("sent", None, rcpt["email"], pid)
+            pid, error = send_email(rcpt["email"], subject, body, attachment, reply_to=reply_to), None
         except Exception as e:  # noqa: BLE001
-            log.warning("Email to %s failed: %s", rcpt["email"], e)
-            return record("failed", str(e)[:500], rcpt["email"])
+            pid, error = None, e
+        return _outcome(db, enr, org, msg, now, pid, error)
 
     if not st["whatsapp"]:
-        return record("skipped", "WhatsApp (DoubleTick) is not set up: DOUBLETICK_API_KEY missing")
+        return skipped("WhatsApp (DoubleTick) is not set up: DOUBLETICK_API_KEY missing")
     if not rcpt["whatsapp_opt_in"]:
-        return record("skipped", "No WhatsApp opt-in recorded for this distributor")
+        return skipped("No WhatsApp opt-in recorded for this distributor")
     if not rcpt["mobile"]:
-        return record("skipped", "No mobile number on file")
+        return skipped("No mobile number on file")
     problem = whatsapp_problem(step)
     if problem:
-        return record("skipped", problem)
+        return skipped(problem)
     if _sent_today(db, "whatsapp") >= s.whatsapp_daily_limit:
         enr.waiting_reason = f"Daily WhatsApp limit ({s.whatsapp_daily_limit}) reached; continues tomorrow"
         return "hold"
+    msg = _intent(db, enr, step, org, subject, rcpt["mobile"])
     try:
-        return record("sent", None, rcpt["mobile"], send_whatsapp(db, rcpt["mobile"], step, ctx))
+        pid, error = send_whatsapp(db, rcpt["mobile"], step, ctx), None
     except Exception as e:  # noqa: BLE001
-        log.warning("WhatsApp to %s failed: %s", rcpt["mobile"], e)
-        return record("failed", str(e)[:500], rcpt["mobile"])
+        pid, error = None, e
+    return _outcome(db, enr, org, msg, now, pid, error)
 
 
-def process_due(db: Session, now: datetime | None = None, limit: int = 100) -> dict:
-    now = now or datetime.now(timezone.utc)
-    counts = {"processed": 0, "sent": 0, "failed": 0, "skipped": 0, "held": 0, "stopped": 0, "completed": 0}
-    due = db.scalars(select(CommEnrollment).where(CommEnrollment.status == "active", CommEnrollment.next_due_at <= now)
-                     .order_by(CommEnrollment.next_due_at).limit(limit)).all()
-    for enr in due:
-        counts["processed"] += 1
-        org, track = enr.organization, enr.track
-        reasons = governance.is_suppressed(db, org)
-        if reasons or org.merged_into_id:
-            stop(db, enr, "Suppressed: " + "; ".join(reasons) if reasons else "Prospect merged into another record", None)
-            counts["stopped"] += 1
-            continue
-        if not track.is_active:
-            enr.next_due_at, enr.waiting_reason = now + timedelta(hours=1), "Track is paused"
-            continue
-        steps = [s for s in track.steps if s.is_active]
-        held = False
-        enrolled_at = _aware(enr.enrolled_at)
-        if track.kind == "sequence":
-            while enr.step_index < len(steps) and step_due(track, steps[enr.step_index], enrolled_at) <= now:
-                result = _send_step(db, enr, steps[enr.step_index], org, now)
-                if result == "hold":
-                    held = True
-                    break
-                counts[result] += 1
-                enr.step_index += 1
-            if held:
-                enr.next_due_at = now + timedelta(minutes=30)
-                counts["held"] += 1
-            elif enr.step_index >= len(steps):
-                enr.status, enr.next_due_at, enr.waiting_reason = "completed", None, None
-                counts["completed"] += 1
-            else:
-                enr.next_due_at, enr.waiting_reason = step_due(track, steps[enr.step_index], enrolled_at), None
-        else:
-            # Recurring: send every step of this cycle; step_index counts how many went out this cycle (resume after a hold).
-            for step in steps[enr.step_index:]:
-                result = _send_step(db, enr, step, org, now)
-                if result == "hold":
-                    held = True
-                    break
-                counts[result] += 1
-                enr.step_index += 1
-            if held:
-                enr.next_due_at = now + timedelta(minutes=30)
-                counts["held"] += 1
-            else:
-                enr.step_index, enr.waiting_reason = 0, None
-                enr.next_due_at = next_occurrence(track, now)
-        db.flush()
+def _attachment(db: Session, step: CommStep, cache: dict) -> tuple[str, bytes] | None:
+    if not step.attachment_path:
+        return None
+    if step.attachment_path not in cache:
+        f = filestore.get(db, step.attachment_path)
+        cache[step.attachment_path] = (f.name, f.content) if f else None
+    hit = cache[step.attachment_path]
+    return (step.attachment_name or hit[0], hit[1]) if hit else None
+
+
+ERROR_RETRY = timedelta(hours=1)
+UNKNOWN_OUTCOME = ("Outcome unknown: the sender stopped after handing this message to the provider, before its result "
+                   "was recorded. It may or may not have arrived; check before sending it again (it is not re-sent "
+                   "automatically).")
+# One sending pass at a time, across threads (this lock) and processes (a PostgreSQL advisory lock, e.g. the
+# engine and a Celery worker). The key is an arbitrary constant of this engine.
+_PASS_LOCK_KEY = 0x4E495653
+_local_pass = threading.Lock()
+_EMPTY = {"processed": 0, "sent": 0, "failed": 0, "skipped": 0, "held": 0, "stopped": 0, "completed": 0, "errors": 0}
+
+
+def pass_running() -> bool:
+    """A sending pass is running in this process (or one started from a request is about to)."""
+    return _local_pass.locked() or (_kicked_thread is not None and _kicked_thread.is_alive())
+
+
+class _LockLost(Exception):
+    """The connection that holds the pass lock was lost: the pass stops rather than go on without the lock."""
+
+
+# Longest time a message can be in flight: the provider calls time out well before this (SMTP/HTTP 20-60 s).
+# Only 'sending' rows older than this are treated as left behind by an interrupted pass.
+SENDING_GRACE = timedelta(minutes=5)
+# A pass skipped as busy for this long is logged: the lock may be held by a session nobody is using.
+BUSY_WARN_SECONDS = 15 * 60
+_busy_since: float | None = None
+_busy_warned_at = 0.0
+
+
+def _busy() -> dict:
+    global _busy_since, _busy_warned_at
+    now = time.monotonic()
+    if _busy_since is None:
+        _busy_since = now
+    elif now - _busy_since >= BUSY_WARN_SECONDS and now - _busy_warned_at >= BUSY_WARN_SECONDS:
+        _busy_warned_at = now
+        log.warning("Communications: every sending pass for %d minutes was skipped as busy (another pass holds the "
+                    "one-pass lock). If no pass is really running, a lost database session may still hold it; the "
+                    "server releases it once that session is ended.", (now - _busy_since) // 60)
+    return {**_EMPTY, "busy": True}
+
+
+def process_due(db: Session | None = None, now: datetime | None = None, limit: int = 100) -> dict:
+    """Send what is due, one pass at a time: if another pass is running (here or in another process) this
+    returns at once with busy=True. `db` only says which database to use (default: the sender's own pool);
+    the pass works on one connection of its own, held for the pass (it carries the lock), and commits after
+    every message and every enrolment. Each enrolment is claimed and re-read before it is worked on, and
+    re-read after every message, so a Stop pressed meanwhile is honoured and never overwritten. If that
+    connection is lost the pass stops (aborted=True): a reconnected one would not hold the lock."""
+    global _busy_since
+    if not _local_pass.acquire(blocking=False):
+        return _busy()
+    try:
+        bind = db.get_bind() if db is not None else _sender_engine()
+        with bind.connect() as conn:
+            pg = conn.dialect.name == "postgresql"
+            pid = None
+            if pg:
+                got, pid = conn.execute(text("SELECT pg_try_advisory_lock(:k), pg_backend_pid()"), {"k": _PASS_LOCK_KEY}).one()
+                conn.commit()
+                if not got:
+                    return _busy()
+            _busy_since = None
+
+            def lock_held() -> bool:
+                if not pg:
+                    return True
+                try:
+                    same = conn.scalar(text("SELECT pg_backend_pid()")) == pid
+                    conn.rollback()  # leave no transaction open under the pass's session
+                    return same
+                except Exception:  # noqa: BLE001 — no connection at all: certainly not the lock's
+                    return False
+
+            counts = dict(_EMPTY)
+            lost = False
+            try:
+                with Session(bind=conn, autoflush=False, expire_on_commit=False) as s:
+                    _run_pass(s, now or datetime.now(timezone.utc), limit, counts, lock_held)
+                return counts
+            except _LockLost:
+                lost = True
+                log.warning("Communications: the sending pass lost its database connection and stopped (%s); the "
+                            "next pass carries on", {k: v for k, v in counts.items() if v})
+                return {**counts, "aborted": True}
+            finally:
+                if pg:
+                    try:
+                        if lost:
+                            raise _LockLost  # the lock went with the old session; drop this one
+                        conn.rollback()
+                        conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": _PASS_LOCK_KEY})
+                        conn.commit()
+                    except Exception:  # noqa: BLE001 — a dropped connection releases the lock with it
+                        conn.invalidate()
+    finally:
+        _local_pass.release()
+
+
+def _sender_engine():
+    from ..db import background_engine
+
+    return background_engine
+
+
+def _settle_unknown(db: Session) -> int:
+    """Messages left 'sending' by an interrupted pass, shown as failed with the reason, for a person to check
+    (the enrolment already moved past them). Only rows older than SENDING_GRACE: a younger one may still be
+    in flight in a pass that lost its lock connection but has not noticed yet."""
+    cutoff = datetime.now(timezone.utc) - SENDING_GRACE
+    rows = db.scalars(select(CommMessage).where(CommMessage.status == "sending", CommMessage.created_at < cutoff)).all()
+    for m in rows:
+        m.status, m.detail = "failed", UNKNOWN_OUTCOME
+    if rows:
+        log.warning("%d message(s) left 'sending' by an interrupted pass marked failed for a manual check", len(rows))
+    db.commit()
+    return len(rows)
+
+
+def _run_pass(db: Session, now: datetime, limit: int, counts: dict, lock_held=lambda: True) -> dict:
+    _settle_unknown(db)
+    if channel_status()["whatsapp"]:
+        try:  # fetch DoubleTick's templates now, with no transaction open, not while an enrolment is locked
+            approved_templates()
+        except Exception:  # noqa: BLE001 — each WhatsApp step reports it (whatsapp_problem)
+            pass
+    ids = db.scalars(select(CommEnrollment.id).where(CommEnrollment.status == "active", CommEnrollment.next_due_at <= now)
+                     .order_by(CommEnrollment.next_due_at, CommEnrollment.id).limit(limit)).all()
+    db.commit()
+    attachments: dict = {}
+    for enr_id in ids:
+        try:
+            if _process_enrollment(db, enr_id, now, counts, attachments):
+                counts["processed"] += 1
+            db.commit()
+        except Exception as e:  # noqa: BLE001 — isolate the enrolment; never undo what was already sent
+            db.rollback()
+            counts["errors"] += 1
+            log.exception("Communication enrolment %s failed", enr_id)
+            # Any lost connection surfaces here first (every step uses it). A reconnected one does not hold
+            # the pass lock: stop, rather than send alongside another pass that may take the lock now.
+            if not lock_held():
+                raise _LockLost from e
+            try:
+                enr = _locked(db, enr_id)
+                if enr is not None:
+                    enr.next_due_at = now + ERROR_RETRY
+                    enr.waiting_reason = _cap(f"Error, retrying in an hour: {type(e).__name__}: {e}")
+                db.commit()
+            except Exception:  # noqa: BLE001 — e.g. the database itself is gone; the next pass retries
+                db.rollback()
+                log.exception("Could not put communication enrolment %s on hold", enr_id)
+                if not lock_held():
+                    raise _LockLost from None
     return counts
+
+
+def _locked(db: Session, enr_id: int, due_by: datetime | None = None) -> CommEnrollment | None:
+    """The enrolment read fresh and locked (PostgreSQL: FOR UPDATE, skipping one another session holds), if it
+    is still active (and due by `due_by`); None otherwise."""
+    q = select(CommEnrollment).where(CommEnrollment.id == enr_id, CommEnrollment.status == "active")
+    if due_by is not None:
+        q = q.where(CommEnrollment.next_due_at <= due_by)
+    return db.scalars(q.with_for_update(skip_locked=True).execution_options(populate_existing=True)).first()
+
+
+def _process_enrollment(db: Session, enr_id: int, now: datetime, counts: dict, attachments: dict) -> bool:
+    enr = _locked(db, enr_id, due_by=now)  # claim it: still active and due, read fresh
+    if enr is None:
+        return False
+    org, track = enr.organization, enr.track
+    db.expire(org)  # read the firm (do-not-contact, contacts, ...) and the track fresh too
+    db.expire(track)
+    reasons = governance.is_suppressed(db, org)
+    if reasons or org.merged_into_id:
+        stop(db, enr, "Suppressed: " + "; ".join(reasons) if reasons else "Prospect merged into another record", None)
+        counts["stopped"] += 1
+        return True
+    if not track.is_active:
+        enr.next_due_at, enr.waiting_reason = now + timedelta(hours=1), "Track is paused"
+        return True
+    steps = [s for s in track.steps if s.is_active]
+    held = False
+    enrolled_at = _aware(enr.enrolled_at)
+    recurring = track.kind != "sequence"
+    while enr.step_index < len(steps) and (recurring or step_due(track, steps[enr.step_index], enrolled_at) <= now):
+        result = _send_step(db, enr, steps[enr.step_index], org, now, attachments)
+        if result == "hold":
+            held = True
+            break
+        counts[result] += 1
+        # Committed: read it again, so a Stop pressed while the message went out ends the work here.
+        enr = _locked(db, enr_id)
+        if enr is None:
+            return True
+    final = enr if held else _locked(db, enr_id)  # final writes only while it is still active
+    if final is None:
+        return True
+    if held:
+        final.next_due_at = now + timedelta(minutes=30)
+        counts["held"] += 1
+    elif recurring:
+        final.step_index, final.waiting_reason = 0, None
+        final.next_due_at = next_occurrence(track, now)
+    elif final.step_index >= len(steps):
+        final.status, final.next_due_at, final.waiting_reason = "completed", None, None
+        counts["completed"] += 1
+    else:
+        final.next_due_at, final.waiting_reason = step_due(track, steps[final.step_index], enrolled_at), None
+    return True
+
+
+# ------------------------------------------------------------------ passes started from the screens
+
+# How long the enrol / "process now" requests wait for the pass they start before answering (0 = answer at once;
+# the test suite sets it so it can check what was sent right after a request).
+REQUEST_WAIT = 0.0
+_kicked_thread: threading.Thread | None = None
+_kicked_again = False
+_kick_lock = threading.Lock()
+
+
+def start_pass(limit: int = 500) -> threading.Thread:
+    """Run a sending pass now, in a background thread with the sender's own connection (not a request's).
+    If one started this way is still running, it runs once more when done (to pick up what was just enrolled).
+    The thread's `result` holds the counts of its last pass."""
+    global _kicked_thread, _kicked_again
+    with _kick_lock:
+        if _kicked_thread is not None and _kicked_thread.is_alive():
+            _kicked_again = True
+            return _kicked_thread
+        _kicked_thread = threading.Thread(target=_kicked, args=(limit,), daemon=True, name="comm-pass")
+        _kicked_thread.result = None
+        _kicked_thread.start()
+        return _kicked_thread
+
+
+def wait_idle(timeout: float = 30) -> bool:
+    """Wait for a pass started by start_pass to finish (tests, shutdown). True if none is running."""
+    t = _kicked_thread
+    if t is not None:
+        t.join(timeout)
+    if _local_pass.acquire(timeout=timeout):
+        _local_pass.release()
+        return not pass_running()
+    return False
+
+
+def _kicked(limit: int) -> None:
+    global _kicked_again, _kicked_thread
+    me = threading.current_thread()
+    for _ in range(5):
+        try:
+            here = _local_pass.locked()
+            result = process_due(None, limit=limit)
+            if result.get("busy") and (here or _local_pass.locked()) and _local_pass.acquire(timeout=900):
+                _local_pass.release()  # the minute's pass was running in this process: it is done, look again
+                continue
+            me.result = result  # busy in another process (a Celery worker): that pass sends what is due
+        except Exception:  # noqa: BLE001
+            log.exception("Sending pass failed")
+            me.result = {**_EMPTY, "errors": 1}
+        with _kick_lock:
+            if not _kicked_again:
+                _kicked_thread = None  # under the lock: a start_pass from now on starts a new thread
+                return
+            _kicked_again = False
+    with _kick_lock:
+        _kicked_thread, _kicked_again = None, False
 
 
 def last_received(db: Session, track_id: int, org_ids: list[int]) -> dict[int, dict]:

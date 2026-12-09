@@ -16,7 +16,6 @@ import { internalRouter } from "./routes/internal.js";
 import { distributorRouter } from "./routes/distributor.js";
 import { crmRouter } from "./routes/crm.js";
 import { framedSignIn, jobsRouter, requireJobsOwner } from "./routes/jobs.js";
-import { dataImportRouter } from "./routes/dataImport.js";
 import { expoRouter } from "./routes/expo.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { requireAuth, requireSection } from "./middleware/auth.js";
@@ -52,8 +51,6 @@ export function createApp() {
   app.use("/api/auth", authRouter);
   app.use("/api/access-requests", accessRequestsRouter);
   app.use("/api/ai-budget", aiBudgetRouter);
-  // One-time move onto a new server — admin only, off unless DATA_IMPORT_ENABLED, empty server only.
-  app.use("/api/data-import", dataImportRouter);
   // Everything in the Communication section — only for users given that section.
   const communication = [requireAuth, requireSection("COMMUNICATION")];
   app.use("/api/communications", ...communication, communicationsRouter);

@@ -5,11 +5,11 @@ import threading
 import traceback
 from datetime import datetime, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from ..db import SessionLocal
+from ..db import JOB_CONNECTIONS, JobSessionLocal, SessionLocal
 from ..enums import ACTIVE_JOB_STATUSES, JobStatus, JobType
 from ..models import DiscoveryJob, JobEvent
 
@@ -20,13 +20,24 @@ class JobInterrupted(Exception):
     pass
 
 
+# Jobs run at most JOB_SLOTS at a time in this process: one per connection of the job pool (db.py), so a
+# running job never waits for a connection another job holds. Further jobs stay queued until a slot is free.
+JOB_SLOTS = JOB_CONNECTIONS
+_slots = threading.BoundedSemaphore(JOB_SLOTS)
+
+
 class JobContext:
-    """Handed to handlers. Owns a DB session; commits after each unit so progress is durable."""
+    """Handed to handlers. Owns a DB session from the job pool; commits after each unit so progress is
+    durable, and closes its transaction at every checkpoint and before network calls (idle())."""
 
     def __init__(self, job_id: int):
         self.job_id = job_id
-        self.db: Session = SessionLocal()
-        self.job: DiscoveryJob = self.db.get(DiscoveryJob, job_id)
+        self.db: Session = JobSessionLocal()
+        try:
+            self.job: DiscoveryJob = self.db.get(DiscoveryJob, job_id)
+        except Exception:
+            self.db.close()
+            raise
 
     @property
     def params(self) -> dict:
@@ -55,11 +66,19 @@ class JobContext:
         self.job.heartbeat_at = datetime.now(timezone.utc)
         self.db.commit()
 
+    def idle(self) -> None:
+        """Before a slow network call (a website, Claude, Places, Apify): commit, so no transaction is held
+        open (and no row locked) while waiting for it."""
+        self.db.commit()
+
     def checkpoint_and_check(self) -> None:
-        """Commit progress, then honour pause/stop requests. Raises JobInterrupted to unwind the handler."""
-        self.commit()
-        status = self.db.scalar(select(DiscoveryJob.status).where(DiscoveryJob.id == self.job_id))
-        self.db.refresh(self.job)
+        """Commit progress, then honour pause/stop requests. Raises JobInterrupted to unwind the handler.
+        The status is read before the commit, so the transaction is closed afterwards."""
+        self.job.heartbeat_at = datetime.now(timezone.utc)
+        self.db.flush()
+        self.db.refresh(self.job)  # one query: picks up a pause/stop asked for from the screens
+        status = self.job.status
+        self.db.commit()
         if status == JobStatus.PAUSE_REQUESTED:
             self.job.status = JobStatus.PAUSED
             self.event("Paused at checkpoint")
@@ -77,9 +96,37 @@ class JobContext:
 
 
 def run_job(job_id: int) -> None:
+    """Runs the job when a job slot is free (the job stays queued until then)."""
+    with _slots:
+        _run_job(job_id)
+
+
+def _fail_without_connection(job_id: int, error: Exception) -> None:
+    """The job could not get a database connection of its own: record that (through the API pool, for this
+    one short write) rather than leaving the job queued for good."""
+    msg = f"Could not get a database connection for the job: {type(error).__name__}: {error}"[:1000]
+    log.error("Job %s: %s", job_id, msg)
+    try:
+        with SessionLocal() as db:
+            job = db.get(DiscoveryJob, job_id)
+            if job is None or job.status not in (JobStatus.QUEUED, JobStatus.RUNNING):
+                return
+            job.status, job.finished_at, job.message = JobStatus.FAILED, datetime.now(timezone.utc), msg
+            job.errors_count = (job.errors_count or 0) + 1
+            db.add(JobEvent(job_id=job_id, level="error", message=msg + " Resume it to try again."))
+            db.commit()
+    except Exception:  # noqa: BLE001 — the database itself is unreachable: nothing more to record
+        log.exception("Job %s: could not record the failure either", job_id)
+
+
+def _run_job(job_id: int) -> None:
     from .handlers import HANDLERS
 
-    ctx = JobContext(job_id)
+    try:
+        ctx = JobContext(job_id)
+    except Exception as e:  # noqa: BLE001 — no connection (pool timeout, database down)
+        _fail_without_connection(job_id, e)
+        return
     try:
         job = ctx.job
         if job is None or job.status not in (JobStatus.QUEUED,):
@@ -99,14 +146,18 @@ def run_job(job_id: int) -> None:
     except JobInterrupted:
         pass
     except Exception as e:  # noqa: BLE001 — a job must never die silently
-        ctx.db.rollback()
-        ctx.job = ctx.db.get(DiscoveryJob, job_id)
-        ctx.job.status = JobStatus.FAILED
-        ctx.job.finished_at = datetime.now(timezone.utc)
-        ctx.job.message = f"{type(e).__name__}: {e}"[:1000]
-        ctx.event(traceback.format_exc()[-3500:], level="error")
-        ctx.commit()
         log.exception("Job %s failed", job_id)
+        try:
+            ctx.db.rollback()
+            ctx.job = ctx.db.get(DiscoveryJob, job_id)
+            ctx.job.status = JobStatus.FAILED
+            ctx.job.finished_at = datetime.now(timezone.utc)
+            ctx.job.message = f"{type(e).__name__}: {e}"[:1000]
+            ctx.event(traceback.format_exc()[-3500:], level="error")
+            ctx.commit()
+        except Exception as e2:  # noqa: BLE001 — its connection is gone too
+            ctx.db.rollback()
+            _fail_without_connection(job_id, e2)
     finally:
         ctx.close()
 

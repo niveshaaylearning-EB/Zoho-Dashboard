@@ -2,6 +2,9 @@
 
 Each component is capped at its maximum; every point awarded is recorded in the rationale so
 reviewers can see exactly why a prospect scored what it did.
+
+A firm has one current LeadScore row (is_current), updated in place on every re-score. Older rows are
+history from versions that added a row per re-score; they are kept but only read for the latest override.
 """
 
 from datetime import date, datetime, timedelta, timezone
@@ -10,7 +13,8 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from ..enums import ArnStatus, ContactStatus, DistributorCategory, Priority, Product, ReviewStatus
-from ..models import DistributorRegistration, LeadScore, Organization, SourceEvidence
+from ..models import DistributorRegistration, LeadScore, Organization
+from .org_batch import OrgBatch, load_evidence
 
 MAX = {"products": 30, "identity": 25, "contact": 20, "activity": 15, "fit": 10}
 
@@ -59,9 +63,16 @@ class _Acc:
         return min(self.points, self.cap)
 
 
-def compute(db: Session, org: Organization) -> LeadScore:
-    evidence = list(db.scalars(select(SourceEvidence).where(SourceEvidence.organization_id == org.id)))
-    regs = list(db.scalars(select(DistributorRegistration).where(DistributorRegistration.organization_id == org.id)))
+def compute(db: Session, org: Organization, batch: OrgBatch | None = None) -> LeadScore:
+    """Score the firm and store it on its current LeadScore row (in place; a row is added only when the firm has
+    none). With a batch (the batch jobs) everything is read from it and nothing is flushed: the job's commit
+    writes it. Without one, the firm's data is queried and the result flushed."""
+    if batch is not None:
+        evidence, regs = batch.evidence(org.id), batch.regs(org.id)
+    else:
+        evidence = load_evidence(db, org.id)
+        regs = list(db.scalars(select(DistributorRegistration).where(DistributorRegistration.organization_id == org.id)
+                               .order_by(DistributorRegistration.id)))
 
     products = _Acc(MAX["products"])
     for p in sorted(org.products, key=lambda x: -PRODUCT_POINTS.get(Product(x.product), 0)):
@@ -131,33 +142,45 @@ def compute(db: Session, org: Organization) -> LeadScore:
     elif org.relevance == "medium":
         fit.add(2, "Classified as medium relevance for Niveshaay")
 
-    db.execute(update(LeadScore).where(LeadScore.organization_id == org.id, LeadScore.is_current.is_(True)).values(is_current=False))
-    prev_override = db.scalar(select(LeadScore).where(LeadScore.organization_id == org.id, LeadScore.override_score.is_not(None))
-                              .order_by(LeadScore.id.desc()).limit(1))
+    if batch is not None:
+        current_rows, latest_override = batch.current_scores(org.id), batch.latest_override(org.id)
+    else:
+        current_rows = list(db.scalars(select(LeadScore).where(LeadScore.organization_id == org.id, LeadScore.is_current.is_(True))
+                                       .order_by(LeadScore.id)))
+        latest_override = db.scalar(select(LeadScore).where(LeadScore.organization_id == org.id, LeadScore.override_score.is_not(None))
+                                    .order_by(LeadScore.id.desc()).limit(1))
+    for stale in current_rows[:-1]:  # one current row per firm (older versions could leave two)
+        stale.is_current = False
+    score = current_rows[-1] if current_rows else None
+    if score is None:
+        score = LeadScore(organization_id=org.id, is_current=True)
+        db.add(score)
+        if batch is not None:
+            batch.set_current_score(org.id, score)
     total = products.total + identity.total + contact.total + activity.total + fit.total
-    score = LeadScore(
-        organization_id=org.id, total=total, products_score=products.total, identity_score=identity.total,
-        contact_score=contact.total, activity_score=activity.total, fit_score=fit.total, is_current=True,
-        rationale=[
-            {"component": "Relevant financial products", "score": products.total, "max": MAX["products"], "details": products.lines},
-            {"component": "Identity & registration verification", "score": identity.total, "max": MAX["identity"], "details": identity.lines},
-            {"component": "Contact information quality", "score": contact.total, "max": MAX["contact"], "details": contact.lines},
-            {"component": "Active business evidence", "score": activity.total, "max": MAX["activity"], "details": activity.lines},
-            {"component": "Strategic fit", "score": fit.total, "max": MAX["fit"], "details": fit.lines},
-        ],
-    )
-    # Overrides survive recomputation until an admin clears them.
-    if prev_override and prev_override.override_score is not None:
-        score.override_score = prev_override.override_score
-        score.override_reason = prev_override.override_reason
-        score.overridden_by_id = prev_override.overridden_by_id
-        score.overridden_at = prev_override.overridden_at
-    db.add(score)
+    score.total, score.products_score, score.identity_score = total, products.total, identity.total
+    score.contact_score, score.activity_score, score.fit_score = contact.total, activity.total, fit.total
+    score.rationale = [
+        {"component": "Relevant financial products", "score": products.total, "max": MAX["products"], "details": products.lines},
+        {"component": "Identity & registration verification", "score": identity.total, "max": MAX["identity"], "details": identity.lines},
+        {"component": "Contact information quality", "score": contact.total, "max": MAX["contact"], "details": contact.lines},
+        {"component": "Active business evidence", "score": activity.total, "max": MAX["activity"], "details": activity.lines},
+        {"component": "Strategic fit", "score": fit.total, "max": MAX["fit"], "details": fit.lines},
+    ]
+    score.computed_at = datetime.now(timezone.utc)
+    # Overrides survive recomputation until an admin clears them: the score carries the latest override on
+    # record (normally already its own; set_override(None) clears them on every row).
+    if latest_override is not None and latest_override is not score:
+        score.override_score = latest_override.override_score
+        score.override_reason = latest_override.override_reason
+        score.overridden_by_id = latest_override.overridden_by_id
+        score.overridden_at = latest_override.overridden_at
     effective = score.override_score if score.override_score is not None else total
     org.lead_score = effective
     org.lead_priority = priority_for(effective)
     _refresh_identity_status(org, identity.total)
-    db.flush()
+    if batch is None:
+        db.flush()
     return score
 
 
@@ -177,7 +200,8 @@ def _aware(dt: datetime) -> datetime:
 
 
 def set_override(db: Session, org: Organization, score: int | None, reason: str, user_id: int) -> LeadScore:
-    current = db.scalar(select(LeadScore).where(LeadScore.organization_id == org.id, LeadScore.is_current.is_(True)))
+    current = db.scalar(select(LeadScore).where(LeadScore.organization_id == org.id, LeadScore.is_current.is_(True))
+                        .order_by(LeadScore.id.desc()).limit(1))
     if current is None:
         current = compute(db, org)
     current.override_score = score

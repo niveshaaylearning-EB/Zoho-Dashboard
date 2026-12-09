@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { eq, inArray } from "drizzle-orm";
+import { eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import type { Job } from "@/db/schema";
 import { aiConfigured, AiError } from "@/lib/ai/client";
@@ -69,9 +69,8 @@ export function rulesFor(job: Job, ctx: MatchContext): RuleMatch {
 
 type SaveableMatch = RuleMatch & { model?: string; summary?: string; interviewProbability?: number };
 
-export async function saveMatch(jobId: number, m: SaveableMatch, method: "ai" | "rules", profileHash: string) {
-  const db = await getDb();
-  const values = {
+function matchValues(jobId: number, m: SaveableMatch, method: "ai" | "rules", profileHash: string) {
+  return {
     jobId,
     score: m.score,
     label: m.label,
@@ -91,6 +90,11 @@ export async function saveMatch(jobId: number, m: SaveableMatch, method: "ai" | 
     profileHash,
     createdAt: new Date(),
   };
+}
+
+export async function saveMatch(jobId: number, m: SaveableMatch, method: "ai" | "rules", profileHash: string) {
+  const db = await getDb();
+  const values = matchValues(jobId, m, method, profileHash);
   await db.insert(schema.jobMatches).values(values).onConflictDoUpdate({ target: schema.jobMatches.jobId, set: values });
   if (m.categoryKey) await db.update(schema.jobs).set({ categoryKey: m.categoryKey }).where(eq(schema.jobs.id, jobId));
 }
@@ -119,12 +123,9 @@ export async function analyzeJobs(jobIds: number[], opts: { useAi?: boolean; max
     : [];
   const aiIds = new Set(aiQueue.map((s) => s.job.id));
 
-  for (const s of scored) {
-    if (!aiIds.has(s.job.id)) {
-      await saveMatch(s.job.id, s.rule, "rules", ctx.profileHash);
-      out.analyzedRules++;
-    }
-  }
+  const ruleOnly = scored.filter((s) => !aiIds.has(s.job.id));
+  await saveMatches(ruleOnly.map((s) => ({ jobId: s.job.id, m: s.rule })), "rules", ctx.profileHash);
+  out.analyzedRules += ruleOnly.length;
 
   let stop = false;
   const concurrency = Number(process.env.AI_CONCURRENCY ?? 3);
@@ -157,14 +158,57 @@ export async function analyzeJobs(jobIds: number[], opts: { useAi?: boolean; max
   return out;
 }
 
+/** saveMatch for many jobs at once: multi-row upserts and one category update per category, so re-scoring
+ * ~850 jobs costs a handful of round trips to the shared database instead of one or two per job. */
+async function saveMatches(items: { jobId: number; m: SaveableMatch }[], method: "ai" | "rules", profileHash: string) {
+  if (!items.length) return;
+  const db = await getDb();
+  const cols = getTableColumns(schema.jobMatches);
+  const rows = items.map(({ jobId, m }) => matchValues(jobId, m, method, profileHash));
+  const set = Object.fromEntries(
+    Object.keys(rows[0])
+      .filter((k) => k !== "jobId")
+      .map((k) => [k, sql.raw(`excluded."${cols[k as keyof typeof cols].name}"`)]),
+  );
+  const byCategory = new Map<string, number[]>();
+  for (const { jobId, m } of items) if (m.categoryKey) byCategory.set(m.categoryKey, [...(byCategory.get(m.categoryKey) ?? []), jobId]);
+  await db.transaction(async (tx) => {
+    for (let i = 0; i < rows.length; i += 200) {
+      await tx.insert(schema.jobMatches).values(rows.slice(i, i + 200)).onConflictDoUpdate({ target: schema.jobMatches.jobId, set });
+    }
+    for (const [categoryKey, ids] of byCategory) {
+      for (let i = 0; i < ids.length; i += 1000) {
+        await tx.update(schema.jobs).set({ categoryKey }).where(inArray(schema.jobs.id, ids.slice(i, i + 1000)));
+      }
+    }
+  });
+}
+
 /** Re-apply the current weights to every stored breakdown (no AI calls). */
 export async function reweightAllMatches() {
   const db = await getDb();
   const prefs = await getPrefs();
-  const rows = await db.select({ id: schema.jobMatches.id, breakdown: schema.jobMatches.breakdown }).from(schema.jobMatches);
+  const rows = await db
+    .select({ id: schema.jobMatches.id, breakdown: schema.jobMatches.breakdown, score: schema.jobMatches.score, label: schema.jobMatches.label })
+    .from(schema.jobMatches);
+  // Scores are whole numbers in a small range: group the changed rows by their new score and update each
+  // group in one statement (a round trip to the shared database costs ~20 ms; one per row took ~20-30 s).
+  const byScore = new Map<number, (typeof rows)[number]["id"][]>();
   for (const r of rows) {
     const score = scoreFromFits(r.breakdown, prefs.scoringWeights);
-    await db.update(schema.jobMatches).set({ score, label: labelFor(score) }).where(eq(schema.jobMatches.id, r.id));
+    if (score === r.score && labelFor(score) === r.label) continue;
+    const ids = byScore.get(score) ?? [];
+    ids.push(r.id);
+    byScore.set(score, ids);
+  }
+  if (byScore.size) {
+    await db.transaction(async (tx) => {
+      for (const [score, ids] of byScore) {
+        for (let i = 0; i < ids.length; i += 1000) {
+          await tx.update(schema.jobMatches).set({ score, label: labelFor(score) }).where(inArray(schema.jobMatches.id, ids.slice(i, i + 1000)));
+        }
+      }
+    });
   }
   return rows.length;
 }

@@ -10,13 +10,15 @@ Writes: data/emails_master.jsonl, data/threads.csv, data/insights/insights_<date
 """
 import csv
 import json
-import os
 import re
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-DATA = Path(os.environ.get("TRACKER_DATA", Path.cwd() / "data"))
+import datastore
+
+# The TRACKER_DATA folder, or the database when DATABASE_URL is set (datastore.py)
+DATA = datastore.tracker_root(default=Path.cwd() / "data")
 RAW = DATA / "raw"
 MASTER = DATA / "emails_master.jsonl"
 INSIGHTS = DATA / "insights"

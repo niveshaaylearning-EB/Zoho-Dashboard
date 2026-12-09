@@ -11,8 +11,7 @@ import { superviseEngine, type EngineHandle } from "./engineSupervisor.js";
  * Its screens (services/crm/frontend, a Vite build — `npm run build` there) are static files that
  * routes/crm.ts serves itself, so there is no second process for them.
  *
- * Its data lives in its own PostgreSQL database (schema dash_data), set in the engine's settings:
- * locally services/crm/backend/.env (DATABASE_URL=…), on the server CRM_ENV_DATABASE_URL.
+ * Its data is in the shared database (DATABASE_URL), schema dash_data.
  */
 export const CRM_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../services/crm");
 export const CRM_DIST = path.join(CRM_ROOT, "frontend", "dist");
@@ -40,6 +39,10 @@ export function startCrmEngine() {
       TRUSTED_PROXY_SECRET: env.CRM_SECRET,
       // Same-origin behind this API: no browser talks to the engine directly.
       ALLOWED_ORIGINS: "",
+      DATABASE_URL: env.DATABASE_URL,
+      DATABASE_CA_FILE: env.DATABASE_CA_FILE,
+      // The database server is shared (80 connections in all): 4 kept open, 4 more at a peak.
+      DATABASE_POOL_SIZE: "4",
     },
   });
 }

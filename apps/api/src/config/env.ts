@@ -1,5 +1,10 @@
 import "dotenv/config";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
+
+// Amazon's public list of RDS/Lightsail database certificates, kept in this repo (certs/).
+const DEFAULT_DATABASE_CA_FILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../certs/aws-rds-global-bundle.pem");
 
 const envSchema = z.object({
   PORT: z.coerce.number().default(4000),
@@ -8,8 +13,27 @@ const envSchema = z.object({
   // public internet (see lib/tunnelManager.ts), so the main app (auth, PII, real-send actions)
   // is never reachable from outside this machine's own network.
   CONTENT_PORT: z.coerce.number().default(4001),
+  // The one PostgreSQL database every section keeps all its data in (README: "Where the data lives").
+  // Other company apps share it, so each section has a schema of its own: this app's tables are in
+  // DATABASE_SCHEMA (default hub — packages/db reads it), the engines' in hub_distributor,
+  // hub_email_tracker and hub_jobs (lib/*Engine.ts passes those), the CRM's in dash_data.
   DATABASE_URL: z.string().min(1),
-  JWT_SECRET: z.string().min(1),
+  DATABASE_SCHEMA: z
+    .string()
+    .default("")
+    .transform((v) => v.trim() || "hub")
+    .refine((v) => /^[a-z_][a-z0-9_]{0,62}$/.test(v), "must be a plain lower-case name (letters, digits, _)"),
+  // Certificates that verify the database server (TLS, verify-full) when it isn't on this machine;
+  // passed to every engine too. Empty = the list in this repo (the Docker image sets its own path).
+  DATABASE_CA_FILE: z
+    .string()
+    .default("")
+    .transform((v) => v.trim() || DEFAULT_DATABASE_CA_FILE),
+  // Signs everyone's session. The example file's placeholder is public, so it is refused.
+  JWT_SECRET: z
+    .string()
+    .min(1)
+    .refine((v) => !/change-me/i.test(v), "is still the example placeholder — set a long random value"),
   // Confirmation password gating any REAL send-to-every-client action (schedule/send) — never
   // the test-recipients send. Deliberately not configurable anywhere in the app's UI/API, only
   // here — matches the explicit "not from here, not from anywhere" requirement. Required (no
@@ -92,7 +116,7 @@ const envSchema = z.object({
   DISTRIBUTOR_SECRET: z.string().default(""),
   // CRM section engine (lib/crmEngine.ts, routes/crm.ts): its FastAPI server, local only. Its
   // screens are a static build served by this API. CRM_SECRET is what the engine requires on every
-  // request. Its own settings (database on CRM_ENV_DATABASE_URL, mail, WhatsApp) arrive as CRM_ENV_*.
+  // request. Its own settings (mail, WhatsApp) arrive as CRM_ENV_*; its database is DATABASE_URL.
   CRM_ENABLED: z
     .string()
     .default("true")
@@ -101,26 +125,14 @@ const envSchema = z.object({
   CRM_SECRET: z.string().default(""),
   // Jobs engine (lib/jobsEngine.ts, routes/jobs.ts): a Next.js app on 127.0.0.1, private to
   // JOBS_OWNER_EMAIL (config/jobsOwner.ts) — who may open it is NOT a setting. JOBS_SECRET (32+
-  // characters) is what the engine requires on every request. Its own settings (API keys, database
-  // folder) arrive as JOBS_ENV_*; locally it also reads services/jobs/.env.local.
+  // characters) is what the engine requires on every request. Its own settings (API keys) arrive as
+  // JOBS_ENV_*; locally it also reads services/jobs/.env.local.
   JOBS_ENABLED: z
     .string()
     .default("true")
     .transform((v) => v === "true"),
   JOBS_PORT: z.coerce.number().default(8300),
   JOBS_SECRET: z.string().default(""),
-  // Where each engine keeps its data. Empty = its folder in this repo (services/*/data), which is
-  // what local development uses; on a server, point these at a persistent volume.
-  EMAIL_TRACKER_DATA_DIR: z.string().default(""),
-  DISTRIBUTOR_DATA_DIR: z.string().default(""),
-  // One-time "Import data" page for moving everything onto a new, empty server (routes/
-  // dataImport.ts). Set to true for go-live only, then remove it.
-  DATA_IMPORT_ENABLED: z
-    .string()
-    .default("false")
-    .transform((v) => v === "true"),
-  // psql (PostgreSQL client, version 18) used by the import; found on PATH if unset.
-  PSQL_BIN: z.string().default(""),
   // Claude is the primary model for stock-card extraction and the content check; Gemini is the
   // backup (Claude unavailable/declined) and takes over when the monthly budget is reached — see
   // services/aiBudget.ts. Postpaid key, so spend is capped: AI_MONTHLY_CAP_INR per calendar month

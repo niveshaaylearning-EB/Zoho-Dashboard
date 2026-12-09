@@ -20,6 +20,7 @@ from ..enums import ArnStatus, SourceKey
 from ..models import DistributorRegistration, Organization, SourceEvidence, VerificationHistory
 from . import usage
 from .normalization import normalize_arn, normalize_name, guess_holder_type, parse_date
+from .org_batch import OrgBatch
 
 AMFI_URL = "https://www.amfiindia.com/locate-distributor"
 STATUS_RANK = {ArnStatus.VERIFIED_ACTIVE: 5, ArnStatus.VERIFIED_EXPIRED: 4, ArnStatus.SUSPENDED: 3,
@@ -58,15 +59,27 @@ def set_registration_status(db: Session, reg: DistributorRegistration, status: s
     return prev != status
 
 
-def claimed_arns(db: Session, org_id: int) -> list[str]:
+def claimed_arns(db: Session, org_id: int, batch: OrgBatch | None = None) -> list[str]:
+    if batch is not None:
+        return batch.claimed_arns(org_id)
     rows = db.scalars(select(SourceEvidence.field_value).where(
         SourceEvidence.organization_id == org_id, SourceEvidence.field_name == "claimed_arn")).all()
     return sorted({r for r in rows if r})
 
 
-def sync_org_status(db: Session, org: Organization, user_id: int | None = None) -> str:
-    """Derive the organization's ARN status from its linked official registrations."""
-    regs = list(db.scalars(select(DistributorRegistration).where(DistributorRegistration.organization_id == org.id)))
+def _registration(db: Session, arn: str, batch: OrgBatch | None) -> DistributorRegistration | None:
+    if batch is not None:
+        return batch.registration(arn)
+    return db.scalar(select(DistributorRegistration).where(DistributorRegistration.arn == arn))
+
+
+def sync_org_status(db: Session, org: Organization, user_id: int | None = None, batch: OrgBatch | None = None) -> str:
+    """Derive the organization's ARN status from its linked official registrations (from the batch, if given)."""
+    if batch is not None:
+        regs = batch.regs(org.id)
+    else:
+        regs = list(db.scalars(select(DistributorRegistration).where(DistributorRegistration.organization_id == org.id)
+                               .order_by(DistributorRegistration.id)))
     prev = org.arn_status
     if regs:
         new = max((ArnStatus(r.arn_status) for r in regs), key=lambda s: STATUS_RANK[s])
@@ -87,12 +100,14 @@ def sync_org_status(db: Session, org: Organization, user_id: int | None = None) 
     return new
 
 
-def link_claimed_arns(db: Session, org: Organization) -> int:
+def link_claimed_arns(db: Session, org: Organization, batch: OrgBatch | None = None) -> int:
     linked = 0
-    for arn in claimed_arns(db, org.id):
-        reg = db.scalar(select(DistributorRegistration).where(DistributorRegistration.arn == arn))
+    for arn in claimed_arns(db, org.id, batch):
+        reg = _registration(db, arn, batch)
         if reg and reg.organization_id is None:
             reg.organization_id = org.id
+            if batch is not None:
+                batch.link_registration(org.id, reg)
             linked += 1
     return linked
 
@@ -140,16 +155,24 @@ def recheck_expiry(db: Session) -> int:
     return changed
 
 
-def verify_org(db: Session, org: Organization) -> str:
-    link_claimed_arns(db, org)
-    for arn in claimed_arns(db, org.id):
-        reg = db.scalar(select(DistributorRegistration).where(DistributorRegistration.arn == arn))
+def verify_org(db: Session, org: Organization, batch: OrgBatch | None = None) -> str:
+    """Link the firm's claimed ARNs to official registrations, then derive its ARN status. With a batch
+    (the batch jobs) everything is read from it and nothing is flushed here."""
+    link_claimed_arns(db, org, batch)
+    for arn in claimed_arns(db, org.id, batch):
+        reg = _registration(db, arn, batch)
         if reg is None:
-            reg = feed_lookup(db, arn)
-            if reg is not None and reg.organization_id is None:
-                reg.organization_id = org.id
-    db.flush()
-    return sync_org_status(db, org)
+            reg = feed_lookup(db, arn)  # None unless a licensed ARN feed is configured
+            if reg is not None:
+                if batch is not None:
+                    batch.add_registration(reg)
+                if reg.organization_id is None:
+                    reg.organization_id = org.id
+                    if batch is not None:
+                        batch.link_registration(org.id, reg)
+    if batch is None:
+        db.flush()
+    return sync_org_status(db, org, batch=batch)
 
 
 def manual_verify(db: Session, org: Organization, arn: str | None, status: str, evidence: str,
