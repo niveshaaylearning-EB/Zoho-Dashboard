@@ -45,7 +45,7 @@ To create a new migration after model changes, run `cd backend && alembic revisi
 ## Without Docker
 
 - API: `uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2`, with `DATABASE_URL=postgresql+psycopg://...`.
-- Jobs: leave `USE_CELERY=false` to run jobs in a thread inside the API process. An hourly local scheduler creates the maintenance jobs, a sender thread sends due communications every minute, and jobs interrupted by a restart become **paused** so they can be resumed from their checkpoint. Use a single API worker. With PostgreSQL, `USE_CELERY=true` is refused at start (by the API, a worker and beat): each Celery process would open its own job and sender connections, past this engine's 5-connection share of the database server (3 for requests, 1 for jobs, 1 for the sender and scheduler). Celery remains usable only with SQLite, for development.
+- Jobs: leave `USE_CELERY=false` to run jobs in threads inside the API process (all at once). An hourly local scheduler creates the maintenance jobs, a sender thread sends due communications every minute, and jobs interrupted by a restart become **paused** so they can be resumed from their checkpoint. Use a single API worker. With PostgreSQL, `USE_CELERY=true` is refused at start (by the API, a worker and beat): each Celery process would open its own job and sender connections, past this engine's 8-connection share of the database server (3 for requests, 3 shared by the jobs, 1 for the sender, 1 for the scheduler). Celery remains usable only with SQLite, for development.
 - Frontend: `npm ci && npm run build && node .next/standalone/server.js`, with `BACKEND_URL` pointing at the API. Copy `.next/static` and `public` beside the standalone server as the Dockerfile does.
 
 ## Local development notes

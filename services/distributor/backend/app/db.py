@@ -4,13 +4,14 @@ from contextlib import contextmanager
 from itertools import chain
 
 from sqlalchemy import JSON, String, create_engine, event, inspect, text
-from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import URL, Connection, Engine, make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from .config import Settings, get_settings
 
-JSONType = JSON().with_variant(JSONB(), "postgresql")
+# Plain JSON on every database: PostgreSQL stores it as written, keys in their order, as SQLite did
+# (migration 0009; JSONB would re-order them).
+JSONType = JSON()
 LOCAL_HOSTS = {"", "localhost", "127.0.0.1", "::1"}
 
 
@@ -21,9 +22,9 @@ class Base(DeclarativeBase):
     pass
 
 
-# PostgreSQL rejects text longer than a String(n) column (SQLite stored it whole), which would fail the
-# whole flush and roll back everything else in the transaction. Before every flush, anything too long is cut
-# to the column's length, with a warning naming the column (never the value).
+# Text columns are TEXT (migration 0008), so PostgreSQL stores any length, as SQLite did. A last-resort guard
+# only: should a String(n) column ever be added, a value too long for it is cut (with a warning naming the
+# column, never the value) instead of failing the whole flush. With no such column it does nothing.
 _string_limits: dict[type, list[tuple[str, int, str]]] = {}
 
 
@@ -53,14 +54,16 @@ def _cut_overlong_strings(session: Session, _flush_context, _instances) -> None:
                 setattr(obj, key, value[:length])
 
 
-# Connections to PostgreSQL, in three pools so no kind of work can take the connections another needs:
+# Connections to PostgreSQL, in four pools so no kind of work can take the connections another needs:
 #   API requests          DATABASE_POOL_SIZE (3), give up after 30 s;
-#   background jobs       DATABASE_JOB_CONNECTIONS (1); the runner starts no more job threads than this
-#                         (runner.JOB_SLOTS), so a job never waits for a connection another job holds;
-#   sender + scheduler    SENDER_CONNECTIONS (1): the communication sender (one pass at a time) and the hourly
-#                         scheduler, which wait up to BACKGROUND_WAIT seconds for it.
-# Default total: 5 (the shared server allows 80, most of them used by other apps).
+#   background jobs       DATABASE_JOB_CONNECTIONS (3), shared by every running job (all jobs run at once, as
+#                         before; each holds a connection only while it talks to the database, and waits up to
+#                         BACKGROUND_WAIT seconds for one);
+#   communication sender  SENDER_CONNECTIONS (1), held for a pass (one pass at a time);
+#   hourly scheduler      1 of its own, so a long sending pass never holds it up.
+# Default total: 8, this engine's share of the shared server (80 connections, about 42 used by other apps).
 SENDER_CONNECTIONS = 1
+SCHEDULER_CONNECTIONS = 1
 BACKGROUND_WAIT = 900
 
 
@@ -101,7 +104,48 @@ def make_engine(s: Settings | None = None, url: str | None = None, poolclass=Non
     u = make_url(url)
     pool = {"poolclass": poolclass} if poolclass else {
         "pool_size": pool_size or s.database_pool_size, "max_overflow": 0, "pool_recycle": 1800, "pool_timeout": pool_timeout}
-    return create_engine(u, pool_pre_ping=True, connect_args=pg_connect_args(s, u, name), **pool)
+    engine = create_engine(u, pool_pre_ping=True, connect_args=pg_connect_args(s, u, name), **pool)
+    event.listen(engine, "before_cursor_execute", _sqlite_like_lookups, retval=True)
+    return engine
+
+
+INT4_MIN, INT4_MAX = -2**31, 2**31 - 1
+
+
+def _sqlite_value(v):
+    if isinstance(v, str) and "\x00" in v:
+        return v.replace("\x00", "")
+    if isinstance(v, int) and not isinstance(v, bool) and not INT4_MIN <= v <= INT4_MAX:
+        return INT4_MAX if v > 0 else INT4_MIN
+    return v
+
+
+def _sqlite_like_lookups(conn, cursor, statement, parameters, context, executemany):
+    """Look-ups answer as they did on SQLite, instead of failing on PostgreSQL. A NUL character in a search
+    (?q=%00) is dropped, and a number beyond PostgreSQL's integer range (?city_id=2**40, /prospects/2**40) is
+    held at the range's end: every integer column here is 32-bit, so no stored value lies beyond it and the
+    query matches exactly the rows it did before ("not found", an empty list, or everything). Reads only."""
+    if executemany or not statement.lstrip()[:6].upper().startswith(("SELECT", "WITH")):
+        return statement, parameters
+    if "advisory" in statement:  # lock keys are 64-bit on purpose; never touch them
+        return statement, parameters
+    if isinstance(parameters, dict):
+        parameters = {k: _sqlite_value(v) for k, v in parameters.items()}
+    elif isinstance(parameters, (list, tuple)):
+        parameters = type(parameters)(_sqlite_value(v) for v in parameters)
+    return statement, parameters
+
+
+def sqlite_limit(n: int | None, cap: int | None = None) -> int | None:
+    """LIMIT as SQLite read it: a negative limit means no limit (PostgreSQL refuses it); else min(n, cap)."""
+    if n is None or n < 0:
+        return None
+    return min(n, cap) if cap is not None else n
+
+
+def sqlite_offset(n: int) -> int:
+    """OFFSET as SQLite read it: a negative offset counts as 0 (PostgreSQL refuses it)."""
+    return max(0, n)
 
 
 def ensure_schema(conn: Connection, schema: str | None) -> None:
@@ -121,10 +165,14 @@ JOB_CONNECTIONS = max(1, get_settings().database_job_connections)
 job_engine = engine if _sqlite else make_engine(pool_size=JOB_CONNECTIONS, pool_timeout=BACKGROUND_WAIT,
                                                 name="hub-distributor-jobs")
 JobSessionLocal = sessionmaker(bind=job_engine, autoflush=False, expire_on_commit=False)
-# The communication sender and the scheduler.
+# The communication sender.
 background_engine = engine if _sqlite else make_engine(pool_size=SENDER_CONNECTIONS, pool_timeout=BACKGROUND_WAIT,
                                                        name="hub-distributor-sender")
 BackgroundSessionLocal = sessionmaker(bind=background_engine, autoflush=False, expire_on_commit=False)
+# The hourly maintenance scheduler.
+scheduler_engine = engine if _sqlite else make_engine(pool_size=SCHEDULER_CONNECTIONS, pool_timeout=BACKGROUND_WAIT,
+                                                      name="hub-distributor-scheduler")
+SchedulerSessionLocal = sessionmaker(bind=scheduler_engine, autoflush=False, expire_on_commit=False)
 
 
 def get_db() -> Iterator[Session]:

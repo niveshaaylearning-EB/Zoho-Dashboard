@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 from collections.abc import Iterable
 
-from sqlalchemy import func, select, text
+from sqlalchemy import event, func, select, text
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm import Session, selectinload
 
@@ -85,17 +85,54 @@ def _apply_defaults(obj) -> None:
             setattr(obj, prop.key, default.arg(None))
 
 
+ORG_ID_LOCK = 0x4E49560001  # advisory lock "NIV" 1: new firm ids (prospect codes)
+
+
+def lock_org_ids(db: Session) -> None:
+    """PostgreSQL: take the new-firm-id lock for the rest of this transaction (once per transaction). Taken
+    at the start of every ingest, before its writes, so ingests run one at a time as they did on SQLite (one
+    writer) and two of them can never deadlock over it."""
+    if db.get_bind().dialect.name != "postgresql":
+        return
+    tx = db.get_transaction()
+    state = db.info.get("_org_ids")
+    if state is not None and state[0] is tx:
+        return
+    with db.no_autoflush:
+        db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": ORG_ID_LOCK})
+        top = db.scalar(select(func.max(Organization.id))) or 0
+    db.info["_org_ids"] = [db.get_transaction(), top]
+
+
+def next_org_id(db: Session) -> int:
+    """The next firm id, gap-free as before the move (SQLite gave max(id) + 1): the highest id plus one,
+    under the lock above, so concurrent imports, jobs and manual adds never collide or skip a code."""
+    lock_org_ids(db)
+    state = db.info["_org_ids"]
+    state[1] += 1
+    return state[1]
+
+
+@event.listens_for(Session, "before_flush")
+def _assign_org_ids(session: Session, _ctx, _instances) -> None:
+    """Every new firm on PostgreSQL gets its id from next_org_id (not the sequence, which leaves gaps)."""
+    if session.get_bind().dialect.name != "postgresql":
+        return
+    for obj in session.new:
+        if isinstance(obj, Organization) and obj.id is None:
+            obj.id = next_org_id(session)
+            if obj.prospect_code is None:
+                obj.prospect_code = f"NIV-{obj.id:06d}"
+
+
 class IdPool:
     """Ids for new rows taken from the tables' sequences (PostgreSQL) in blocks, so a new row's id is known
     without flushing it (one round trip per row). Disabled on SQLite, where callers flush as before.
 
-    An organization's id is also its visible prospect code (NIV-000123). Ids of a block that end up unused
-    (the chunk's last rows matched existing firms) are never handed out again, so prospect codes can have
-    gaps; that is accepted (a rolled-back insert already leaves one), and organizations take smaller blocks
-    to keep the gaps small: at most ORG_BLOCK - 1 codes per chunk of an import."""
+    An organization's id is also its visible prospect code (NIV-000123), so firms do not take sequence
+    blocks: they get max + 1 under a lock (next_org_id), gap-free as before the move."""
 
     BLOCK = 500
-    ORG_BLOCK = 50
 
     def __init__(self, db: Session):
         self.db = db
@@ -108,12 +145,15 @@ class IdPool:
             return False
         _apply_defaults(obj)
         if obj.id is None:
+            if isinstance(obj, Organization):
+                obj.id = next_org_id(self.db)
+                return True
             table = obj.__table__.name
             free = self.free.setdefault(table, [])
             if not free:
-                n = self.ORG_BLOCK if table == Organization.__tablename__ else self.BLOCK
                 free.extend(reversed(self.db.scalars(
-                    text("SELECT nextval(pg_get_serial_sequence(:t, 'id')) FROM generate_series(1, :n)"), {"t": table, "n": n}).all()))
+                    text("SELECT nextval(pg_get_serial_sequence(:t, 'id')) FROM generate_series(1, :n)"),
+                    {"t": table, "n": self.BLOCK}).all()))
             obj.id = free.pop()
         return True
 
@@ -347,6 +387,7 @@ def upsert_contact(db: Session, org: Organization, contact_type: str, value: str
 def ingest_prospect(db: Session, rp: RawProspect, job_id: int | None = None, cache: IngestCache | None = None) -> IngestResult:
     """With a cache (prefetched for this row's chunk), nothing is queried or flushed per row on PostgreSQL;
     the caller flushes after the chunk."""
+    lock_org_ids(db)  # before any write of this ingest (see lock_org_ids)
     norm_name = normalize_name(rp.name)
     website = normalize_url(rp.website)
     domain = identity_domain(website)

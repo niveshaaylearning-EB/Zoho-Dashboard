@@ -68,13 +68,17 @@ export function superviseEngine(spec: EngineSpec): EngineHandle {
       if (stopping) return;
       const now = Date.now();
       exits = exits.filter((t) => now - t < 10 * 60_000);
-      if (exits.length >= 5) {
-        log(`exited (code ${code}) 5 times in 10 minutes — not restarting. Check the log above, then restart the API.`);
-        return;
-      }
+      // Keeps trying for as long as the API runs: an engine that can't reach the shared database for a while
+      // (Wi-Fi reconnect, server maintenance) comes back by itself once it can. After 5 quick exits it slows
+      // down to one attempt every 5 minutes, so a real fault doesn't flood the log.
+      const slow = exits.length >= 5;
       exits.push(now);
-      log(`exited (code ${code}) — restarting in 5s`);
-      setTimeout(start, 5000);
+      log(slow
+        ? `exited (code ${code}) 5 times in 10 minutes — check the log above; trying again every 5 minutes`
+        : `exited (code ${code}) — restarting in 5s`);
+      setTimeout(() => {
+        if (!stopping) start();
+      }, slow ? 5 * 60_000 : 5000);
     });
   };
 

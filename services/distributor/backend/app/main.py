@@ -17,7 +17,7 @@ from sqlalchemy.exc import InterfaceError, OperationalError
 
 from .api import admin, communications, linkedin, operations, prospects
 from .config import BASE_DIR, Settings, get_settings, weak_secret_key
-from .db import BackgroundSessionLocal, SessionLocal, engine
+from .db import SchedulerSessionLocal, SessionLocal, engine
 from .services import filestore
 from .enums import JobType
 from .jobs import runner
@@ -59,7 +59,7 @@ def _local_scheduler(stop: threading.Event) -> None:
     """Without Celery beat, create maintenance jobs when their interval has elapsed."""
     while not stop.wait(3600):
         try:
-            with BackgroundSessionLocal() as db:
+            with SchedulerSessionLocal() as db:
                 for jt, every in MAINTENANCE:
                     last = db.scalar(select(DiscoveryJob.created_at).where(DiscoveryJob.job_type == jt).order_by(DiscoveryJob.id.desc()).limit(1))
                     if last is None or (last.replace(tzinfo=last.tzinfo or timezone.utc) < datetime.now(timezone.utc) - every):
@@ -142,7 +142,7 @@ async def prepare_database(s: Settings, sleep=asyncio.sleep) -> int:
 
 
 CELERY_REFUSED = ("USE_CELERY=true is not supported with PostgreSQL: every Celery worker process opens its own job and "
-                  "sender connections, which goes past this engine's 5-connection share of the database server. Set "
+                  "sender connections, which goes past this engine's 8-connection share of the database server. Set "
                   "USE_CELERY=false (jobs then run in threads inside the API process, within the connection budget).")
 
 

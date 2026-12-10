@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..connectors.search_api import provider_configured
-from ..db import get_db
+from ..db import get_db, sqlite_limit
 from ..enums import Role
 from ..models import AccessRequest, AuditLog, City, DataSource, Organization, SuppressionRecord, User
 from ..schemas import CityIn, CityOut, SuppressionIn, TokenOut, UserCreate, UserOut, UserUpdate
@@ -410,9 +410,9 @@ def remove_suppression(rec_id: int, db: Session = Depends(get_db), user: User = 
 
 @router.get("/audit")
 def audit_log(limit: int = 200, action: str | None = None, db: Session = Depends(get_db), _: User = Depends(require(Role.COMPLIANCE))):
-    q = select(AuditLog, User.email).outerjoin(User, User.id == AuditLog.user_id).order_by(AuditLog.created_at.desc()).limit(min(limit, 1000))
+    q = select(AuditLog, User.email).outerjoin(User, User.id == AuditLog.user_id).order_by(AuditLog.created_at.desc()).limit(sqlite_limit(limit, 1000))
     if action:
-        q = q.where(AuditLog.action.like(f"{action}%"))
+        q = q.where(func.lower(AuditLog.action).like(f"{action}%".lower()))  # case-insensitive, as SQLite LIKE was
     return [{"id": a.id, "user": email, "action": a.action, "entity_type": a.entity_type, "entity_id": a.entity_id,
              "details": a.details, "ip": a.ip_address, "created_at": a.created_at} for a, email in db.execute(q).all()]
 

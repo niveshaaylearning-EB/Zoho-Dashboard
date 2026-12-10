@@ -4,11 +4,10 @@ import * as schema from "./schema";
 import {
   DEFAULT_CATEGORIES,
   DEFAULT_COMPANIES,
-  DEFAULT_PREFERENCES,
-  DEFAULT_PROFILE,
   DEFAULTS_REVISION,
   type DefaultCompany,
 } from "@/lib/defaults-data";
+import { defaultPreferences, defaultProfile } from "@/lib/personal-defaults";
 import { SOURCE_DEFS } from "@/lib/sources/registry";
 import { normalizeCompany } from "@/lib/parse/normalize";
 
@@ -38,10 +37,10 @@ export async function ensureDefaults(db: Db) {
   const existing = await db.select({ id: schema.candidateProfile.id }).from(schema.candidateProfile).limit(1);
   if (existing.length === 0) {
     await db.transaction(async (tx) => {
-      await tx.insert(schema.candidateProfile).values({ id: 1, ...DEFAULT_PROFILE }).onConflictDoNothing();
+      await tx.insert(schema.candidateProfile).values({ id: 1, ...defaultProfile() }).onConflictDoNothing();
       await tx
         .insert(schema.searchPreferences)
-        .values({ id: 1, ...DEFAULT_PREFERENCES, defaultsRevision: DEFAULTS_REVISION })
+        .values({ id: 1, ...defaultPreferences(), defaultsRevision: DEFAULTS_REVISION })
         .onConflictDoNothing();
       await tx
         .insert(schema.searchCategories)
@@ -55,7 +54,7 @@ export async function ensureDefaults(db: Db) {
     .from(schema.searchPreferences)
     .where(eq(schema.searchPreferences.id, 1));
   if (prefs.length === 0) {
-    await db.insert(schema.searchPreferences).values({ id: 1, ...DEFAULT_PREFERENCES, defaultsRevision: DEFAULTS_REVISION }).onConflictDoNothing();
+    await db.insert(schema.searchPreferences).values({ id: 1, ...defaultPreferences(), defaultsRevision: DEFAULTS_REVISION }).onConflictDoNothing();
   } else if (prefs[0].rev < DEFAULTS_REVISION) {
     await upgradeCompanies(db, prefs[0].rev);
   }

@@ -130,7 +130,10 @@ def run_once():
     elif latest_stored:
         since = latest_stored - OVERLAP     # e.g. the laptop record, or an uploaded history
     else:
-        datastore.check_may_start_fresh("Tracker")
+        # Mail already waiting in raw/ (an uploaded history, or a collection that wasn't merged yet) means this
+        # data store is in use, not a never-imported one: start from TRACKER_START as before and merge it below.
+        if not any((TRACKER_DATA / "raw").glob("*.jsonl")):
+            datastore.check_may_start_fresh("Tracker")
         since = datetime.fromisoformat(os.environ.get("TRACKER_START", "2026-07-01T00:00:00Z").replace("Z", "+00:00"))
 
     rows = collect(Mailbox(), since)
@@ -179,14 +182,11 @@ def refresh_safely():
         return run_once()
     except Exception as exc:
         from sorter import NeedsLogin
-        if not isinstance(exc, NeedsLogin):
-            msg = f"Update failed: {exc}"
-        elif datastore.db_mode():
-            msg = ("Sign-in needed: in services/email-tracker run  python sorter.py --login --hub  (on the PC or the "
-                   "server console), sign in as the mailbox, then update again.")
-        else:
-            msg = ("Sign-in needed: run  python cloud\\sorter.py --login  (laptop) or  python sorter.py --login  "
-                   "(Easypanel console), sign in as the mailbox, then update again.")
+        # The dashboard shows this text word for word as before the move to the database. (In database
+        # mode the sign-in is done with  python sorter.py --login --hub ; the sorter's own log says so.)
+        msg = ("Sign-in needed: run  python cloud\\sorter.py --login  (laptop) or  python sorter.py --login  "
+               "(Easypanel console), sign in as the mailbox, then update again." if isinstance(exc, NeedsLogin)
+               else f"Update failed: {exc}")
         state = load_state()
         state["last_error"] = {"at": datetime.now(timezone.utc).isoformat(), "message": msg}
         TRACKER_DATA.mkdir(parents=True, exist_ok=True)

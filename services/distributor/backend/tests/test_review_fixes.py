@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, select, text
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from app import main
@@ -90,7 +90,7 @@ def test_long_suppression_reason_stops_the_enrolment_without_failing_the_pass(cl
     counts = comm.process_due(db, now=later)
     assert counts["errors"] == 0 and counts["stopped"] == 1 and counts["sent"] == 1
     db.expire_all()
-    assert eb.status == "stopped" and eb.stopped_reason.startswith("Suppressed: ") and len(eb.stopped_reason) <= 300
+    assert eb.status == "stopped" and eb.stopped_reason.startswith("Suppressed: ") and len(eb.stopped_reason) > 300  # whole
     assert _sent(a) == 2 and ea.status == "completed"
     before = len(mail)
     assert comm.process_due(db, now=later + timedelta(minutes=1))["processed"] == 0
@@ -112,11 +112,14 @@ def test_a_failing_enrolment_never_undoes_messages_already_sent(client, admin_he
     assert counts["sent"] == 1 and counts["errors"] == 1
     assert _sent(a) == 2  # Alpha's follow-up is committed, though Beta failed after it in the same pass
     db.expire_all()
-    assert eb.status == "active" and eb.next_due_at.replace(tzinfo=timezone.utc) > later + timedelta(minutes=59)
-    assert "simulated database error" in eb.waiting_reason and len(eb.waiting_reason) <= 300
+    # As before the move: Beta stays due and is tried again on the next minute's pass.
+    assert eb.status == "active" and eb.next_due_at.replace(tzinfo=timezone.utc) <= later and not eb.waiting_reason
     sent_before = len(mail)
-    comm.process_due(db, now=later + timedelta(minutes=1))  # Beta is on hold, Alpha is complete: nothing goes out again
-    assert len(mail) == sent_before
+    again = comm.process_due(db, now=later + timedelta(minutes=1))  # Alpha is complete: nothing goes out again
+    assert len(mail) == sent_before and again["errors"] == 1
+    monkeypatch.setattr(governance, "is_suppressed", real)  # the error clears: Beta's follow-up goes out, once
+    comm.process_due(db, now=later + timedelta(minutes=2))
+    assert _sent(b) == 2 and len(mail) == sent_before + 1
 
 
 def test_an_attachment_is_read_once_per_pass(db, monkeypatch):
@@ -134,15 +137,26 @@ def test_an_attachment_is_read_once_per_pass(db, monkeypatch):
 
 # ------------------------------------------------------------------ [2] text longer than its column
 
-def test_overlong_text_is_cut_to_the_column_before_a_flush(db, caplog):
+def test_long_text_is_stored_whole_as_before(db, caplog):
+    """Round 6 [18]: SQLite stored any length; PostgreSQL now does too (every text column is TEXT)."""
+    from app.models import AuditLog
+    from app.services import audit
+
     org = ingest_prospect(db, RawProspect(name="Long Model Wealth", source_key=SourceKey.MANUAL, source_url="https://lm.example")).organization
-    org.business_model = "Distributes mutual funds, PMS and AIFs to HNIs across Pune and Mumbai. " * 10  # ~700 chars
+    long_model = "Distributes mutual funds, PMS and AIFs to HNIs across Pune and Mumbai. " * 10  # ~700 chars
+    org.business_model = long_model
+    name = "AMFI_Locate_Distributor_export_Mumbai_and_Pune_city_wise_December_2026_final_version.xlsx"
+    audit.log(db, "import.amfi", None, "import", name, {})
     with caplog.at_level(logging.WARNING, logger="app.db"):
-        db.flush()
-    assert len(org.business_model) == 300
-    assert any("organizations.business_model" in r.getMessage() and "cut" in r.getMessage() for r in caplog.records)
-    assert "Distributes" not in caplog.text  # the column is named, never the value
-    db.rollback()
+        db.commit()
+    assert "cut" not in caplog.text
+    with SessionLocal() as s:
+        assert s.get(Organization, org.id).business_model == long_model
+        assert s.scalar(select(AuditLog.entity_id).where(AuditLog.entity_id == name)) == name
+    if PG:
+        with engine.connect() as c:
+            assert not c.execute(text("SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = "
+                                      "current_schema() AND data_type = 'character varying' AND table_name <> 'alembic_version'")).all()
 
 
 # ------------------------------------------------------------------ [1] imports
@@ -173,7 +187,8 @@ def test_amfi_import_matches_within_and_across_chunks_like_one_row_at_a_time(db,
     created earlier in the same chunk and in an earlier chunk."""
     monkeypatch.setattr(amfi_import, "CHUNK_ROWS", 7)
     rows = _amfi_rows(771, 40)
-    s = amfi_import.import_amfi_file(db, _amfi_xlsx(rows), "chunks.xlsx", user_id=None, commit_chunks=True)
+    s = amfi_import.import_amfi_file(db, _amfi_xlsx(rows), "chunks.xlsx", user_id=None)
+    db.commit()
     assert s["registrations_created"] == 40 and not s["errors"]
     chunked = {r["ARN"]: db.scalar(select(DistributorRegistration.organization_id).where(DistributorRegistration.arn == r["ARN"]))
                for r in rows}
@@ -207,7 +222,7 @@ def test_amfi_import_matches_within_and_across_chunks_like_one_row_at_a_time(db,
 def test_amfi_import_needs_well_under_one_round_trip_per_row(db):
     rows = _amfi_rows(773, 300)
     with _count_statements() as n:
-        s = amfi_import.import_amfi_file(db, _amfi_xlsx(rows), "speed.xlsx", user_id=None, commit_chunks=True)
+        s = amfi_import.import_amfi_file(db, _amfi_xlsx(rows), "speed.xlsx", user_id=None)
     db.commit()
     assert s["registrations_created"] == 300 and s["prospects_created"] + s["prospects_matched"] == 300
     # Before: ~15 statements per row (31 for new firms). PostgreSQL batches inserts and takes ids from the
@@ -347,9 +362,10 @@ def _audits(action):
         return [a.details for a in s.scalars(select(AuditLog).where(AuditLog.action == action).order_by(AuditLog.id))]
 
 
-def test_a_failed_amfi_chunk_leaves_the_committed_firms_complete(db, monkeypatch):
-    """[3] Chunks commit as they go: when a later chunk fails, the firms already committed have their status
-    synced and a score, and the audit log says the import stopped part way."""
+def test_a_failed_amfi_import_saves_nothing_as_before(client, monkeypatch):
+    """[12] As before the move: the whole file is one transaction. A row failing in the second chunk leaves
+    nothing from the file behind (no registrations, firms or audit row), and the upload reports the error."""
+    from app.api import operations
     monkeypatch.setattr(amfi_import, "CHUNK_ROWS", 5)
     rows = _amfi_rows(774, 12)
     real, calls = amfi_import._import_row, [0]
@@ -361,22 +377,17 @@ def test_a_failed_amfi_chunk_leaves_the_committed_firms_complete(db, monkeypatch
         return real(*a, **k)
 
     monkeypatch.setattr(amfi_import, "_import_row", failing_in_chunk_two)
-    with pytest.raises(RuntimeError):
-        amfi_import.import_amfi_file(db, _amfi_xlsx(rows), "partial.xlsx", user_id=None, commit_chunks=True)
-    db.rollback()
+    before = len(_audits("import.amfi"))
+    with SessionLocal() as s, pytest.raises(RuntimeError):
+        operations._run_amfi_import(s, _amfi_xlsx(rows), "partial.xlsx", None, "directory", True, None, False)
     with SessionLocal() as s:
-        regs = [s.scalar(select(DistributorRegistration).where(DistributorRegistration.arn == r["ARN"])) for r in rows]
-        assert all(regs[:5]) and not any(regs[5:])  # chunk 1 kept, chunk 2 rolled back
-        for reg in regs[:5]:
-            org = s.get(Organization, reg.organization_id)
-            assert org.arn_status == "Verified Active" and org.lead_score is not None, (org.arn_status, org.lead_score)
-    last = _audits("import.amfi")[-1]
-    assert last["partial"] is True and last["rows_committed"] == 5 and last["rows_total"] == 12 and "disk full" in last["error"]
-    assert last["registrations_created"] == 5
+        assert not any(s.scalar(select(DistributorRegistration).where(DistributorRegistration.arn == r["ARN"])) for r in rows)
+        assert not s.scalar(select(func.count()).select_from(Organization).where(Organization.name.in_([r["ARN Holder's Name"] for r in rows])))
+    assert len(_audits("import.amfi")) == before
 
 
-def test_a_failed_csv_chunk_keeps_the_committed_chunks_scored(client, admin_headers, monkeypatch):
-    """[8] The CSV prospect import commits per chunk, with the same partial handling as AMFI."""
+def test_a_failed_csv_import_saves_nothing_as_before(client, admin_headers, monkeypatch):
+    """[12] The CSV prospect import is all-or-nothing too (as before), while still working in chunks."""
     from app.api import operations
     from app.services import ingest
 
@@ -390,23 +401,117 @@ def test_a_failed_csv_chunk_keeps_the_committed_chunks_scored(client, admin_head
         return ingest.ingest_prospect(*a, **k)
 
     monkeypatch.setattr(operations, "ingest_prospect", failing_in_chunk_two)
+    before = len(_audits("import.prospects"))
     lines = ["name,website,city,source_url"] + [f"Partial Csv Firm {i},partialcsv{i}.in,Pune,https://partialcsv{i}.in/" for i in range(12)]
     with pytest.raises(RuntimeError):
         client.post("/api/imports/prospects", headers=admin_headers, data={"source": "csv_import"},
                     files={"file": ("partial.csv", chr(10).join(lines).encode(), "text/csv")})
     with SessionLocal() as s:
-        orgs = [s.scalar(select(Organization).where(Organization.name == f"Partial Csv Firm {i}")) for i in range(12)]
-        assert all(orgs[:5]) and not any(orgs[5:])
-        assert all(o.lead_score is not None for o in orgs[:5])
-    last = _audits("import.prospects")[-1]
-    assert last["partial"] is True and last["rows_committed"] == 5 and last["created"] == 5
+        assert not any(s.scalar(select(Organization).where(Organization.name == f"Partial Csv Firm {i}")) for i in range(12))
+    assert len(_audits("import.prospects")) == before
 
 
-@pytest.mark.skipif(not PG, reason="ids come from the sequences on PostgreSQL only")
-def test_new_firm_ids_are_taken_in_blocks(db):
-    """[4] One sequence read per IdPool.ORG_BLOCK new firms, not one per firm."""
+def test_a_chunked_csv_import_scores_every_firm(client, admin_headers, monkeypatch):
+    from app.api import operations
+    monkeypatch.setattr(operations, "IMPORT_CHUNK", 5)
+    lines = ["name,website,city,source_url"] + [f"Whole Csv Firm {i},wholecsv{i}.in,Pune,https://wholecsv{i}.in/" for i in range(12)]
+    r = client.post("/api/imports/prospects", headers=admin_headers, data={"source": "csv_import"},
+                    files={"file": ("whole.csv", chr(10).join(lines).encode(), "text/csv")})
+    assert r.status_code == 200 and r.json()["created"] == 12, r.text
+    with SessionLocal() as s:
+        orgs = [s.scalar(select(Organization).where(Organization.name == f"Whole Csv Firm {i}")) for i in range(12)]
+        assert all(orgs) and all(o.lead_score is not None for o in orgs)
+    assert set(_audits("import.prospects")[-1]) == {"created", "matched", "source"}  # the old audit details
+
+
+def _codes(db, names):
+    return [db.scalar(select(Organization.prospect_code).where(Organization.name == n)) for n in names]
+
+
+def _num(code):
+    return int(code.split("-")[1])
+
+
+def test_prospect_codes_have_no_gaps_across_imports_and_manual_adds(client, admin_headers, db, monkeypatch):
+    """[17] As before the move (SQLite: max(id) + 1), prospect codes run on without gaps: a chunked import
+    whose last rows match existing firms, then a firm added by hand, then a failed (rolled back) import, then
+    another hand-added firm."""
+    from app.api import operations
+    monkeypatch.setattr(operations, "IMPORT_CHUNK", 4)
+    db.commit()
+    top = db.scalar(select(func.max(Organization.id))) or 0
+    lines = ["name,website,city,source_url"] + [f"Gapless Firm {i},gapless{i}.in,Pune,https://gapless{i}.in/" for i in range(6)]
+    lines += [f"Gapless Firm {i},gapless{i}.in,Pune,https://gapless{i}.in/" for i in range(2)]  # match, create nothing
+    r = client.post("/api/imports/prospects", headers=admin_headers, data={"source": "csv_import"},
+                    files={"file": ("gapless.csv", chr(10).join(lines).encode(), "text/csv")})
+    assert r.status_code == 200 and r.json()["created"] == 6, r.text
+    _firm(client, admin_headers, "Gapless Hand Firm", 701)
+
+    calls = [0]
+    from app.services import ingest
+
+    def fail_late(*a, **k):
+        calls[0] += 1
+        if calls[0] == 3:
+            raise RuntimeError("boom")
+        return ingest.ingest_prospect(*a, **k)
+
+    monkeypatch.setattr(operations, "ingest_prospect", fail_late)
+    bad = ["name,website,city,source_url"] + [f"Rolled Back Firm {i},rolledback{i}.in,Pune,https://rb{i}.in/" for i in range(4)]
+    with pytest.raises(RuntimeError):
+        client.post("/api/imports/prospects", headers=admin_headers, data={"source": "csv_import"},
+                    files={"file": ("bad.csv", chr(10).join(bad).encode(), "text/csv")})
+    _firm(client, admin_headers, "Gapless Hand Firm Two", 702)
+
+    db.expire_all()
+    codes = _codes(db, [f"Gapless Firm {i}" for i in range(6)] + ["Gapless Hand Firm", "Gapless Hand Firm Two"])
+    assert [_num(c) for c in codes] == list(range(top + 1, top + 9)), codes
+    for c in codes:
+        assert db.scalar(select(Organization.id).where(Organization.prospect_code == c)) == _num(c)
+
+
+@pytest.mark.skipif(not PG, reason="SQLite has one writer; the lock is PostgreSQL's")
+def test_prospect_codes_stay_gap_free_when_firms_are_added_at_the_same_time(db):
+    """[17] Several connections adding firms at once (an import, a job, a hand-added firm) never collide and
+    leave no gap."""
+    import threading
+
+    from app.services.ingest import RawProspect, ingest_prospect
+    db.commit()
+    top = db.scalar(select(func.max(Organization.id))) or 0
+    errors = []
+
+    def worker(w):
+        try:
+            for i in range(5):
+                with SessionLocal() as s:
+                    n = f"Concurrent Firm {w}-{i}"
+                    ingest_prospect(s, RawProspect(name=n, source_key=SourceKey.CSV_IMPORT, website=f"conc{w}x{i}.in",
+                                                   city="Pune", source_url=f"https://conc{w}x{i}.in/"))
+                    s.commit()
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=worker, args=(w,)) for w in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert not errors, errors
+    db.expire_all()
+    ids = sorted(db.scalars(select(Organization.id).where(Organization.name.like("Concurrent Firm %"))))
+    assert ids == list(range(top + 1, top + 16)), ids
+
+
+@pytest.mark.skipif(not PG, reason="ids come from IdPool on PostgreSQL only")
+def test_new_firm_ids_need_no_query_per_firm(db):
+    """[4] An import still needs no round trip per new firm: the lock and the highest id are read once per
+    transaction, then ids count up from there."""
     from app.services.ingest import IdPool
 
+    db.commit()
+    top = db.scalar(select(func.max(Organization.id))) or 0
+    db.commit()
     pool = IdPool(db)
     with _count_statements() as n:
         ids = []
@@ -415,8 +520,8 @@ def test_new_firm_ids_are_taken_in_blocks(db):
             pool.assign(o)
             ids.append(o.id)
     db.rollback()
-    assert n[0] == -(-120 // IdPool.ORG_BLOCK) == 3
-    assert ids == sorted(ids) and len(set(ids)) == 120
+    assert n[0] <= 2, n[0]
+    assert ids == list(range(top + 1, top + 121))
 
 
 def test_enrolling_answers_at_once_and_sends_in_the_background(client, admin_headers, mail, monkeypatch):
@@ -441,6 +546,87 @@ def test_enrolling_answers_at_once_and_sends_in_the_background(client, admin_hea
     assert r.status_code == 200 and r.json() == {"sending": True}
     assert comm.wait_idle(30)
     assert _sent(oid) == 1 and len(mail) == 1
+
+
+def test_enrolling_and_process_now_wait_for_the_pass_and_answer_with_its_counts_as_before(client, admin_headers, mail):
+    """[3]+[4] As before the move: enrolling sends the first step within the request and answers
+    {enrolled, errors}; "Process now" answers with the pass's counts."""
+    oid = _firm(client, admin_headers, "Waiting Sender Firm", 903)
+    track = next(t for t in client.get("/api/comm/tracks", headers=admin_headers).json() if t["key"] == "new_distributor")
+    r = client.post("/api/comm/enroll", headers=admin_headers, json={"organization_ids": [oid], "track_id": track["id"], "approve": True})
+    assert r.status_code == 200 and set(r.json()) == {"enrolled", "errors"} and r.json()["enrolled"] == 1, r.json()
+    assert _sent(oid) == 1 and len(mail) == 1  # sent before the answer came back
+    r = client.post("/api/comm/process-now", headers=admin_headers)
+    body = r.json()
+    assert r.status_code == 200 and {"processed", "sent", "failed", "skipped", "held", "stopped", "completed"} <= set(body), body
+    assert "sending" not in body and "busy" not in body
+
+
+def test_process_now_waits_for_a_running_pass_then_runs_its_own(client, admin_headers, mail, monkeypatch):
+    """[4] A pass already running (the minute sender) is waited for, then this request runs its own pass and
+    answers with its counts; it never comes back early with nothing, and nothing is sent twice."""
+    import threading
+    import time
+
+    oid = _firm(client, admin_headers, "Busy Pass Firm", 904)
+    track = next(t for t in client.get("/api/comm/tracks", headers=admin_headers).json() if t["key"] == "new_distributor")
+    real, started = comm.send_email, threading.Event()
+
+    def slow(*a, **k):
+        started.set()
+        time.sleep(1.5)
+        return real(*a, **k)
+
+    monkeypatch.setattr(comm, "send_email", slow)
+    monkeypatch.setattr(comm, "REQUEST_WAIT", 0)
+    client.post("/api/comm/enroll", headers=admin_headers, json={"organization_ids": [oid], "track_id": track["id"], "approve": True})
+    assert started.wait(10)  # the enrolment's pass is now sending (slowly), in the background
+    monkeypatch.setattr(comm, "REQUEST_WAIT", 60.0)
+    t0 = time.monotonic()
+    r = client.post("/api/comm/process-now", headers=admin_headers)
+    body = r.json()
+    assert r.status_code == 200 and "processed" in body and "sending" not in body, body
+    assert time.monotonic() - t0 > 0.5  # it waited for the running pass
+    assert comm.wait_idle(30)
+    assert _sent(oid) == 1 and len(mail) == 1
+
+
+def test_export_rows_come_in_id_order_as_before(client, admin_headers, db):
+    """[16] SQLite returned firms in id order; the export keeps that order on PostgreSQL."""
+    import io as _io
+
+    ids = [_firm(client, admin_headers, f"Export Order Firm {i}", 910 + i) for i in range(5)]
+    for oid in reversed(ids):  # updated newest first, so a heap's physical order would differ from id order
+        o = db.get(Organization, oid)
+        o.remarks = "touched"
+        db.commit()
+    r = client.post("/api/exports", headers=admin_headers, json={"export_type": "all", "file_format": "csv"})
+    assert r.status_code == 200, r.text
+    from app.models import ExportJob
+    from app.services import filestore as fs
+    job = db.get(ExportJob, r.json()["id"])
+    df = pd.read_csv(_io.BytesIO(fs.get(db, job.file_path).content))
+    codes = [c for c in df.iloc[:, 0] if isinstance(c, str)]
+    nums = [int(c.split("-")[1]) for c in codes]
+    assert nums == sorted(nums), nums[:20]
+
+
+def test_dashboard_and_duplicates_keep_the_old_order(client, admin_headers, db):
+    """[19] Ties in the dashboard's category counts come in category order (no category first), sources in
+    key order, and duplicate pairs with the same score in id order, as SQLite gave them before the move."""
+    from app.models import DuplicateCandidate
+    ov = client.get("/api/dashboard/overview", headers=admin_headers).json()
+    cats = [(-c["count"], c["category"] != "Unclassified", c["category"]) for c in ov["by_category"]]
+    assert cats == sorted(cats), cats
+    srcs = [s["source"] for s in ov["by_source"]]
+    assert srcs == sorted(srcs), srcs
+    a, b, c = (_firm(client, admin_headers, f"Dup Order Firm {i}", 920 + i) for i in range(3))
+    for x, y in ((b, c), (a, b), (a, c)):
+        db.add(DuplicateCandidate(org_a_id=x, org_b_id=y, score=0.777, status="pending", reasons=[]))
+        db.commit()
+    rows = client.get("/api/duplicates?status=pending&limit=500", headers=admin_headers).json()
+    same = [r["id"] for r in rows if r["score"] == 0.777]
+    assert len(same) == 3 and same == sorted(same), same
 
 
 def test_migrations_leave_the_app_logging_alone():

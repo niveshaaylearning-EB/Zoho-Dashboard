@@ -43,8 +43,8 @@ def process_communications() -> dict:
 
 @celery.task(name="niveshaay.scheduled_job")
 def scheduled_job(job_type: str, params: dict) -> None:
-    from ..db import BackgroundSessionLocal
+    from ..db import SchedulerSessionLocal
     from .runner import create_job
 
-    with BackgroundSessionLocal() as db:
+    with SchedulerSessionLocal() as db:
         create_job(db, job_type, {**params, "scheduled": True}, user_id=None)

@@ -9,7 +9,7 @@ from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from ..db import JOB_CONNECTIONS, JobSessionLocal, SessionLocal
+from ..db import JobSessionLocal, SessionLocal
 from ..enums import ACTIVE_JOB_STATUSES, JobStatus, JobType
 from ..models import DiscoveryJob, JobEvent
 
@@ -20,10 +20,9 @@ class JobInterrupted(Exception):
     pass
 
 
-# Jobs run at most JOB_SLOTS at a time in this process: one per connection of the job pool (db.py), so a
-# running job never waits for a connection another job holds. Further jobs stay queued until a slot is free.
-JOB_SLOTS = JOB_CONNECTIONS
-_slots = threading.BoundedSemaphore(JOB_SLOTS)
+# Every job runs at once in its own thread, as before. They share the job pool's JOB_CONNECTIONS connections
+# (db.py): a job holds one only while it talks to the database (handlers commit before every network call), and
+# waits for one when all are busy.
 
 
 class JobContext:
@@ -96,9 +95,7 @@ class JobContext:
 
 
 def run_job(job_id: int) -> None:
-    """Runs the job when a job slot is free (the job stays queued until then)."""
-    with _slots:
-        _run_job(job_id)
+    _run_job(job_id)
 
 
 def _fail_without_connection(job_id: int, error: Exception) -> None:

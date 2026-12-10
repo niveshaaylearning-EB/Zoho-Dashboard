@@ -1,13 +1,9 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { setupTestDatabase } from "./test-db";
 
 // Isolated throwaway database for this test file. Fixtures below exist only here.
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-test-"));
-process.env.PGLITE_DIR = dir;
-delete process.env.DATABASE_URL;
+setupTestDatabase("db");
 delete process.env.ANTHROPIC_API_KEY;
 
 const fixture = (over: Partial<import("@/lib/sources/types").RawJob> = {}) => ({

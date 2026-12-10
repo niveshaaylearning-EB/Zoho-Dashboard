@@ -1,12 +1,8 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { setupTestDatabase } from "./test-db";
 
 // Isolated throwaway database. No source is configured, so scheduled scans finish instantly and fetch nothing.
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-sched-"));
-process.env.PGLITE_DIR = dir;
-delete process.env.DATABASE_URL;
+setupTestDatabase("scheduler");
 delete process.env.ANTHROPIC_API_KEY;
 delete process.env.ANTHROPIC_AUTH_TOKEN;
 for (const k of ["ADZUNA_APP_ID", "ADZUNA_APP_KEY", "JOOBLE_API_KEY", "SERPAPI_API_KEY"]) delete process.env[k];

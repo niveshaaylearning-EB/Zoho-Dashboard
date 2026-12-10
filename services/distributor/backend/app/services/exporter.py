@@ -68,7 +68,7 @@ def _evidence_sheet(db: Session, org_ids: list[int]) -> pd.DataFrame:
         ids = org_ids[chunk:chunk + 500]
         codes = dict(db.execute(select(Organization.id, Organization.prospect_code).where(Organization.id.in_(ids))).all())
         for e in db.scalars(select(SourceEvidence).where(SourceEvidence.organization_id.in_(ids), SourceEvidence.field_name != "page_text")
-                            .order_by(SourceEvidence.organization_id, SourceEvidence.captured_at)):
+                            .order_by(SourceEvidence.organization_id, SourceEvidence.captured_at, SourceEvidence.id)):
             recs.append({"Prospect ID": codes.get(e.organization_id), "Field": e.field_name, "Value": e.field_value,
                          "Source": e.source_key, "Source URL": e.source_url,
                          "Captured At (UTC)": e.captured_at.replace(tzinfo=None) if e.captured_at else None})
@@ -80,7 +80,8 @@ def _naive(v):
 
 
 def run_export(db: Session, params: dict, user_id: int) -> ExportJob:
-    orgs = list(db.scalars(_filters_for(params).options(*load_options())).unique())
+    # Firm by firm in id order, as SQLite returned them before the move (PostgreSQL has no natural order).
+    orgs = list(db.scalars(_filters_for(params).options(*load_options()).order_by(Organization.id)).unique())
     if not params.get("include_suppressed"):
         # Suppression list is authoritative even if the DNC flag was not yet propagated.
         blocked = governance.suppressed_ids(db, orgs)

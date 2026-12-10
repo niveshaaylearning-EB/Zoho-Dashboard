@@ -13,7 +13,7 @@ What it does:
      and only them);
   3. in ONE transaction: drops the schema's foreign keys, copies every table with COPY from one consistent
      read of the SQLite file (NUL characters removed, JSON PostgreSQL rejects repaired: NaN/Infinity become
-     null, \\u0000 and broken surrogates removed, over-long text cut to the column's length), puts the foreign
+     null, \\u0000 and broken surrogates removed; text is copied whole, the columns being TEXT), puts the foreign
      keys back (PostgreSQL re-checks every reference), continues the id sequences after the copied rows,
      moves the storage folder's files into stored_files and points attachment/export rows at them, and
      compares every table's row count with the source. Any error rolls everything back: the target is then
@@ -232,6 +232,13 @@ def main() -> int:
                                   f" COALESCE((SELECT MAX({_q(col)}) FROM {_q(schema)}.{_q(tbl)}), 0) + 1, false)"),
                              {"t": f"{_q(schema)}.{_q(tbl)}", "c": col})
 
+            # 3c'. A source from before migration 0007 has no step cursors: work them out from step_index exactly
+            # as that migration does for a database it upgrades (the migrations above ran on empty tables).
+            if "comm_enrollments" in src_tables and "step_cursor" not in {
+                    r[1] for r in src.execute("PRAGMA table_info(comm_enrollments)")}:
+                n = _backfill_step_cursors(conn, qt)
+                print(f"  step progress worked out for {n} enrolment(s) (as migration 0007 does)")
+
             # 3d. Files: the storage folder into stored_files; attachment/export rows point at them.
             t0 = time.time()
             moved = filestore.import_storage_dir(conn, storage)
@@ -269,6 +276,32 @@ def main() -> int:
     if missing:
         print(f"Not in the source (left empty unless files were moved in): {', '.join(missing)}")
     return 0
+
+
+def _backfill_step_cursors(conn, qt: dict) -> int:
+    import importlib.util
+
+    import sqlalchemy as sa
+    from sqlalchemy import text
+
+    from app.config import BASE_DIR
+
+    spec = importlib.util.spec_from_file_location("m0007", BASE_DIR / "alembic" / "versions" / "0007_step_cursor.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    steps: dict[int, list[tuple]] = {}
+    for sid, track_id, delay, position, active in conn.execute(text(
+            f"SELECT id, track_id, delay_days, position, is_active FROM {qt['comm_steps']}")):
+        steps.setdefault(track_id, []).append((sid, delay, position, bool(active)))
+    n = 0
+    for eid, track_id, idx in conn.execute(text(
+            f"SELECT id, track_id, step_index FROM {qt['comm_enrollments']} WHERE step_index > 0")).all():
+        cursor = m.cursor_for(steps.get(track_id, []), idx)
+        if cursor is not None:
+            conn.execute(text(f"UPDATE {qt['comm_enrollments']} SET step_cursor = CAST(:c AS jsonb) WHERE id = :i"),
+                         {"c": json.dumps(cursor), "i": eid})
+            n += 1
+    return n
 
 
 if __name__ == "__main__":

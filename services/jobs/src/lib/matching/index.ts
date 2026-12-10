@@ -158,6 +158,15 @@ export async function analyzeJobs(jobIds: number[], opts: { useAi?: boolean; max
   return out;
 }
 
+/**
+ * Re-scoring writes many rows in one transaction (saveMatches, reweightAllMatches). Two of them at once (a scan's
+ * analysis and "Re-score all", say) would lock the same rows in different orders and could deadlock, which the
+ * embedded PGlite database (one connection, one transaction at a time) never allowed. This lock makes them take
+ * turns. Advisory locks are per database, so the key names this schema: other apps share the database.
+ */
+const lockMatchWriters = (tx: { execute: (q: ReturnType<typeof sql>) => Promise<unknown> }) =>
+  tx.execute(sql`select pg_advisory_xact_lock(hashtext(current_schema() || '.job_matches.rescore'))`);
+
 /** saveMatch for many jobs at once: multi-row upserts and one category update per category, so re-scoring
  * ~850 jobs costs a handful of round trips to the shared database instead of one or two per job. */
 async function saveMatches(items: { jobId: number; m: SaveableMatch }[], method: "ai" | "rules", profileHash: string) {
@@ -173,6 +182,7 @@ async function saveMatches(items: { jobId: number; m: SaveableMatch }[], method:
   const byCategory = new Map<string, number[]>();
   for (const { jobId, m } of items) if (m.categoryKey) byCategory.set(m.categoryKey, [...(byCategory.get(m.categoryKey) ?? []), jobId]);
   await db.transaction(async (tx) => {
+    await lockMatchWriters(tx);
     for (let i = 0; i < rows.length; i += 200) {
       await tx.insert(schema.jobMatches).values(rows.slice(i, i + 200)).onConflictDoUpdate({ target: schema.jobMatches.jobId, set });
     }
@@ -203,6 +213,7 @@ export async function reweightAllMatches() {
   }
   if (byScore.size) {
     await db.transaction(async (tx) => {
+      await lockMatchWriters(tx);
       for (const [score, ids] of byScore) {
         for (let i = 0; i < ids.length; i += 1000) {
           await tx.update(schema.jobMatches).set({ score, label: labelFor(score) }).where(inArray(schema.jobMatches.id, ids.slice(i, i + 1000)));

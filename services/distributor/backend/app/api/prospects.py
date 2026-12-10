@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from ..db import get_db
+from ..db import get_db, sqlite_limit, sqlite_offset
 from ..enums import (
     OUTREACH_STATUSES,
     ArnStatus,
@@ -115,12 +115,12 @@ def prospect_detail(org_id: int, db: Session = Depends(get_db), _: User = Depend
         raise HTTPException(404, "Prospect not found")
     row = to_row(org, name_sources(db, [org.id]).get(org.id))
     evidence = db.scalars(select(SourceEvidence).where(SourceEvidence.organization_id == org.id, SourceEvidence.field_name != "page_text")
-                          .order_by(SourceEvidence.captured_at.desc())).all()
+                          .order_by(SourceEvidence.captured_at.desc(), SourceEvidence.id)).all()
     score = db.scalar(select(LeadScore).where(LeadScore.organization_id == org.id, LeadScore.is_current.is_(True)))
     history = db.scalars(select(VerificationHistory).where(VerificationHistory.organization_id == org.id)
-                         .order_by(VerificationHistory.verified_at.desc()).limit(100)).all()
+                         .order_by(VerificationHistory.verified_at.desc(), VerificationHistory.id).limit(100)).all()
     acts = db.execute(select(SalesActivity, User.full_name).outerjoin(User, User.id == SalesActivity.user_id)
-                      .where(SalesActivity.organization_id == org.id).order_by(SalesActivity.created_at.desc())).all()
+                      .where(SalesActivity.organization_id == org.id).order_by(SalesActivity.created_at.desc(), SalesActivity.id)).all()
     return {
         "prospect": row,
         "merged_into_id": org.merged_into_id,
@@ -392,7 +392,7 @@ def verification_queue(reason: str | None = None, city_id: int | None = None, pa
     q = build_query(ProspectFilters(city_id=city_id)).where(review_queue_condition())
     items = []
     total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
-    orgs = list(db.scalars(apply_sort(q, "-lead_score").offset((page - 1) * page_size).limit(page_size).options(*load_options())))
+    orgs = list(db.scalars(apply_sort(q, "-lead_score").offset(sqlite_offset((page - 1) * page_size)).limit(sqlite_limit(page_size)).options(*load_options())))
     srcs = name_sources(db, [o.id for o in orgs])
     for o in orgs:
         if reason and not any(reason.lower() in r.lower() for r in o.review_reasons or []):
@@ -455,7 +455,7 @@ def list_registrations(q: str | None = None, status: str | None = None, unlinked
     if unlinked:
         query = query.where(DistributorRegistration.organization_id.is_(None))
     total = db.scalar(select(func.count()).select_from(query.subquery()))
-    regs = db.scalars(query.order_by(DistributorRegistration.arn).offset((page - 1) * page_size).limit(page_size)).all()
+    regs = db.scalars(query.order_by(DistributorRegistration.arn).offset(sqlite_offset((page - 1) * page_size)).limit(sqlite_limit(page_size))).all()
     return {"total": total, "items": [{"id": r.id, "arn": r.arn, "name": r.registered_name, "status": r.arn_status,
                                        "valid_till": r.valid_till, "city": r.city, "organization_id": r.organization_id,
                                        "holder_type": r.holder_type, "last_verified_at": r.last_verified_at,

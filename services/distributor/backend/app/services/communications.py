@@ -429,16 +429,9 @@ def enroll(db: Session, org: Organization, track: CommTrack, user: User, *, appr
     return enr
 
 
-REASON_MAX = 300  # CommEnrollment.stopped_reason / waiting_reason are String(300)
-
-
-def _cap(text: str, n: int = REASON_MAX) -> str:
-    return text if len(text) <= n else text[:n - 1] + "…"
-
-
 def stop(db: Session, enr: CommEnrollment, reason: str, user_id: int | None) -> None:
     if enr.status == "active":
-        enr.status, enr.stopped_reason, enr.next_due_at = "stopped", _cap(reason), None
+        enr.status, enr.stopped_reason, enr.next_due_at = "stopped", reason, None
         audit.log(db, "comm.stop", user_id, "enrollment", enr.id, {"reason": reason})
 
 
@@ -467,14 +460,56 @@ def next_occurrence(track: CommTrack, after: datetime) -> datetime:
     raise ValueError("Could not compute next occurrence")
 
 
+# ------------------------------------------------------------------ progress through a track
+# An enrolment's place is kept by step identity (CommEnrollment.step_cursor), never as a position in the list
+# of active steps: switching a step off or on, adding one, or changing a step's day never moves anyone.
+
+def _step_key(step: CommStep) -> tuple:
+    return (step.delay_days, step.position, step.id)
+
+
+def next_step(track: CommTrack, cursor: dict | None) -> CommStep | None:
+    """The next step to send: the first active step, in sending order, after the last step passed and not
+    passed already. A step switched on, added or moved to before that point is not sent (it is in the past
+    for this distributor); a step passed and then moved later is not sent again."""
+    done = set(cursor.get("done") or ()) if cursor else set()
+    after = tuple(cursor["key"]) if cursor and cursor.get("key") else None
+    for step in sorted(track.steps, key=_step_key):
+        if step.is_active and step.id not in done and (after is None or _step_key(step) > after):
+            return step
+    return None
+
+
+def steps_done(track: CommTrack, cursor: dict | None) -> int:
+    """How many of the track's active steps this enrolment has passed (the X of "step X of Y")."""
+    if not cursor:
+        return 0
+    done = set(cursor.get("done") or ())
+    after = tuple(cursor["key"]) if cursor.get("key") else None
+    return sum(1 for s in track.steps if s.is_active and (s.id in done or (after is not None and _step_key(s) <= after)))
+
+
+def _pass_step(enr: CommEnrollment, step: CommStep) -> None:
+    """Move the enrolment past `step`, and past every step before it (active or not)."""
+    key = _step_key(step)
+    done = set((enr.step_cursor or {}).get("done") or ()) | {s.id for s in step.track.steps if _step_key(s) <= key}
+    enr.step_cursor = {"key": list(key), "done": sorted(done)}  # a new value, so the change is saved
+    enr.step_index += 1
+
+
+def _restart(enr: CommEnrollment) -> None:
+    """Back to the first step (a recurring track's next cycle)."""
+    enr.step_cursor, enr.step_index = None, 0
+
+
 def _intent(db: Session, enr: CommEnrollment, step: CommStep, org: Organization, subject: str, recipient: str) -> CommMessage:
     """Record that this message is about to go out and move the enrolment past its step, committed BEFORE the
     provider is called. If anything fails after the call (the commit of the outcome, the process), the row
     stays 'sending': the next pass marks it for a manual check and the step is never sent again on its own."""
     msg = CommMessage(enrollment_id=enr.id, organization_id=org.id, track_id=enr.track_id, step_id=step.id,
-                      channel=step.channel, recipient=recipient[:300], subject=_cap(subject), status="sending")
+                      channel=step.channel, recipient=recipient, subject=subject, status="sending")
     db.add(msg)
-    enr.step_index += 1
+    _pass_step(enr, step)
     db.commit()
     return msg
 
@@ -485,7 +520,7 @@ def _outcome(db: Session, enr: CommEnrollment, org: Organization, msg: CommMessa
         log.warning("%s to %s failed: %s", msg.channel, msg.recipient, error)
         msg.status, msg.detail = "failed", str(error)[:500]
     else:
-        msg.status, msg.provider_message_id = "sent", pid and pid[:200]
+        msg.status, msg.provider_message_id = "sent", pid
         enr.last_sent_at = org.last_contacted_at = now
         db.add(SalesActivity(organization_id=org.id, activity_type=msg.channel,
                              note=f"{enr.track.name}: {msg.subject} (sent to {msg.recipient})"))
@@ -511,8 +546,8 @@ def _send_step(db: Session, enr: CommEnrollment, step: CommStep, org: Organizati
 
     def skipped(detail: str) -> str:
         db.add(CommMessage(enrollment_id=enr.id, organization_id=org.id, track_id=enr.track_id, step_id=step.id,
-                           channel=step.channel, subject=_cap(subject), status="skipped", detail=detail))
-        enr.step_index += 1
+                           channel=step.channel, subject=subject, status="skipped", detail=detail))
+        _pass_step(enr, step)
         db.commit()
         return "skipped"
 
@@ -564,7 +599,6 @@ def _attachment(db: Session, step: CommStep, cache: dict) -> tuple[str, bytes] |
     return (step.attachment_name or hit[0], hit[1]) if hit else None
 
 
-ERROR_RETRY = timedelta(hours=1)
 UNKNOWN_OUTCOME = ("Outcome unknown: the sender stopped after handing this message to the provider, before its result "
                    "was recorded. It may or may not have arrived; check before sending it again (it is not re-sent "
                    "automatically).")
@@ -576,8 +610,10 @@ _EMPTY = {"processed": 0, "sent": 0, "failed": 0, "skipped": 0, "held": 0, "stop
 
 
 def pass_running() -> bool:
-    """A sending pass is running in this process (or one started from a request is about to)."""
-    return _local_pass.locked() or (_kicked_thread is not None and _kicked_thread.is_alive())
+    """A sending pass is running in this process (or one started from a request is waiting to)."""
+    with _threads_lock:
+        waiting = any(t.is_alive() for t in _request_threads)
+    return _local_pass.locked() or waiting
 
 
 class _LockLost(Exception):
@@ -707,17 +743,8 @@ def _run_pass(db: Session, now: datetime, limit: int, counts: dict, lock_held=la
             # the pass lock: stop, rather than send alongside another pass that may take the lock now.
             if not lock_held():
                 raise _LockLost from e
-            try:
-                enr = _locked(db, enr_id)
-                if enr is not None:
-                    enr.next_due_at = now + ERROR_RETRY
-                    enr.waiting_reason = _cap(f"Error, retrying in an hour: {type(e).__name__}: {e}")
-                db.commit()
-            except Exception:  # noqa: BLE001 — e.g. the database itself is gone; the next pass retries
-                db.rollback()
-                log.exception("Could not put communication enrolment %s on hold", enr_id)
-                if not lock_held():
-                    raise _LockLost from None
+            # As before, it stays due and the next minute's pass tries it again (what was sent is committed
+            # and the step cursor has moved past it, so nothing is sent twice).
     return counts
 
 
@@ -745,12 +772,11 @@ def _process_enrollment(db: Session, enr_id: int, now: datetime, counts: dict, a
     if not track.is_active:
         enr.next_due_at, enr.waiting_reason = now + timedelta(hours=1), "Track is paused"
         return True
-    steps = [s for s in track.steps if s.is_active]
     held = False
     enrolled_at = _aware(enr.enrolled_at)
     recurring = track.kind != "sequence"
-    while enr.step_index < len(steps) and (recurring or step_due(track, steps[enr.step_index], enrolled_at) <= now):
-        result = _send_step(db, enr, steps[enr.step_index], org, now, attachments)
+    while (step := next_step(track, enr.step_cursor)) is not None and (recurring or step_due(track, step, enrolled_at) <= now):
+        result = _send_step(db, enr, step, org, now, attachments)
         if result == "hold":
             held = True
             break
@@ -766,73 +792,75 @@ def _process_enrollment(db: Session, enr_id: int, now: datetime, counts: dict, a
         final.next_due_at = now + timedelta(minutes=30)
         counts["held"] += 1
     elif recurring:
-        final.step_index, final.waiting_reason = 0, None
+        _restart(final)
+        final.waiting_reason = None
         final.next_due_at = next_occurrence(track, now)
-    elif final.step_index >= len(steps):
+    elif (step := next_step(track, final.step_cursor)) is None:
         final.status, final.next_due_at, final.waiting_reason = "completed", None, None
         counts["completed"] += 1
     else:
-        final.next_due_at, final.waiting_reason = step_due(track, steps[final.step_index], enrolled_at), None
+        final.next_due_at, final.waiting_reason = step_due(track, step, enrolled_at), None
     return True
 
 
 # ------------------------------------------------------------------ passes started from the screens
 
-# How long the enrol / "process now" requests wait for the pass they start before answering (0 = answer at once;
-# the test suite sets it so it can check what was sent right after a request).
-REQUEST_WAIT = 0.0
-_kicked_thread: threading.Thread | None = None
-_kicked_again = False
-_kick_lock = threading.Lock()
+# Enrol, "Send due messages now" and "Send now" wait for their sending pass and answer with what it did, as
+# before. The pass runs in a thread of its own on the sender's connection (no request connection is held);
+# the request waits up to REQUEST_WAIT seconds (under the hub's 300 s proxy limit) and only past that answers
+# "still sending in the background" while the pass carries on.
+REQUEST_WAIT = 240.0
+# How long a pass started from a screen waits for another pass to finish before giving up (it never skips).
+PASS_QUEUE_WAIT = 900.0
+_request_threads: set[threading.Thread] = set()
+_threads_lock = threading.Lock()
 
 
 def start_pass(limit: int = 500) -> threading.Thread:
-    """Run a sending pass now, in a background thread with the sender's own connection (not a request's).
-    If one started this way is still running, it runs once more when done (to pick up what was just enrolled).
-    The thread's `result` holds the counts of its last pass."""
-    global _kicked_thread, _kicked_again
-    with _kick_lock:
-        if _kicked_thread is not None and _kicked_thread.is_alive():
-            _kicked_again = True
-            return _kicked_thread
-        _kicked_thread = threading.Thread(target=_kicked, args=(limit,), daemon=True, name="comm-pass")
-        _kicked_thread.result = None
-        _kicked_thread.start()
-        return _kicked_thread
+    """A sending pass of its own for one request, in a background thread. If another pass is running it waits
+    for it, then runs (one pass at a time, never skipped). The thread's `result` holds the pass's counts."""
+    t = threading.Thread(target=_requested_pass, args=(limit,), daemon=True, name="comm-pass")
+    t.result = None
+    with _threads_lock:
+        _request_threads.add(t)
+    t.start()
+    return t
+
+
+def _requested_pass(limit: int) -> None:
+    me = threading.current_thread()
+    deadline = time.monotonic() + PASS_QUEUE_WAIT
+    try:
+        while True:
+            try:
+                result = process_due(None, limit=limit)
+            except Exception:  # noqa: BLE001
+                log.exception("Sending pass failed")
+                result = {**_EMPTY, "errors": 1}
+            if not result.get("busy") or time.monotonic() >= deadline:
+                me.result = result
+                return
+            # Another pass is running (the minute's, or another request's): wait for it, then run.
+            if _local_pass.acquire(timeout=max(0.0, min(5.0, deadline - time.monotonic()))):
+                _local_pass.release()
+            else:
+                time.sleep(0.2)
+    finally:
+        with _threads_lock:
+            _request_threads.discard(me)
 
 
 def wait_idle(timeout: float = 30) -> bool:
-    """Wait for a pass started by start_pass to finish (tests, shutdown). True if none is running."""
-    t = _kicked_thread
-    if t is not None:
-        t.join(timeout)
-    if _local_pass.acquire(timeout=timeout):
+    """Wait for the passes started from screens to finish (tests, shutdown). True if none is running."""
+    end = time.monotonic() + timeout
+    with _threads_lock:
+        threads = list(_request_threads)
+    for t in threads:
+        t.join(max(0.0, end - time.monotonic()))
+    if _local_pass.acquire(timeout=max(0.0, end - time.monotonic())):
         _local_pass.release()
         return not pass_running()
     return False
-
-
-def _kicked(limit: int) -> None:
-    global _kicked_again, _kicked_thread
-    me = threading.current_thread()
-    for _ in range(5):
-        try:
-            here = _local_pass.locked()
-            result = process_due(None, limit=limit)
-            if result.get("busy") and (here or _local_pass.locked()) and _local_pass.acquire(timeout=900):
-                _local_pass.release()  # the minute's pass was running in this process: it is done, look again
-                continue
-            me.result = result  # busy in another process (a Celery worker): that pass sends what is due
-        except Exception:  # noqa: BLE001
-            log.exception("Sending pass failed")
-            me.result = {**_EMPTY, "errors": 1}
-        with _kick_lock:
-            if not _kicked_again:
-                _kicked_thread = None  # under the lock: a start_pass from now on starts a new thread
-                return
-            _kicked_again = False
-    with _kick_lock:
-        _kicked_thread, _kicked_again = None, False
 
 
 def last_received(db: Session, track_id: int, org_ids: list[int]) -> dict[int, dict]:
@@ -852,7 +880,8 @@ def send_cycle_now(db: Session, track: CommTrack, user_id: int) -> int:
     """For recurring tracks: make every active enrolment due now (e.g. the new factsheet was just uploaded)."""
     n = 0
     for enr in db.scalars(select(CommEnrollment).where(CommEnrollment.track_id == track.id, CommEnrollment.status == "active")):
-        enr.next_due_at, enr.step_index = datetime.now(timezone.utc), 0
+        enr.next_due_at = datetime.now(timezone.utc)
+        _restart(enr)
         n += 1
     audit.log(db, "comm.send_now", user_id, "track", track.id, {"enrollments": n})
     return n

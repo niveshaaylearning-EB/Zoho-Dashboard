@@ -1,12 +1,8 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { setupTestDatabase } from "./test-db";
 
 // Server actions exercised exactly as the UI forms call them, against an isolated throwaway database.
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-actions-"));
-process.env.PGLITE_DIR = dir;
-delete process.env.DATABASE_URL;
+setupTestDatabase("actions");
 delete process.env.ANTHROPIC_API_KEY;
 delete process.env.ANTHROPIC_AUTH_TOKEN;
 (globalThis as { __jobsDb?: unknown }).__jobsDb = undefined;

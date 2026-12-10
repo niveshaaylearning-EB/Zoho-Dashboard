@@ -197,7 +197,8 @@ def test_the_sender_has_a_connection_of_its_own_while_jobs_hold_theirs(monkeypat
             c.close()
 
 
-def test_local_job_threads_never_outnumber_the_job_connections(db, monkeypatch):
+def test_local_jobs_run_at_once_as_before(db, monkeypatch):
+    """[2] As before the move, every job starts straight away in its own thread (no queue of slots)."""
     running, peak, lock = [0], [0], threading.Lock()
 
     def slow(ctx):
@@ -219,5 +220,4 @@ def test_local_job_threads_never_outnumber_the_job_connections(db, monkeypatch):
         t.join(30)
     db.expire_all()
     assert [db.get(DiscoveryJob, j.id).status for j in jobs] == [JobStatus.COMPLETED] * 4
-    limit = getattr(runner, "JOB_SLOTS", None)
-    assert limit is not None and peak[0] <= limit, (peak[0], limit)
+    assert peak[0] == 4, peak[0]

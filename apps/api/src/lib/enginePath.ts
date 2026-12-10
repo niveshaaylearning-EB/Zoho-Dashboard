@@ -19,8 +19,12 @@ export function decodedEnginePath(rawPath: string): string | null {
     return null;
   }
   if (!decoded.startsWith("/")) return null;
-  if (/[%\\?#\u0000-\u001f\u007f]/.test(decoded)) return null;
+  if (/[\u0000-\u001f\u007f]/.test(decoded)) return null;
   const segments = decoded.slice(1).split("/");
+  // Every blocked endpoint is matched on the first two segments, so only those must be plain
+  // text. Later segments are values (e.g. an e-mail in /prospects/access/<email>) and may hold
+  // any character, as before this check was added.
+  if (segments.slice(0, 2).some((s) => /[%\\?#]/.test(s))) return null;
   // An empty segment anywhere but at the end ("/a//b", "//a"); "/a/" is fine.
   if (segments.slice(0, -1).some((s) => s === "")) return null;
   if (segments.some((s) => s === "." || s === "..")) return null;

@@ -23,7 +23,7 @@ const NAV_ITEMS = [
 
 // Which home-page section a page belongs to. Pages that belong to no section (home, profile,
 // admin pages) return null. Everything not listed is a Communication page.
-const UNSECTIONED = new Set(["/", "/profile", "/access-requests", "/ai-budget", "/login"]);
+const UNSECTIONED = new Set(["/", "/profile", "/access-requests", "/ai-budget", "/data-import", "/login"]);
 function sectionOf(pathname: string): string | null {
   if (UNSECTIONED.has(pathname)) return null;
   if (pathname === "/email-tracker" || pathname.startsWith("/email-tracker/")) return "EMAIL_TRACKER";
@@ -43,6 +43,8 @@ export function NavBar() {
   // Admin only: Claude paused because this month's AI budget was reached — shown as a banner on
   // every page until the admin chooses on /ai-budget (keep Claude with a new limit, or Gemini).
   const [aiBudgetPaused, setAiBudgetPaused] = useState(false);
+  // Admin only, and only on a new server waiting for its one-time data import.
+  const [importAvailable, setImportAvailable] = useState(false);
 
   useEffect(() => {
     api
@@ -65,6 +67,10 @@ export function NavBar() {
             .get<{ mode: string }>("/api/ai-budget")
             .then((d) => setAiBudgetPaused(d.mode === "PAUSED"))
             .catch(() => setAiBudgetPaused(false));
+          api
+            .get<{ available: boolean }>("/api/data-import")
+            .then((d) => setImportAvailable(d.available))
+            .catch(() => setImportAvailable(false));
         }
       })
       .catch((err) => {
@@ -113,6 +119,11 @@ export function NavBar() {
           )}
         </div>
         <div className="flex items-center gap-3">
+          {user?.isAdmin && importAvailable && (
+            <Link href="/data-import" className="font-display text-[13.5px] text-accent-500 underline underline-offset-4">
+              Import data
+            </Link>
+          )}
           <ThemeToggle />
           {user && <AccountMenu user={user} pendingRequests={pendingRequests} onLogout={logout} pathname={pathname ?? "/"} />}
         </div>

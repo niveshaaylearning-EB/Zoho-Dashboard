@@ -7,7 +7,7 @@ import { ensureDefaults } from "./defaults";
 
 export type DB = PostgresJsDatabase<typeof schema>;
 
-type Holder = { db?: DB; init?: Promise<DB>; driver?: "postgres" | "pglite" };
+type Holder = { db?: DB; init?: Promise<DB>; driver?: "postgres" | "pglite"; close?: () => Promise<void> };
 const g = globalThis as unknown as { __jobsDb?: Holder };
 const holder: Holder = (g.__jobsDb ??= {});
 
@@ -37,6 +37,7 @@ async function init(): Promise<DB> {
       throw err;
     }
     holder.db = db;
+    holder.close = () => client.end({ timeout: 5 });
     return db;
   } else {
     if (process.env.VERCEL) {
@@ -52,6 +53,7 @@ async function init(): Promise<DB> {
     await migrate(pdb, { migrationsFolder });
     db = pdb as unknown as DB;
     holder.driver = "pglite";
+    holder.close = () => client.close();
   }
   await ensureDefaults(db);
   holder.db = db;
@@ -67,6 +69,13 @@ export async function getDb(): Promise<DB> {
     });
   }
   return holder.init;
+}
+
+/** Close the connection (tests use it before dropping their throwaway schema). */
+export async function closeDb() {
+  const close = holder.close;
+  holder.db = holder.init = holder.close = undefined;
+  await close?.();
 }
 
 export function dbDriver() {

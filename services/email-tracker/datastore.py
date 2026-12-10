@@ -419,7 +419,7 @@ class DataPath:
     def write_text(self, data, encoding="utf-8", errors="strict", newline=None):
         if not isinstance(data, str):
             raise TypeError(f"data must be str, not {type(data).__name__}")
-        text = data.replace("\n", newline) if newline not in (None, "", "\n") else data
+        text = _translate_newlines(data, newline)
         write_file(self.rel, text.encode(encoding or "utf-8", errors or "strict"))
         return len(data)
 
@@ -448,6 +448,15 @@ class DataPath:
             raise FileNotFoundError(f"{self.rel} (in the database)")
 
 
+def _translate_newlines(text, newline):
+    """What a text-mode file on disk does when writing: with newline=None, \\n becomes os.linesep (\\r\\n on
+    Windows), so the stored bytes are the same as the files written before the move to the database;
+    newline="" or "\\n" leaves the text as it is; any other value replaces \\n with it."""
+    if newline is None:
+        newline = os.linesep
+    return text.replace("\n", newline) if newline not in ("", "\n") else text
+
+
 class _Writer:
     """What DataPath.open('w'/'a') returns: keeps what is written and stores it when closed, as one
     whole-file write or one appended piece. If the with-block fails, nothing is stored."""
@@ -466,7 +475,7 @@ class _Writer:
             return len(s)
         if not isinstance(s, str):
             raise TypeError(f"write() argument must be str, not {type(s).__name__}")
-        self._parts.append(s.replace("\n", self._newline) if self._newline not in (None, "", "\n") else s)
+        self._parts.append(_translate_newlines(s, self._newline))
         return len(s)
 
     def writelines(self, lines):

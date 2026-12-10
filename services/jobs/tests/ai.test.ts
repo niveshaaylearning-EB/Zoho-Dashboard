@@ -1,13 +1,9 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { setupTestDatabase } from "./test-db";
 
 // The real Anthropic SDK request/parse path, with the Messages API stubbed at the HTTP layer.
 // No request leaves this machine; the key below is a placeholder.
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-ai-"));
-process.env.PGLITE_DIR = dir;
-delete process.env.DATABASE_URL;
+setupTestDatabase("ai");
 delete process.env.ANTHROPIC_AUTH_TOKEN;
 delete process.env.ANTHROPIC_MODEL;
 delete process.env.ANTHROPIC_BASE_URL;

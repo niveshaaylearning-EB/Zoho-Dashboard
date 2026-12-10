@@ -29,6 +29,9 @@ async function ranSince(type: RunType, since: Date): Promise<boolean> {
 
 async function tick() {
   if (currentRun()) return;
+  // Nothing runs in this process, so a run still RUNNING after 12 hours was left behind (its final save failed
+  // while the database was unreachable): close it so it doesn't count as today's run.
+  await closeStaleRuns(12 * 3600_000);
   const cfg = await getExpoConfig();
   if (!cfg.schedule.enabled) return;
   const now = istNow();
@@ -53,7 +56,12 @@ async function tick() {
 let timer: ReturnType<typeof setInterval> | null = null;
 
 export async function startExpoScheduler() {
-  await closeStaleRuns();
+  // Timers first: a database blip during start-up must not switch the schedule off until the next restart.
+  try {
+    await closeStaleRuns();
+  } catch (err) {
+    console.error("[expo] closing interrupted runs failed (the 10-minute check retries):", (err as Error).message);
+  }
   timer = setInterval(() => void tick().catch((err) => console.error("[expo] scheduler:", err)), TICK_MS);
   // First check shortly after start-up.
   setTimeout(() => void tick().catch((err) => console.error("[expo] scheduler:", err)), 60_000);

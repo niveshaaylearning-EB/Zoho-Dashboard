@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from ..config import get_settings
-from ..db import get_db
+from ..db import get_db, sqlite_limit, sqlite_offset
 from ..enums import Role
 from ..models import CommEnrollment, CommMessage, CommStep, CommTrack, Organization, User
 from ..security import can_edit_pipeline, can_manage, current_user
@@ -142,7 +142,8 @@ def delete_step(step_id: int, db: Session = Depends(get_db), user: User = Depend
     step = db.get(CommStep, step_id)
     if not step:
         raise HTTPException(404, "Step not found")
-    # Active enrolments count steps by index; removing one would shift them, so deactivate instead if any are running.
+    # Enrolments keep their place by step identity, so removing a step never moves anyone; while any are running
+    # the step is switched off rather than deleted, so their history keeps pointing at it.
     if db.scalar(select(CommEnrollment.id).where(CommEnrollment.track_id == step.track_id, CommEnrollment.status == "active").limit(1)):
         step.is_active = False
     else:
@@ -186,19 +187,23 @@ def remove_attachment(step_id: int, db: Session = Depends(get_db), user: User = 
 @router.get("/comm/tracks/{track_id}/enrollments")
 def track_enrollments(track_id: int, status: str | None = None, page: int = Query(1, ge=1), page_size: int = Query(50, le=500),
                       db: Session = Depends(get_db), _: User = Depends(current_user)):
+    t = db.get(CommTrack, track_id)
+    if t is None:  # as before: an unknown track simply has no enrolments
+        return {"items": [], "total": 0, "page": page, "page_size": page_size}
     q = select(CommEnrollment).where(CommEnrollment.track_id == track_id)
     if status:
         q = q.where(CommEnrollment.status == status)
     total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
     # Each row's firm and its contacts (for the recipients) in two batched queries, not two per row.
-    items = db.scalars(q.order_by(CommEnrollment.id.desc()).offset((page - 1) * page_size).limit(page_size)
+    items = db.scalars(q.order_by(CommEnrollment.id.desc()).offset(sqlite_offset((page - 1) * page_size)).limit(sqlite_limit(page_size))
                        .options(selectinload(CommEnrollment.organization).selectinload(Organization.contacts))).all()
     out = []
     for e in items:
         rc = comm.recipients(e.organization)
         out.append({"id": e.id, "organization_id": e.organization_id, "prospect_code": e.organization.prospect_code,
                     "name": e.organization.name, "city": e.organization.city_name, "email": rc["email"], "mobile": rc["mobile"],
-                    "whatsapp_opt_in": rc["whatsapp_opt_in"], "status": e.status, "step_index": e.step_index,
+                    "whatsapp_opt_in": rc["whatsapp_opt_in"], "status": e.status,
+                    "step_index": comm.steps_done(t, e.step_cursor),  # active steps passed, by identity
                     "next_due_at": e.next_due_at, "waiting_reason": e.waiting_reason, "stopped_reason": e.stopped_reason,
                     "enrolled_at": e.enrolled_at, "last_sent_at": e.last_sent_at})
     return {"items": out, "total": total, "page": page, "page_size": page_size}
@@ -263,23 +268,25 @@ def enroll(body: EnrollIn, db: Session = Depends(get_db), user: User = Depends(c
             errors[oid] = str(e)
     db.commit()
     if enrolled:
-        # Send the immediate steps straight away rather than waiting for the next scheduler tick: in the
-        # background, on the sender's own connection and under its one-pass-at-a-time lock, not in this request.
+        # Send the immediate steps straight away rather than waiting for the next scheduler tick, and answer once
+        # they are sent, as before. The pass runs on the sender's own connection under its one-pass lock (it waits
+        # for a running pass rather than skipping); this request's connection is given back first.
         db.close()
-        result = _background_pass(limit=500)
-        return {"enrolled": enrolled, "errors": errors, "sending": result.pop("sending"), "pass": result or None}
+        result = _requested_pass(limit=enrolled)
+        if result.get("sending"):
+            return {"enrolled": enrolled, "errors": errors, "sending": True}
     return {"enrolled": enrolled, "errors": errors}
 
 
-def _background_pass(limit: int) -> dict:
-    """Start a sending pass in the background and answer at once with sending=True (the messages show up in the
-    log as they go out). comm.REQUEST_WAIT > 0 waits that long for the pass and returns its counts if it ended."""
+def _requested_pass(limit: int) -> dict:
+    """The counts of a sending pass run for this request ({processed, sent, failed, skipped, held, stopped,
+    completed, errors}), as before. A pass still going after comm.REQUEST_WAIT seconds (kept under the hub's
+    300 s proxy limit) carries on in the background, and the answer is {"sending": true}."""
     t = comm.start_pass(limit=limit)
-    if comm.REQUEST_WAIT > 0:
-        t.join(comm.REQUEST_WAIT)
-        if not t.is_alive() and t.result is not None:
-            return {**t.result, "sending": False}
-    return {"sending": True}
+    t.join(comm.REQUEST_WAIT)
+    if t.is_alive() or t.result is None:
+        return {"sending": True}
+    return {k: v for k, v in t.result.items() if k not in ("busy", "aborted", "errors")}  # the same 7 keys as before
 
 
 @router.post("/comm/enrollments/{enrollment_id}/stop")
@@ -304,7 +311,7 @@ def messages(track_id: int | None = None, organization_id: int | None = None, st
     if status:
         q = q.where(CommMessage.status == status)
     total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
-    rows = db.execute(q.order_by(CommMessage.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
+    rows = db.execute(q.order_by(CommMessage.id.desc()).offset(sqlite_offset((page - 1) * page_size)).limit(sqlite_limit(page_size))).all()
     return {"items": [{"id": m.id, "organization_id": m.organization_id, "name": name, "prospect_code": code, "track": track,
                        "channel": m.channel, "recipient": m.recipient, "subject": m.subject, "status": m.status, "detail": m.detail,
                        "created_at": m.created_at} for m, name, code, track in rows],
@@ -313,7 +320,7 @@ def messages(track_id: int | None = None, organization_id: int | None = None, st
 
 @router.post("/comm/process-now")
 def process_now(_: User = Depends(can_manage)):
-    return _background_pass(limit=500)
+    return _requested_pass(limit=500)
 
 
 @router.post("/comm/tracks/{track_id}/send-now")

@@ -283,7 +283,9 @@ def run(dry_run=False, since=None, max_messages=None):
     elif state.get("checkpoint"):
         checkpoint = datetime.fromisoformat(state["checkpoint"])
     else:
-        if not dry_run:
+        # Only with no saved state at all: a state.json without a checkpoint (no email handled yet) is this
+        # engine's own progress, and the sorter starts from START_FROM / now, as before.
+        if not dry_run and not state:
             datastore.check_may_start_fresh("Inbox sorter")
         start = os.environ.get("START_FROM")
         checkpoint = datetime.fromisoformat(start.replace("Z", "+00:00")) if start else datetime.now(timezone.utc)

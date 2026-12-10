@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from ..config import get_settings
-from ..db import get_db
+from ..db import get_db, sqlite_limit
 from ..enums import ArnStatus, ContactStatus, JobStatus, JobType, Priority, Role, SourceKey
 from ..jobs import runner
 from ..models import (
@@ -78,12 +78,14 @@ def overview(db: Session = Depends(get_db), _: User = Depends(current_user)):
         "unassigned_city": by_city.get(None, 0),
         "by_city": [{"city_id": c.id, "city": c.name, "target": c.target_leads, "count": by_city.get(c.id, 0),
                      "arn_verified": by_city_verified.get(c.id, 0)} for c in cities],
-        "by_category": [{"category": k or "Unclassified", "count": v} for k, v in sorted(by_category, key=lambda x: -x[1])],
+        # Ties in the order SQLite grouped them before the move: by key, no category first.
+        "by_category": [{"category": k or "Unclassified", "count": v}
+                        for k, v in sorted(by_category, key=lambda x: (-x[1], x[0] is not None, x[0] or ""))],
         "by_priority": [{"priority": p, "count": by_priority.get(p, 0)} for p in (Priority.HIGH, Priority.MEDIUM, Priority.LOW)]
                        + [{"priority": "Not scored", "count": by_priority.get(None, 0)}],
         "by_arn_status": [{"status": s.value, "count": by_arn.get(s.value, 0)} for s in ArnStatus],
         "by_contact_status": [{"status": s.value, "count": by_contact.get(s.value, 0)} for s in ContactStatus],
-        "by_source": [{"source": k, "count": v} for k, v in by_source],
+        "by_source": [{"source": k, "count": v} for k, v in sorted(by_source, key=lambda x: (x[0] is not None, x[0] or ""))],
         "active_jobs": db.scalar(select(func.count()).select_from(DiscoveryJob).where(DiscoveryJob.status.in_(["queued", "running", "pause_requested"]))) or 0,
     }
 
@@ -92,7 +94,7 @@ def overview(db: Session = Depends(get_db), _: User = Depends(current_user)):
 
 @router.get("/jobs", response_model=list[JobOut])
 def list_jobs(limit: int = 50, db: Session = Depends(get_db), _: User = Depends(current_user)):
-    return db.scalars(select(DiscoveryJob).order_by(DiscoveryJob.id.desc()).limit(min(limit, 200))).all()
+    return db.scalars(select(DiscoveryJob).order_by(DiscoveryJob.id.desc()).limit(sqlite_limit(limit, 200))).all()
 
 
 @router.post("/jobs", response_model=JobOut)
@@ -184,10 +186,10 @@ def _archive_and_import(db: Session, content: bytes, filename: str, user_id: int
 
 def _run_amfi_import(db: Session, content: bytes, filename: str, user_id: int, mode: str, create_prospects: bool,
                      overrides: dict | None, dry_run: bool) -> dict:
-    summary = amfi_import.import_amfi_file(db, content, filename, user_id, mode, create_prospects, overrides, dry_run,
-                                           commit_chunks=not dry_run)
+    """The whole file in one transaction, as before: if anything fails, nothing from it is saved."""
+    summary = amfi_import.import_amfi_file(db, content, filename, user_id, mode, create_prospects, overrides, dry_run)
     if not dry_run:
-        db.commit()  # the import's audit row, before the pass below (which may fail on some other firm)
+        db.flush()
         ids = db.scalars(select(Organization.id).where(Organization.lead_score.is_(None), Organization.merged_into_id.is_(None))
                          .order_by(Organization.id)).all()
         for orgs, batch in org_batch.batches(db, ids):  # a few queries per 200 firms, not ~12 per firm
@@ -198,7 +200,7 @@ def _run_amfi_import(db: Session, content: bytes, filename: str, user_id: int, m
     return summary
 
 
-IMPORT_CHUNK = 500  # rows per committed chunk of a prospect import
+IMPORT_CHUNK = 500  # rows looked up and written together (one transaction for the whole file)
 IMPORT_COLUMNS = ["name", "website", "phone", "email", "address", "city", "state", "arn", "contact_person", "designation", "source_url"]
 
 
@@ -243,36 +245,24 @@ def _run_prospect_import(db: Session, content: bytes, filename: str, source: str
             persons=[RawContactPerson(r["contact_person"], r.get("designation") or None)] if r.get("contact_person") else [],
             excerpt=f"Imported from {filename} by {user.email}",
         ))
-    # 500 rows at a time: their lookups prefetched, their changes written with one flush (see IngestCache), the
-    # firms they touched scored and reviewed, and committed, so a long file does not hold one long transaction
-    # and every committed firm is complete. A firm on rows of two chunks is scored twice and ends up the same.
+    # 500 rows at a time: their lookups prefetched, their changes written with one flush (see IngestCache). The
+    # whole file is one transaction, as before: if anything fails, nothing from it is saved.
     cache = IngestCache(db)
-    done = None  # (rows, created, matched) as of the last committed chunk
-    try:
-        for start in range(0, len(rps), IMPORT_CHUNK):
-            part = rps[start:start + IMPORT_CHUNK]
-            cache.prefetch(part)
-            touched = []
-            for rp in part:
-                res = ingest_prospect(db, rp, cache=cache)
-                touched.append(res.organization.id)
-                created += res.created
-                matched += not res.created
-            db.flush()
-            for orgs, batch in org_batch.batches(db, sorted(set(touched))):
-                for org in orgs:
-                    scoring.compute(db, org, batch)
-                    review.refresh_review_reasons(db, org, batch)
-            db.commit()
-            done = (start + len(part), created, matched)
-    except Exception as e:
-        if done is not None:
-            db.rollback()
-            audit.log(db, "import.prospects", user.id, "import", filename,
-                      {"created": done[1], "matched": done[2], "source": source, "partial": True, "rows_committed": done[0],
-                       "rows_total": len(rps), "error": f"{type(e).__name__}: {e}"[:300]})
-            db.commit()
-        raise
+    touched: set[int] = set()
+    for start in range(0, len(rps), IMPORT_CHUNK):
+        part = rps[start:start + IMPORT_CHUNK]
+        cache.prefetch(part)
+        for rp in part:
+            res = ingest_prospect(db, rp, cache=cache)
+            touched.add(res.organization.id)
+            created += res.created
+            matched += not res.created
+        db.flush()
+    # Every firm the file touched scored and reviewed once, after all its rows (as scoring after each row ends up).
+    for orgs, batch in org_batch.batches(db, sorted(touched)):
+        for org in orgs:
+            scoring.compute(db, org, batch)
+            review.refresh_review_reasons(db, org, batch)
     audit.log(db, "import.prospects", user.id, "import", filename, {"created": created, "matched": matched, "source": source})
     db.commit()
     return {"rows": len(df), "created": created, "matched_existing": matched, "errors": errors[:100]}
@@ -283,7 +273,7 @@ def _run_prospect_import(db: Session, content: bytes, filename: str, source: str
 @router.get("/duplicates")
 def list_duplicates(status: str = "pending", limit: int = 100, db: Session = Depends(get_db), _: User = Depends(current_user)):
     cands = db.scalars(select(DuplicateCandidate).where(DuplicateCandidate.status == status)
-                       .order_by(DuplicateCandidate.score.desc()).limit(min(limit, 500))).all()
+                       .order_by(DuplicateCandidate.score.desc(), DuplicateCandidate.id).limit(sqlite_limit(limit, 500))).all()
     ids = {c.org_a_id for c in cands} | {c.org_b_id for c in cands}
     # Contacts and locations in two batched queries, not two per firm (up to 1,000 firms on a page).
     orgs = {o.id: o for o in db.scalars(select(Organization).where(Organization.id.in_(ids))

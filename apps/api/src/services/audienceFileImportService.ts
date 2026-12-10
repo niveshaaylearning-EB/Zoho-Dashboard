@@ -264,8 +264,11 @@ export async function replacePortfolioAudience(portfolioCode: PortfolioCode, con
 
   // One entry per email, folding repeats the way the old row-by-row loop did.
   const byEmail = new Map<string, { firstName: string; phone: string | null; pan: string | null; cycleStatus: string }>();
+  // The old loop counted every repeat of an email as an update (the client existed by then).
+  let repeats = 0;
   for (const c of contacts) {
     const prev = byEmail.get(c.email);
+    if (prev) repeats++;
     byEmail.set(c.email, {
       firstName: c.firstName,
       phone: c.phone || prev?.phone || null,
@@ -282,7 +285,7 @@ export async function replacePortfolioAudience(portfolioCode: PortfolioCode, con
       .returning({ id: clientPortfolios.id });
 
     let clientsCreated = 0;
-    let clientsUpdated = 0;
+    let clientsUpdated = repeats;
     let portfolioLinksCreated = 0;
 
     for (let i = 0; i < entries.length; i += APPLY_CHUNK) {

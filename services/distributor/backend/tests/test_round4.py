@@ -105,7 +105,8 @@ def test_tls_configuration_errors_still_stop_the_start(msg):
 
 # ------------------------------------------------------------------ [2] the import's audit row survives a later failure
 
-def test_the_amfi_audit_row_is_kept_when_the_scoring_pass_after_it_fails(monkeypatch):
+def test_an_amfi_import_whose_scoring_pass_fails_saves_nothing_as_before(monkeypatch):
+    """[12] One transaction, as before: the scoring pass after the rows failing rolls back the rows and the audit."""
     real, calls = scoring.compute, [0]
 
     def fails_after_import(db, org, batch=None):
@@ -129,7 +130,7 @@ def test_the_amfi_audit_row_is_kept_when_the_scoring_pass_after_it_fails(monkeyp
             operations._run_amfi_import(s, _xlsx(_stale_rows(43)), "audited.xlsx", None, "directory", True, None, False)
     with SessionLocal() as s:
         assert s.scalar(select(func.count()).select_from(AuditLog).where(
-            AuditLog.action == "import.amfi", AuditLog.entity_id == "audited.xlsx")) == 1
+            AuditLog.action == "import.amfi", AuditLog.entity_id == "audited.xlsx")) == 0
 
 
 # ------------------------------------------------------------------ [9] usage counts are atomic

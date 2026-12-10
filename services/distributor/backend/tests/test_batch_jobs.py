@@ -9,7 +9,7 @@ from sqlalchemy import delete, event, func, select
 
 from app import main
 from app.config import get_settings
-from app.db import background_engine, engine, job_engine
+from app.db import background_engine, engine, job_engine, scheduler_engine
 from app.enums import ArnStatus, SourceKey
 from app.jobs import runner
 from app.models import DistributorRegistration, DuplicateCandidate, LeadScore, Organization, ProductSpecialization, StoredFile
@@ -134,7 +134,7 @@ def _bare_score(org_id, **kw):
                      fit_score=1, rationale=[], **kw)
 
 
-def test_rescore_updates_the_current_row_and_keeps_history(db):
+def test_rescore_adds_a_row_and_keeps_history(db):
     org = db.get(Organization, _firms(db, 8873, 5)[0])
     # history, a stray current row an older version left behind, and the real current row
     hist, stray, newer = (_bare_score(org.id, is_current=c) for c in (False, True, True))
@@ -142,17 +142,17 @@ def test_rescore_updates_the_current_row_and_keeps_history(db):
         db.add(row)
         db.flush()
     first = scoring.compute(db, org)
-    rows = db.scalars(select(LeadScore).where(LeadScore.organization_id == org.id).order_by(LeadScore.id)).all()
     second = scoring.compute(db, org)
     for orgs, batch in batches(db, [org.id]):
         third = scoring.compute(db, orgs[0], batch)
     db.flush()
-    assert first is second is third  # the same row, updated in place
-    assert db.scalar(select(func.count()).select_from(LeadScore).where(LeadScore.organization_id == org.id)) == len(rows)
+    # as before the move to PostgreSQL: every re-score is a new row; earlier rows stay, no longer current
+    assert len({id(first), id(second), id(third)}) == 3
+    assert db.scalar(select(func.count()).select_from(LeadScore).where(LeadScore.organization_id == org.id)) == 6
     current = db.scalars(select(LeadScore).where(LeadScore.organization_id == org.id, LeadScore.is_current.is_(True))).all()
-    assert first is newer and current == [newer]  # the newest current row is kept, the stray one demoted
-    assert hist.total == 1 and not hist.is_current and stray.total == 1 and not stray.is_current  # history untouched
-    assert first.total == org.lead_score
+    assert current == [third]
+    assert hist.total == 1 and not hist.is_current and not stray.is_current and not newer.is_current
+    assert third.total == org.lead_score
     db.commit()
 
 
@@ -200,13 +200,15 @@ def test_startup_moves_legacy_files_only_when_storage_dir_is_set(db, monkeypatch
 
 def test_background_work_has_connections_of_its_own():
     if engine.dialect.name != "postgresql":
-        assert background_engine is engine and job_engine is engine  # SQLite: one engine, as before
+        assert background_engine is engine and job_engine is engine and scheduler_engine is engine  # SQLite: one engine
         return
     assert (engine.pool.size(), engine.pool._max_overflow, engine.pool._timeout) == (get_settings().database_pool_size, 0, 30)
-    assert len({id(engine), id(job_engine), id(background_engine)}) == 3
-    assert (job_engine.pool.size(), job_engine.pool._max_overflow, job_engine.pool._timeout) == (1, 0, 900)
+    assert len({id(engine), id(job_engine), id(background_engine), id(scheduler_engine)}) == 4
+    assert (job_engine.pool.size(), job_engine.pool._max_overflow, job_engine.pool._timeout) == (3, 0, 900)
     assert (background_engine.pool.size(), background_engine.pool._max_overflow, background_engine.pool._timeout) == (1, 0, 900)
-    assert engine.pool.size() + job_engine.pool.size() + background_engine.pool.size() <= 5
+    assert (scheduler_engine.pool.size(), scheduler_engine.pool._max_overflow, scheduler_engine.pool._timeout) == (1, 0, 900)
+    total = engine.pool.size() + job_engine.pool.size() + background_engine.pool.size() + scheduler_engine.pool.size()
+    assert total <= 8, total
 
 
 @pytest.fixture(autouse=True)

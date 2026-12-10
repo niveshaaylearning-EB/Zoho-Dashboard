@@ -102,12 +102,11 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _failed(self):
-        """An unexpected error (e.g. the database can't be reached): log it and answer, don't drop the connection."""
+        """An unexpected error (e.g. the database can't be reached): log it and close the connection without an
+        answer, as before the move to the database. The hub then answers its own 503 ("The Email tracker is
+        starting up or unavailable - try again in a minute."), so the dashboard shows the same message as before."""
         log.exception("Request failed: %s %s", self.command, self.path.split("?")[0])
-        try:
-            self._send(503, {"error": "The dashboard's data can't be reached right now. Try again shortly."})
-        except Exception:
-            pass
+        self.close_connection = True
 
     # ----- routes -----
     def do_GET(self):

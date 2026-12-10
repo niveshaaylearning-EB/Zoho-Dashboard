@@ -48,7 +48,7 @@ export async function GET(req: Request, ctx: RouteContext<"/api/export/[kind]">)
       .from(schema.jobs)
       .leftJoin(schema.jobMatches, eq(schema.jobMatches.jobId, schema.jobs.id))
       .where(buildJobWhere({ status: "all", view: "all", ...f }))
-      .orderBy(desc(schema.jobs.discoveredAt));
+      .orderBy(desc(schema.jobs.discoveredAt), asc(schema.jobs.id));
     return csv(rows, `jobs-${stamp()}.csv`);
   }
 

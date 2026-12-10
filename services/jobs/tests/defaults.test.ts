@@ -1,12 +1,8 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { setupTestDatabase } from "./test-db";
 
 // Upgrading an existing install's built-in company list, on an isolated throwaway database.
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-defaults-"));
-process.env.PGLITE_DIR = dir;
-delete process.env.DATABASE_URL;
+setupTestDatabase("defaults");
 (globalThis as { __jobsDb?: unknown }).__jobsDb = undefined;
 
 describe("built-in company list", () => {

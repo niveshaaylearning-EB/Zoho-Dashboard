@@ -56,7 +56,7 @@ def test_copy_repairs_values_moves_files_and_refuses_or_rolls_back(tmp_path):
             StoredFile(key="uploads/amfi_kept.csv", name="amfi_kept.csv", content_type="text/csv", size=4, content=b"\x00\x01\xff\n"),
         ])
         s.flush()
-        # Older versions left text longer than its column in SQLite (the ORM now cuts it before writing).
+        # Text longer than the old column length (SQLite never enforced it): copied whole, as the columns are TEXT.
         s.execute(text("UPDATE organizations SET name = :n WHERE id = 1"), {"n": "N" * 310})
 
     source, storage = tmp_path / "source.db", tmp_path / "storage"
@@ -67,20 +67,20 @@ def test_copy_repairs_values_moves_files_and_refuses_or_rolls_back(tmp_path):
     try:
         r = _copy(source, storage)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert ("NUL characters removed from 1 text value(s); 2 JSON value(s) repaired; 1 over-long text value(s) cut"
+        assert ("NUL characters removed from 1 text value(s); 2 JSON value(s) repaired; 0 over-long text value(s) cut"
                 in r.stdout), r.stdout
         with psycopg.connect(os.environ["DATABASE_URL"]) as c:
             c.execute(f'SET search_path TO "{SCHEMA}"')
             assert c.execute("SELECT aliases FROM cities").fetchone()[0] == ["Poona", "Hinjewadi"]
             assert c.execute("SELECT details FROM audit_logs").fetchone()[0] == {"score": None, "inf": None, "lone": "?", "nul": "ab"}
             assert c.execute("SELECT name, business_model, merged_into_id FROM organizations WHERE id = 1").fetchone() == (
-                "N" * 300, "Mutual funds", 2)
+                "N" * 310, "Mutual funds", 2)
             # The file already in the source keeps id 1; the one moved in from the folder takes the next id.
             assert c.execute("SELECT id, key, content FROM stored_files ORDER BY id").fetchall() == [
                 (1, "uploads/amfi_kept.csv", b"\x00\x01\xff\n"), (2, "exports/prospects_old.xlsx", b"old xlsx")]
             assert c.execute("SELECT file_path FROM export_jobs").fetchone()[0] == "exports/prospects_old.xlsx"
             assert c.execute("SELECT nextval(pg_get_serial_sequence('organizations', 'id'))").fetchone()[0] == 3
-            assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0006"
+            assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0009"  # the newest migration
 
         again = _copy(source, storage)
         assert again.returncode == 1 and "already holds data" in again.stdout, again.stdout + again.stderr

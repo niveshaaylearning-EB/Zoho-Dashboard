@@ -1,13 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { setupTestDatabase } from "./test-db";
 
 // End-to-end scan pipeline on an isolated throwaway database, with the network stubbed:
 // the stubbed Greenhouse board below exists only in this test.
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-scan-"));
-process.env.PGLITE_DIR = dir;
-delete process.env.DATABASE_URL;
+setupTestDatabase("scan");
 delete process.env.ANTHROPIC_API_KEY;
 delete process.env.ANTHROPIC_AUTH_TOKEN;
 for (const k of ["ADZUNA_APP_ID", "ADZUNA_APP_KEY", "JOOBLE_API_KEY", "SERPAPI_API_KEY"]) delete process.env[k];

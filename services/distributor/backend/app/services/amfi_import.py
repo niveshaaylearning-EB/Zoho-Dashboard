@@ -16,8 +16,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..enums import ArnStatus, DistributorCategory, SourceKey
-from ..models import DistributorRegistration, Organization, SourceEvidence
-from . import audit, review, scoring
+from ..models import DistributorRegistration, SourceEvidence
+from . import audit
 from .arn_verification import AMFI_URL, set_registration_status, status_from_validity, sync_org_status
 from .ingest import IngestCache, RawProspect, ingest_prospect
 from .normalization import guess_holder_type, normalize_arn, normalize_name, parse_date
@@ -86,11 +86,11 @@ CHUNK_ROWS = 500
 
 def import_amfi_file(db: Session, content: bytes, filename: str, user_id: int, mode: str = "directory",
                      create_prospects: bool = True, header_overrides: dict[str, str] | None = None,
-                     dry_run: bool = False, commit_chunks: bool = False) -> dict:
+                     dry_run: bool = False) -> dict:
     """Rows are processed CHUNK_ROWS at a time: what a chunk looks up is fetched with a few queries
     (ingest.IngestCache) and its changes are written with one flush, so a 2,000-row file costs a few hundred
-    round trips, not tens of thousands. commit_chunks commits after each chunk (the upload endpoint), so a
-    long file does not hold one long transaction."""
+    round trips, not tens of thousands. Nothing is committed here: the whole file is one transaction (the
+    caller commits), so a file that fails part way leaves nothing behind, as before."""
     df = read_table(content, filename)
     mapping, unmapped = map_headers(list(df.columns), header_overrides)
     summary = {"filename": filename, "mode": mode, "rows": len(df), "column_mapping": mapping, "unmapped_columns": unmapped,
@@ -107,7 +107,6 @@ def import_amfi_file(db: Session, content: bytes, filename: str, user_id: int, m
     source_desc = f"AMFI Locate Distributor export '{filename}' imported {now:%Y-%m-%d %H:%M} UTC"
     seen: set[str] = set()
     touched_orgs: set[int] = set()
-    created_orgs: set[int] = set()  # firms this import created (scored again whenever a later chunk touches them)
     # Website ARN claims, loaded once (a per-row lookup would rescan the evidence table for every row).
     claims: dict[str, set[int]] = {}
     for value, oid in db.execute(select(SourceEvidence.field_value, SourceEvidence.organization_id)
@@ -144,41 +143,22 @@ def import_amfi_file(db: Session, content: bytes, filename: str, user_id: int, m
         )
 
     cache = IngestCache(db) if rows else None
-    committed: dict | None = None  # the summary as of the last committed chunk
-    try:
-        for start in range(0, len(rows), CHUNK_ROWS):
-            part = rows[start:start + CHUNK_ROWS]
-            # Look-alike prospects for the prefetch (the holder type is decided per row below, from the same name).
-            preview = [prospect(row, arn, col(row, "name"), guess_holder_type(col(row, "name")) == "individual")
-                       for _, arn, row in part if mode == "directory" and create_prospects and col(row, "name")]
-            cache.prefetch(preview, arns=[arn for _, arn, _ in part],
-                           org_ids=[oid for _, arn, _ in part for oid in claims.get(arn, ())])
-            chunk_orgs: set[int] = set()
-            for line, arn, row in part:
-                _import_row(db, cache, summary, line, arn, row, col, mode, create_prospects, user_id, source_desc, claims,
-                            chunk_orgs, prospect, created_orgs)
-            db.flush()
-            touched_orgs |= chunk_orgs
-            if commit_chunks:
-                # Each committed chunk is complete on its own (firm status synced, new firms scored), so a later
-                # chunk failing leaves no firm half-imported.
-                _settle_firms(db, chunk_orgs, user_id, created_orgs)
-                db.commit()
-                committed = {**_counts(summary), "rows_committed": start + len(part)}
-    except Exception as e:
-        if committed is not None:
-            db.rollback()
-            audit.log(db, "import.amfi", user_id, "import", filename,
-                      {**committed, "partial": True, "rows_total": len(rows), "error": f"{type(e).__name__}: {e}"[:300]})
-            db.commit()
-        raise
+    for start in range(0, len(rows), CHUNK_ROWS):
+        part = rows[start:start + CHUNK_ROWS]
+        # Look-alike prospects for the prefetch (the holder type is decided per row below, from the same name).
+        preview = [prospect(row, arn, col(row, "name"), guess_holder_type(col(row, "name")) == "individual")
+                   for _, arn, row in part if mode == "directory" and create_prospects and col(row, "name")]
+        cache.prefetch(preview, arns=[arn for _, arn, _ in part],
+                       org_ids=[oid for _, arn, _ in part for oid in claims.get(arn, ())])
+        for line, arn, row in part:
+            _import_row(db, cache, summary, line, arn, row, col, mode, create_prospects, user_id, source_desc, claims,
+                        touched_orgs, prospect)
+        db.flush()
 
-    db.flush()
-    if not commit_chunks:
-        # Registrations read for 200 firms per query (a city's file touches thousands of firms).
-        for orgs, batch in batches(db, sorted(touched_orgs), loads=()):
-            for org in orgs:
-                sync_org_status(db, org, user_id, batch=batch)
+    # Registrations read for 200 firms per query (a city's file touches thousands of firms).
+    for orgs, batch in batches(db, sorted(touched_orgs), loads=()):
+        for org in orgs:
+            sync_org_status(db, org, user_id, batch=batch)
     summary["duplicates_in_file"] = sorted(set(summary["duplicates_in_file"]))
     summary["errors"] = summary["errors"][:100]
     if not dry_run:
@@ -187,30 +167,9 @@ def import_amfi_file(db: Session, content: bytes, filename: str, user_id: int, m
     return summary
 
 
-def _counts(summary: dict) -> dict:
-    return {k: (len(set(v)) if isinstance(v, list) else v) for k, v in summary.items() if k != "errors"}
-
-
-def _settle_firms(db: Session, org_ids: set[int], user_id, created: set[int]) -> None:
-    """Firm status from its registrations for these firms, then a score and review reasons for the new ones: those
-    with no score yet, and those this import created, again, so a firm that rows in several chunks add to ends up
-    scored on all of them, as when the whole file was one transaction. A few queries per 200 firms."""
-    for orgs, batch in batches(db, sorted(org_ids), loads=()):
-        for org in orgs:
-            sync_org_status(db, org, user_id, batch=batch)
-    db.flush()
-    unscored = set(db.scalars(select(Organization.id).where(Organization.id.in_(org_ids - created), Organization.lead_score.is_(None),
-                                                             Organization.merged_into_id.is_(None))))
-    for orgs, batch in batches(db, sorted(unscored | (org_ids & created))):
-        for org in orgs:
-            scoring.compute(db, org, batch)
-            review.refresh_review_reasons(db, org, batch)
-    db.flush()
-
-
 def _import_row(db: Session, cache: IngestCache, summary: dict, line: int, arn: str, row, col, mode: str,
                 create_prospects: bool, user_id, source_desc: str, claims: dict[str, set[int]], touched_orgs: set[int],
-                prospect, created_orgs: set[int] | None = None) -> None:
+                prospect) -> None:
     name = col(row, "name")
     valid_till, valid_from = _date(col(row, "valid_till")), _date(col(row, "valid_from"))
     status = ArnStatus.SUSPENDED if mode == "suspended" else status_from_validity(valid_till, col(row, "status"))
@@ -263,8 +222,6 @@ def _import_row(db: Session, cache: IngestCache, summary: dict, line: int, arn: 
         touched_orgs.add(res.organization.id)
         if res.created:
             summary["prospects_created"] += 1
-            if created_orgs is not None:
-                created_orgs.add(res.organization.id)
             if DistributorCategory.MFD not in (res.organization.categories or []):
                 res.organization.categories = [*(res.organization.categories or []), DistributorCategory.MFD]
                 res.organization.category = res.organization.category or DistributorCategory.MFD

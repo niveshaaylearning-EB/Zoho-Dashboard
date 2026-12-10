@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, gte, ilike, inArray, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, isNull, lte, ne, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import { INTERVIEW_STAGES, STAGE_ORDER, SUBMITTED_STAGES } from "@/lib/defaults-data";
 
@@ -8,6 +8,12 @@ const m = schema.jobMatches;
 
 /** IST is a fixed UTC+05:30 offset, so day grouping doesn't depend on DB timezone data. */
 const IST = sql.raw("interval '330 minutes'");
+/**
+ * Text sorted byte by byte (the "C" collation), as the embedded PGlite database always did: the shared
+ * PostgreSQL server's default collation sorts linguistically (case-insensitive first), which would reorder
+ * company, source and city lists.
+ */
+export const byteOrder = (col: SQL | SQLWrapper) => sql`${col} collate "C"`;
 export const postedOrDiscovered = sql`coalesce(${j.postedAt}, ${j.discoveredAt})`;
 
 export type JobFilters = {
@@ -44,7 +50,8 @@ const num = (v?: string) => (v != null && v !== "" && isFinite(Number(v)) ? Numb
 
 export function buildJobWhere(f: JobFilters): SQL | undefined {
   const c: (SQL | undefined)[] = [];
-  const like = (v: string) => `%${v.replace(/[%_]/g, "\\$&")}%`;
+  // "İ" (Turkish dotted capital I) matches "i", as it did in PGlite, whatever the server's locale.
+  const like = (v: string) => `%${v.replace(/İ/g, "i").replace(/[%_]/g, "\\$&")}%`;
   if (f.q) c.push(or(ilike(j.title, like(f.q)), ilike(j.companyName, like(f.q)), ilike(j.description, like(f.q))));
   if (f.title) c.push(ilike(j.title, like(f.title)));
   if (f.company) c.push(ilike(j.companyName, like(f.company)));
@@ -71,7 +78,9 @@ export function buildJobWhere(f: JobFilters): SQL | undefined {
   if (f.posted != null && f.posted !== "") {
     const days = Number(f.posted);
     if (days === 0) c.push(sql`(${postedOrDiscovered} + ${IST})::date = (now() + ${IST})::date`);
-    else c.push(gte(postedOrDiscovered, new Date(Date.now() - days * 86400000)));
+    // An ISO string with an explicit cast, not a Date: the left side is an expression, not a column, so drizzle
+    // can't convert a Date for us, and postgres-js (unlike PGlite) refuses to send a raw Date object.
+    else c.push(sql`${postedOrDiscovered} >= ${new Date(Date.now() - days * 86400000).toISOString()}::timestamptz`);
   }
   if (f.source) c.push(eq(j.sourceKey, f.source));
   if (num(f.minScore) != null) c.push(gte(m.score, num(f.minScore)!));
@@ -106,18 +115,20 @@ export function buildJobWhere(f: JobFilters): SQL | undefined {
 /** "Most relevant": match score with a freshness decay (−1 point per 2 days since posting, max −20). */
 export const relevanceExpr = sql<number>`coalesce(${m.score}, 0) - least(20, extract(epoch from (now() - ${postedOrDiscovered})) / 172800)`;
 
+// Jobs with equal sort values come in job-number order (as they mostly did when stored in PGlite), so
+// a job never moves between pages or shows on two of them.
 function orderFor(sort?: string) {
   switch (sort) {
     case "salary":
-      return [sql`${j.salaryMaxLpa} desc nulls last`, desc(m.score)];
+      return [sql`${j.salaryMaxLpa} desc nulls last`, desc(m.score), asc(j.id)];
     case "newest":
-      return [desc(postedOrDiscovered)];
+      return [desc(postedOrDiscovered), asc(j.id)];
     case "company":
-      return [asc(j.companyName), desc(m.score)];
+      return [asc(byteOrder(j.companyName)), desc(m.score), asc(j.id)];
     case "match":
-      return [sql`${m.score} desc nulls last`, desc(postedOrDiscovered)];
+      return [sql`${m.score} desc nulls last`, desc(postedOrDiscovered), asc(j.id)];
     default:
-      return [desc(relevanceExpr), desc(postedOrDiscovered)];
+      return [desc(relevanceExpr), desc(postedOrDiscovered), asc(j.id)];
   }
 }
 
@@ -357,9 +368,12 @@ export async function recentOpportunities(limit = 10) {
 
 export async function filterOptions() {
   const db = await getDb();
+  // SELECT DISTINCT may only sort by what it selects, so the byte-order expressions are selected too.
+  const sourceName = byteOrder(j.sourceName).mapWith(j.sourceName);
+  const city = byteOrder(j.city).mapWith(j.city);
   const [sources, cities, industries] = await Promise.all([
-    db.selectDistinct({ key: j.sourceKey, name: j.sourceName }).from(j).orderBy(j.sourceName),
-    db.selectDistinct({ city: j.city }).from(j).where(sql`${j.city} is not null`).orderBy(j.city),
+    db.selectDistinct({ key: j.sourceKey, name: sourceName }).from(j).orderBy(sourceName),
+    db.selectDistinct({ city }).from(j).where(sql`${j.city} is not null`).orderBy(city),
     db.selectDistinct({ industry: schema.companies.industry }).from(schema.companies).where(sql`${schema.companies.industry} is not null`),
   ]);
   const uniqSources = Array.from(new Map(sources.map((s) => [s.key, s])).values());

@@ -1,12 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { setupTestDatabase } from "./test-db";
 
 // Notification delivery with every external service stubbed: no message leaves this machine.
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-notify-"));
-process.env.PGLITE_DIR = dir;
-delete process.env.DATABASE_URL;
+setupTestDatabase("notify");
 (globalThis as { __jobsDb?: unknown }).__jobsDb = undefined;
 Object.assign(process.env, {
   APP_URL: "https://app.example.test/",

@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { AddCompanyButton } from "@/components/companies/company-form";
 import { MonitorSwitch, PreferredToggle } from "@/components/companies/company-controls";
 import { withBase } from "@/lib/base-path";
+import { byteOrder } from "@/lib/queries";
 
 export const metadata = { title: "Company Intelligence" };
 
@@ -42,7 +43,10 @@ export default async function CompaniesPage({ searchParams }: PageProps<"/compan
   if (view === "target") conds.push(eq(c.isPreferred, true));
   if (view === "monitored") conds.push(eq(c.isMonitored, true));
   if (view === "openings") conds.push(sql`${strong} > 0`);
-  if (q) conds.push(or(ilike(c.name, `%${q}%`), ilike(c.industry, `%${q}%`))!);
+  if (q) {
+    const qq = q.replace(/İ/g, "i"); // as PGlite: "İ" matches "i"
+    conds.push(or(ilike(c.name, `%${qq}%`), ilike(c.industry, `%${qq}%`))!);
+  }
 
   const rows = await db
     .select({
@@ -65,7 +69,7 @@ export default async function CompaniesPage({ searchParams }: PageProps<"/compan
     })
     .from(c)
     .where(conds.length ? and(...conds) : undefined)
-    .orderBy(desc(c.isPreferred), desc(strong), desc(openJobs), asc(c.name))
+    .orderBy(desc(c.isPreferred), desc(strong), desc(openJobs), asc(byteOrder(c.name)))
     .limit(400);
 
   const [counts] = await db

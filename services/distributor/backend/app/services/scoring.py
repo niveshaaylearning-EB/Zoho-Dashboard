@@ -3,8 +3,8 @@
 Each component is capped at its maximum; every point awarded is recorded in the rationale so
 reviewers can see exactly why a prospect scored what it did.
 
-A firm has one current LeadScore row (is_current), updated in place on every re-score. Older rows are
-history from versions that added a row per re-score; they are kept but only read for the latest override.
+A firm has one current LeadScore row (is_current). Every re-score adds a new row and marks the earlier ones
+not current, so the full history of scores is kept (only the latest override is read back).
 """
 
 from datetime import date, datetime, timedelta, timezone
@@ -149,14 +149,13 @@ def compute(db: Session, org: Organization, batch: OrgBatch | None = None) -> Le
                                        .order_by(LeadScore.id)))
         latest_override = db.scalar(select(LeadScore).where(LeadScore.organization_id == org.id, LeadScore.override_score.is_not(None))
                                     .order_by(LeadScore.id.desc()).limit(1))
-    for stale in current_rows[:-1]:  # one current row per firm (older versions could leave two)
+    # As always: every re-score is a new row and the earlier ones stay as history (no longer current).
+    for stale in current_rows:
         stale.is_current = False
-    score = current_rows[-1] if current_rows else None
-    if score is None:
-        score = LeadScore(organization_id=org.id, is_current=True)
-        db.add(score)
-        if batch is not None:
-            batch.set_current_score(org.id, score)
+    score = LeadScore(organization_id=org.id, is_current=True)
+    db.add(score)
+    if batch is not None:
+        batch.set_current_score(org.id, score)
     total = products.total + identity.total + contact.total + activity.total + fit.total
     score.total, score.products_score, score.identity_score = total, products.total, identity.total
     score.contact_score, score.activity_score, score.fit_score = contact.total, activity.total, fit.total

@@ -131,9 +131,22 @@ export async function startRun(type: RunType, opts: { userId?: string | null; ur
   running = run.id;
   // Runs in the background; the caller gets the run id to follow. A failure that escapes the run (e.g. the
   // database unreachable while saving its result) is logged, never left unhandled — that would stop the API.
-  // A run left RUNNING that way is closed by closeStaleRuns.
+  // Such a run is then marked FAILED here (retried through a short outage), so the scheduler can start it
+  // again; closeStaleRuns is the backstop.
   void executeRun(run.id, type, opts)
-    .catch((err) => console.error(`[expo] run ${run.id} failed: ${(err as Error).message}`))
+    .catch(async (err) => {
+      const msg = (err as Error).message;
+      console.error(`[expo] run ${run.id} failed: ${msg}`);
+      for (const wait of [0, 10_000, 30_000, 60_000]) {
+        await new Promise((r) => setTimeout(r, wait));
+        try {
+          await db.update(expoRuns).set({ status: "FAILED", endedAt: new Date(), errors: [msg] }).where(and(eq(expoRuns.id, run.id), eq(expoRuns.status, "RUNNING")));
+          return;
+        } catch {
+          /* database still unreachable: try again */
+        }
+      }
+    })
     .finally(() => {
       running = null;
     });
@@ -320,8 +333,10 @@ async function executeRun(runId: string, type: RunType, opts: { url?: string }) 
 }
 
 /** Runs left marked RUNNING by a restart are closed, so the next one can start. */
-export async function closeStaleRuns() {
-  await db.update(expoRuns).set({ status: "FAILED", endedAt: new Date(), errors: ["Interrupted by a restart"] }).where(and(eq(expoRuns.status, "RUNNING"), inArray(expoRuns.runType, ["manual", "core", "rotation", "long_horizon", "monitor", "url", "reverify", "deadline", "rescore", "suggest"])));
+/** Runs still marked RUNNING that this process isn't running: interrupted by a restart, or (olderThanMs) left
+ *  behind when their final save failed. */
+export async function closeStaleRuns(olderThanMs = 0) {
+  await db.update(expoRuns).set({ status: "FAILED", endedAt: new Date(), errors: ["Interrupted by a restart"] }).where(and(eq(expoRuns.status, "RUNNING"), lt(expoRuns.startedAt, new Date(Date.now() - olderThanMs)), inArray(expoRuns.runType, ["manual", "core", "rotation", "long_horizon", "monitor", "url", "reverify", "deadline", "rescore", "suggest"])));
 }
 
 export { searchesToday };

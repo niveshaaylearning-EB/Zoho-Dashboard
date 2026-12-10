@@ -35,13 +35,14 @@ class Settings(BaseSettings):
     # missing, set as search_path on every connection), so it can share a database with other apps.
     # DATABASE_CA_FILE: certificates used to verify a remote server (verify-full; default: the repo's
     # Amazon RDS list). DATABASE_POOL_SIZE: connections for API requests. DATABASE_JOB_CONNECTIONS: connections
-    # for background jobs, which run that many at a time (the rest wait their turn, queued). The communication
-    # sender and the scheduler have 1 more of their own (db.py): 3 + 1 + 1 = 5 in all by default, as the shared
-    # server's limit is small.
+    # shared by the background jobs, which all run at once, as before (a job holds a connection only while it
+    # talks to the database, never during a network call, so they need fewer connections than there are jobs).
+    # The communication sender and the hourly scheduler have 1 each of their own (db.py): 3 + 3 + 1 + 1 = 8 in
+    # all by default, this engine's share of the shared server.
     database_schema: str | None = None
     database_ca_file: Path | None = None
     database_pool_size: int = 3
-    database_job_connections: int = 1
+    database_job_connections: int = 3
 
     # Background jobs. When USE_CELERY is false, jobs run in an in-process worker thread.
     use_celery: bool = False

@@ -175,7 +175,7 @@ def _apply(db: Session, org: Organization, method: str, categories: list[str], p
         cats.remove(DistributorCategory.UNCLASSIFIED)
     org.categories = cats
     org.category = cats[0] if cats else DistributorCategory.UNCLASSIFIED
-    org.business_model = (business_model or org.business_model or "")[:300] or None  # the column is String(300)
+    org.business_model = business_model or org.business_model
     org.activity_status = activity
     org.relevance = relevance
     org.relevance_reason = relevance_reason

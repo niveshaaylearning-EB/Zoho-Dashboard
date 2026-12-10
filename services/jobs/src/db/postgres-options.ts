@@ -46,7 +46,15 @@ export function postgresOptions(url: string) {
       idle_timeout: 300,
       connect_timeout: 30,
       ...(ssl === undefined ? {} : { ssl }),
-      ...(schema === "public" ? {} : { connection: { search_path: schema } }),
+      // TimeZone UTC and ISO dates, as in the embedded PGlite database: the IST day math in lib/queries.ts
+      // ("today", the per-day chart) adds +05:30 to a timestamptz and casts it to a date, which is only right
+      // in UTC, and drizzle parses the timestamp text the server sends, which must be ISO.
+      connection: { TimeZone: "UTC", DateStyle: "ISO, MDY", ...(schema === "public" ? {} : { search_path: schema }) },
+      // postgres-js prints every server NOTICE with console.log by default (e.g. "schema ... already exists,
+      // skipping" on each start). PGlite printed none: keep only warnings and worse.
+      onnotice: (n: { severity?: string; message?: string }) => {
+        if (n.severity && !["NOTICE", "INFO", "LOG", "DEBUG"].includes(n.severity)) console.warn(`[db] ${n.severity}: ${n.message}`);
+      },
     },
   };
 }
