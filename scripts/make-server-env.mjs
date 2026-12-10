@@ -63,6 +63,8 @@ if (jwt.length < 32 || /change|replace|example|secret/i.test(jwt)) {
 // Local-only settings that must not go to the server, and values the server sets itself.
 const DROP = new Set([
   "PORT", "CONTENT_PORT", "ZOHO_BROWSER_CDP_URL", "WEB_ORIGIN", "NEXT_PUBLIC_API_URL", "PUBLIC_BASE_URL",
+  // Set below to the server's own values (one line each, so there is never a second, conflicting one).
+  "AUTO_TUNNEL", "TEMPLATE_SYNC_INTERVAL_MINUTES",
   // The image sets these (its own paths).
   "DATABASE_CA_FILE", "PYTHON_BIN",
   // Retired with the move to the shared database.

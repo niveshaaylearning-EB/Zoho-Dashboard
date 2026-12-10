@@ -132,8 +132,13 @@ together on any server with Docker (instructions at the top of that file).
   so no admin, setting or access change can open it for anyone else. Its keys (all optional) go in as
   `JOBS_ENV_<NAME>` (`ANTHROPIC_API_KEY`, `SERPAPI_API_KEY`, … — none are set today, so it uses only
   the free job sources and rule-based scores). `JOBS_SECRET` (32+ random characters) must be set.
-- **Zoho template sync** drives a logged-in browser on Jay's PC; it's switched off on the server
-  (`TEMPLATE_SYNC_INTERVAL_MINUTES=0`). The manual template button still works where a browser exists.
+- **Zoho template sync** (Zoho Marketing Automation has no API for templates) drives a logged-in
+  browser on Jay's PC, so it's switched off on the server (`TEMPLATE_SYNC_INTERVAL_MINUTES=0`) and the
+  "Sync from Zoho" button there reports that no Zoho browser is reachable. Instead, a hidden task on
+  Jay's PC syncs every hour straight into the shared database: `scripts/template-sync-task.ps1` sets it
+  up (it starts at sign-in; `-Remove` removes it), and it needs the Zoho window open
+  (`start-zoho-browser.bat`). It only syncs templates, so it is safe alongside the server. Log:
+  `logs/template-sync.log`.
 - **Distributor public links** (unsubscribe links in its campaign emails, attachment links for
   WhatsApp) aren't served yet; a signed public route will be added. No campaigns are enrolled today.
 - **WhatsApp batch sending** uses a Redis queue (`REDIS_URL`, Upstash) only to pace the sends: it holds

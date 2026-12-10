@@ -9,7 +9,8 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "launch-zoho-browser": "tsx scripts/launch-zoho-browser.ts"
+    "launch-zoho-browser": "tsx scripts/launch-zoho-browser.ts",
+    "template-sync": "tsx scripts/template-sync-pc.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.10.0",

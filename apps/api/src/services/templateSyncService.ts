@@ -1,5 +1,5 @@
 import { and, eq, isNull, not } from "drizzle-orm";
-import { db, templateFolders, communicationTemplates } from "@crm/db";
+import { db, pool, templateFolders, communicationTemplates } from "@crm/db";
 import { getZohoPage } from "../integrations/zohoBrowser/browserConnection.js";
 import { listFoldersAndTemplates, extractTemplateContent } from "../integrations/zohoBrowser/templateScraper.js";
 import { REBALANCE_TOMORROW_FOLDER_NAME, templatizeRebalanceDates } from "../lib/dateTemplating.js";
@@ -60,6 +60,23 @@ async function uniqueTemplateCode(baseName: string, existingCodes: Set<string>):
  * touched either way.
  */
 export async function syncEmailTemplatesFromZoho(): Promise<TemplateSyncResult> {
+  // One sync at a time, wherever it starts (the dashboard's schedule, its button, or the PC sync task in
+  // scripts/template-sync-pc.ts): a database lock, so two runs can never insert the same template twice.
+  const lock = await pool.connect();
+  try {
+    const { rows } = await lock.query("select pg_try_advisory_lock(hashtext('hub.zoho_template_sync')) as got");
+    if (!rows[0]?.got) return { ok: false, reason: "A template sync is already running; try again in a few minutes." };
+    try {
+      return await syncTemplates();
+    } finally {
+      await lock.query("select pg_advisory_unlock(hashtext('hub.zoho_template_sync'))").catch(() => {});
+    }
+  } finally {
+    lock.release();
+  }
+}
+
+async function syncTemplates(): Promise<TemplateSyncResult> {
   let page;
   try {
     page = await getZohoPage();

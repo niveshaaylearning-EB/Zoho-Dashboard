@@ -51,9 +51,11 @@ export async function listFoldersAndTemplates(
   page.on("response", handler);
 
   try {
-    await page.goto(libraryListUrl(), { waitUntil: "networkidle" });
-    await page.reload({ waitUntil: "networkidle" });
-    await page.waitForTimeout(3000);
+    // Zoho's page keeps polling its server, so "networkidle" can never be reached (every sync timed out
+    // after 30 s): wait for the page itself, then give the template grid time to fetch its first page.
+    await page.goto(libraryListUrl(), { waitUntil: "domcontentloaded", timeout: 60_000 });
+    await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
+    await page.waitForTimeout(10_000);
 
     // The folder filter is a UI preference that persists across reloads/sessions (confirmed
     // live: it stayed stuck on whatever folder was last browsed, silently limiting every sync
