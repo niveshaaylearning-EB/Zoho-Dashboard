@@ -14,7 +14,7 @@
 # ---- Website build (discarded after the build; only its standalone server is kept) ----
 FROM node:22-slim AS web
 WORKDIR /app
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/shared/package.json packages/shared/
 COPY packages/db/package.json packages/db/
 COPY apps/api/package.json apps/api/
@@ -48,7 +48,7 @@ WORKDIR /app
 COPY certs certs
 
 # ---- API and its workspace packages ----
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/shared/package.json packages/shared/
 COPY packages/db/package.json packages/db/
 COPY apps/api/package.json apps/api/

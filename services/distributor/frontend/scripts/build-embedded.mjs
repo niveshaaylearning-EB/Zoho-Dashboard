@@ -31,6 +31,6 @@ function findServer(dir) {
 const server = findServer(path.join(".next", "standalone"));
 if (!server) throw new Error("standalone server.js not found after build");
 const target = path.dirname(server);
-fs.cpSync("public", path.join(target, "public"), { recursive: true });
+if (fs.existsSync("public")) fs.cpSync("public", path.join(target, "public"), { recursive: true });
 fs.cpSync(path.join(".next", "static"), path.join(target, ".next", "static"), { recursive: true });
 console.log(`Embedded build ready: ${server}`);
