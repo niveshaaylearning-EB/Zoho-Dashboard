@@ -20,8 +20,7 @@ router on port 80 passes on only the screens, the API (`/api/…`, `/distributor
 expose any port other than 80.
 
 Repository: `github.com/niveshaaylearning-EB/Zoho-Dashboard`, branch `main`. Build context: the
-repository root. (`apps/api/Dockerfile` and `apps/web/Dockerfile` can still build the two parts as two
-separate services, if that is ever wanted.)
+repository root. The root `Dockerfile` is the only one: it builds the whole app.
 
 Server size: the container runs Chromium (PDF screenshots), two Python engines and Node. Give
 it at least **2 GB RAM**, ideally 4 GB.
@@ -90,8 +89,9 @@ server gets none of the keys and passwords. The `.dockerignore` keeps `deploy/`,
 data out of the image. Easypanel shows every Environment value in the deployment log: keep access to the
 logs limited.
 
-**Alternative to Easypanel:** `docker-compose.yml` at the repository root runs the API and web
-together on any server with Docker (instructions at the top of that file).
+**Alternative to Easypanel:** any server with Docker can run the same image:
+`docker build -t niveshaay .` then `docker run -d -p 80:80 --env-file deploy/server.env niveshaay`
+(the build also needs `--build-arg WEB_ORIGIN=<the app's address>`).
 
 ## 4. Check it
 

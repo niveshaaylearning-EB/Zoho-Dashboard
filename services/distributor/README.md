@@ -45,7 +45,7 @@ npm run dev          # http://localhost:3000  (proxies /api to http://localhost:
 
 Sign in with `BOOTSTRAP_ADMIN_EMAIL` using a one-time code (email via Zoho, or WhatsApp via DoubleTick once a number is verified). There is no password sign-in. New colleagues request access from the login page and the admin approves them.
 
-Production deployment uses Docker Compose with PostgreSQL, Redis, a Celery worker and Celery beat. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+In production it runs inside the main app's single service (the `Dockerfile` at the repository root; see the root `DEPLOYMENT.md`).
 
 ## Tests
 
@@ -84,7 +84,7 @@ backend/
   tests/
 frontend/src/app/(app)/   overview, prospects, prospects/[id], discovery, verification, duplicates,
                           pipeline, imports, exports, settings
-docs/              API_CONFIGURATION, DEPLOYMENT, SOURCES_AND_COMPLIANCE, PILOT, schema_postgresql.sql
+docs/              API_CONFIGURATION, SOURCES_AND_COMPLIANCE, PILOT, schema_postgresql.sql
 ```
 
 ## Roles

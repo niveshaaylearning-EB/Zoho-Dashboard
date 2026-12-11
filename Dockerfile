@@ -10,7 +10,6 @@
 #
 # Needed at build time (Easypanel passes the Environment to the build, so having it there is enough):
 # WEB_ORIGIN (the app's https address). NEXT_PUBLIC_API_URL defaults to it.
-# (apps/api/Dockerfile and apps/web/Dockerfile still build the two parts separately, if ever needed.)
 
 # ---- Website build (discarded after the build; only its standalone server is kept) ----
 FROM node:22-slim AS web
@@ -33,7 +32,7 @@ RUN URL="${NEXT_PUBLIC_API_URL:-$WEB_ORIGIN}"; \
     npm run build --workspace packages/shared \
  && NEXT_PUBLIC_API_URL="$URL" npm run build --workspace apps/web
 
-# ---- The app: API + engines (as apps/api/Dockerfile) + the website's server ----
+# ---- The app: API + engines + the website's server ----
 # Playwright's image: Node 22 plus Chromium and its system libraries (the API screenshots rebalance
 # PDFs). The Playwright version must match the one in package-lock.json.
 FROM mcr.microsoft.com/playwright:v1.62.1-noble

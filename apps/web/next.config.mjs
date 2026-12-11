@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  // Production image: a self-contained server with only the files it needs (apps/web/Dockerfile).
+  // Production image: a self-contained server with only the files it needs (the root Dockerfile).
   // The monorepo root is the tracing root so the shared workspace package is included.
   output: "standalone",
   experimental: {

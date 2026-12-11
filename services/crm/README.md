@@ -167,6 +167,6 @@ npm start                          # API on :5003, frontend on :5174
 
 ## Deployment
 
-One container (nginx + uvicorn via supervisor), same layout as the AIF dashboard: build the
-`Dockerfile` at the repo root and set the backend env (every key in `backend/.env.example`) on the
-host. The app listens on port 8080. Tables and columns are created / added on startup.
+It runs inside the main app's single service (the `Dockerfile` at the repository root; see the root
+`DEPLOYMENT.md`). Its settings go in that service's Environment as `CRM_ENV_<NAME>` (every key in
+`backend/.env.example`). Tables and columns are created / added on startup.

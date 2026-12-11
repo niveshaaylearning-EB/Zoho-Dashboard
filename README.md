@@ -74,11 +74,8 @@ points at `/api/templates`.
      `REAL_SEND_CONFIRMATION_PASSWORD` (required — pick your own strong values, see `.env.example`)
    - `ZOHO_MOCK=true` (keep this while developing — see below)
 
-2. Only for development against a throwaway database instead of the shared one: start a local
-   Postgres and point `DATABASE_URL` at it (each section then creates its own schema in it):
-   ```
-   docker compose -f docker-compose.dev.yml up -d
-   ```
+2. Only for development against a throwaway database instead of the shared one: point
+   `DATABASE_URL` at a local Postgres (each section then creates its own schema in it).
 
 3. Install dependencies and set up the database:
    ```
