@@ -1,15 +1,15 @@
-# The whole Niveshaay app as ONE service (Easypanel builds this file by default):
-#   - the API (port 4000, plus 4001 for the public email-content links Zoho fetches), which starts and
-#     supervises the Email tracker, Distributor, CRM and Jobs engines on 127.0.0.1 inside the container;
-#   - the website (Next.js, port 3000).
-# docker/start-all.mjs runs both and stops the container if either stops, so it restarts cleanly.
+# The whole Niveshaay app as ONE service on ONE address (Easypanel builds this file by default):
+#   - the API (127.0.0.1:4000, plus 4001 for the public email-content links Zoho fetches), which starts
+#     and supervises the Email tracker, Distributor, CRM and Jobs engines on 127.0.0.1 inside the container;
+#   - the website (Next.js, 127.0.0.1:3001);
+#   - a small router on port 80 that sends each request to the right one (docker/start-all.mjs).
+# docker/start-all.mjs runs them all and stops the container if any stops, so it restarts cleanly.
 #
 # Easypanel: one App service from this repository (Dockerfile at the root), its Environment = the
-# contents of deploy/server.env (scripts/make-server-env.mjs), and three domains on this service:
-#   web address     -> port 3000        api address -> port 4000        content address -> port 4001
+# contents of deploy/server.env (scripts/make-server-env.mjs), and ONE domain on this service -> port 80.
 #
-# Two settings are needed at build time (Easypanel passes the Environment to the build, so having them
-# there is enough): NEXT_PUBLIC_API_URL (the api address) and WEB_ORIGIN (the web address).
+# Needed at build time (Easypanel passes the Environment to the build, so having it there is enough):
+# WEB_ORIGIN (the app's https address). NEXT_PUBLIC_API_URL defaults to it.
 # (apps/api/Dockerfile and apps/web/Dockerfile still build the two parts separately, if ever needed.)
 
 # ---- Website build (discarded after the build; only its standalone server is kept) ----
@@ -23,11 +23,15 @@ COPY apps/web/package.json apps/web/
 RUN npm ci --no-audit --no-fund
 COPY packages/shared packages/shared
 COPY apps/web apps/web
-# The API's public address is baked into the screens at build time.
+# The API's public address is baked into the screens at build time: the app's own address (WEB_ORIGIN),
+# since the router serves the API there too, unless NEXT_PUBLIC_API_URL says otherwise.
 ARG NEXT_PUBLIC_API_URL
-RUN test -n "$NEXT_PUBLIC_API_URL" || (echo "Set NEXT_PUBLIC_API_URL (the API's https address, e.g. https://api.hub.niveshaay.com) in the service's Environment" && exit 1)
-ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL NEXT_TELEMETRY_DISABLED=1
-RUN npm run build --workspace packages/shared && npm run build --workspace apps/web
+ARG WEB_ORIGIN
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN URL="${NEXT_PUBLIC_API_URL:-$WEB_ORIGIN}"; \
+    if [ -z "$URL" ]; then echo "Set WEB_ORIGIN (the app's https address, e.g. https://hub.niveshaay.com) in the service's Environment"; exit 1; fi; \
+    npm run build --workspace packages/shared \
+ && NEXT_PUBLIC_API_URL="$URL" npm run build --workspace apps/web
 
 # ---- The app: API + engines (as apps/api/Dockerfile) + the website's server ----
 # Playwright's image: Node 22 plus Chromium and its system libraries (the API screenshots rebalance
@@ -107,10 +111,10 @@ ENV NODE_ENV=production \
     AUTO_TUNNEL=false \
     TEMPLATE_SYNC_INTERVAL_MINUTES=0
 
-# Easypanel (Docker) restarts the service if the API or the website stops answering.
+# Easypanel (Docker) restarts the service if the API, the website or the router stops answering.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:4000/health >/dev/null && curl -fsS -o /dev/null http://127.0.0.1:3000/login || exit 1
+  CMD curl -fsS http://127.0.0.1:4000/health >/dev/null && curl -fsS -o /dev/null http://127.0.0.1:80/login || exit 1
 
-EXPOSE 3000 4000 4001
+EXPOSE 80
 
 CMD ["node", "docker/start-all.mjs"]

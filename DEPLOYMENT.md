@@ -2,18 +2,22 @@
 
 One app, five sections (Communication, Email tracker, Distributor, CRM, Expo) plus **Jobs** (private to
 jay.chaudhari@niveshaay.com only), one login. On the server it is **one Easypanel service**, built
-from the `Dockerfile` at the repository root: it runs the app server and the app's screens together
+from the `Dockerfile` at the repository root, on **one address**: it runs the app server, the app's
+screens and a small router in front of them that sends each request to the right one
 (`docker/start-all.mjs`). There is no database service and no data volume: **all data of every
 section lives in the shared PostgreSQL database** (below), so the server itself holds nothing that must
 be kept, and nothing has to be moved onto it at go-live.
 
 | Service | Built from | Listens on | Needs |
 |---|---|---|---|
-| one App service | GitHub repo, `Dockerfile` (repository root) | **3000** (screens), **4000** (API), **4001** (email content for Zoho) | network access to the database |
+| one App service | GitHub repo, `Dockerfile` (repository root) | **80** (the whole app) | network access to the database |
 
 The container also runs the Email tracker, Distributor, CRM and Jobs engines. They listen on 127.0.0.1
 **inside the container only** and are reached through the API, which checks login and section access
-first (for Jobs: that the person is jay.chaudhari@niveshaay.com — nobody else, admins included). Do not expose any port other than 3000, 4000 and 4001.
+first (for Jobs: that the person is jay.chaudhari@niveshaay.com — nobody else, admins included). The
+router on port 80 passes on only the screens, the API (`/api/…`, `/distributor-app`, `/crm-app`,
+`/jobs-app`) and the public email-content links Zoho fetches; nothing else inside is reachable. Do not
+expose any port other than 80.
 
 Repository: `github.com/niveshaaylearning-EB/Zoho-Dashboard`, branch `main`. Build context: the
 repository root. (`apps/api/Dockerfile` and `apps/web/Dockerfile` can still build the two parts as two
@@ -47,24 +51,17 @@ server allows 80 connections in all and other apps use about half, so each secti
 
 ---
 
-## 1. Choose three addresses
+## 1. Choose the address
 
-All under niveshaay.com, all HTTPS (Easypanel issues the certificates):
-
-| Placeholder used below | Points to | Example |
-|---|---|---|
-| `WEB` | the service, port 3000 | `https://hub.niveshaay.com` |
-| `API` | the service, port 4000 | `https://api.hub.niveshaay.com` |
-| `CONTENT` | the service, port 4001 | `https://content.hub.niveshaay.com` |
-
-`WEB` and `API` must share the same parent domain (both under niveshaay.com) so the login cookie works.
+One HTTPS address (Easypanel issues the certificate), called `WEB` below, e.g. `https://hub.niveshaay.com`.
+Its DNS record must point at the server.
 
 ## 2. Settings for the service
 
 Jay generates the full settings list on his PC (it contains every key and password, including the
 database's, so it is never committed or emailed):
 ```
-node scripts/make-server-env.mjs --web WEB --api API --content CONTENT
+node scripts/make-server-env.mjs --web WEB
 ```
 This writes `deploy/server.env`. It already holds the database address (the same shared database as
 on Jay's PC), the production values (`AUTO_TUNNEL=false`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL`, `PUBLIC_BASE_URL`, …) and each
@@ -81,9 +78,9 @@ email would be sorted twice, CRM reminders sent twice and Jobs scans run twice.
 2. **+ Service → App**, source: the GitHub repo, branch `main`.
    - Build: **Dockerfile**, path `Dockerfile` (the repository root; Easypanel's default).
    - **Environment**: paste the contents of `deploy/server.env` (step 2). Jay then deletes the file.
-     Easypanel also hands these to the build, which needs `NEXT_PUBLIC_API_URL` and `WEB_ORIGIN` (both
-     in the file); the build stops with a clear message if either is missing.
-   - **Domains** (all on this one service): `WEB` → port 3000, `API` → port 4000, `CONTENT` → port 4001.
+     Easypanel also hands these to the build, which needs `WEB_ORIGIN` (in the file); the build stops
+     with a clear message if it is missing.
+   - **Domain**: `WEB` → port **80**.
    - No mounts or volumes.
 3. Deploy. On start the app applies any new database changes to its schemas; the data is already there.
 
@@ -105,18 +102,18 @@ together on any server with Docker (instructions at the top of that file).
 3. The service logs show `[jobs] ✓ Ready`, `[email-tracker] … Inbox sorter started` and
    `[distributor-api] … Uvicorn running on http://127.0.0.1:8100`.
 4. Sign in from a second account that only has one section: the others must not appear and their
-   addresses must return "no access". It must not see the **Jobs** card, and `API/jobs-app` must
+   addresses must return "no access". It must not see the **Jobs** card, and `WEB/jobs-app` must
    say "Not found".
 
 ## 5. After go-live — important
 
 - **Don't start the app on Jay's PC again** while the server runs (see step 3).
 - **Sign-in rate limits:** they're set up for Easypanel's proxy out of the box (one proxy in front).
-  If the domain is also behind Cloudflare's proxy (orange cloud), add `TRUST_PROXY=2` to the `api`
+  If the domain is also behind Cloudflare's proxy (orange cloud), add `TRUST_PROXY=2` to the
   service's Environment and redeploy, so limits count each visitor rather than Cloudflare.
 - **Mailbox sign-in:** it is kept in the database, encrypted with `EMAIL_TRACKER_SECRET`, so the server
   uses the sign-in made on Jay's PC. Changing `EMAIL_TRACKER_SECRET` means signing in again. If the
-  logs ever say `Not signed in` (or that the saved sign-in can't be decrypted), open the `api`
+  logs ever say `Not signed in` (or that the saved sign-in can't be decrypted), open the
   service console and run
   `cd /app/services/email-tracker && /opt/email-tracker/bin/python sorter.py --login --hub`
   (`--hub` makes it use the app's own database settings and secret) and sign in as research.smallcase@.

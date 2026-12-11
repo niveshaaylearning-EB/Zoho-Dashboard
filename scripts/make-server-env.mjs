@@ -10,7 +10,9 @@
 // the API itself (lib/*Engine.ts), never from its own settings.
 //
 // Usage (from the repository root):
-//   node scripts/make-server-env.mjs --web https://<web address> --api https://<api address> --content https://<content address>
+//   node scripts/make-server-env.mjs --web https://<the app's address>
+// The single service (root Dockerfile) serves the website, the API and the email content on that one
+// address. --api / --content give them separate addresses instead (two-service setup only).
 //
 // Writes deploy/server.env (git-ignored). It contains every secret: paste it into the API service's
 // Environment in Easypanel, then delete the file. Nothing is printed except the setting names.
@@ -21,12 +23,12 @@ import path from "node:path";
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((acc, a, i, all) => (a.startsWith("--") ? [...acc, [a.slice(2), all[i + 1]]] : acc), []),
 );
-for (const k of ["web", "api", "content"]) {
-  if (!args[k]) {
-    console.error(`Missing --${k}. See the usage at the top of this file.`);
-    process.exit(1);
-  }
+if (!args.web) {
+  console.error("Missing --web. See the usage at the top of this file.");
+  process.exit(1);
 }
+args.api ??= args.web;
+args.content ??= args.web;
 
 function readEnv(file) {
   if (!fs.existsSync(file)) return [];
@@ -76,7 +78,7 @@ out.push(
   ["WEB_ORIGIN", args.web.replace(/\/$/, "")],
   // The API's address, baked into the website when the single service (root Dockerfile) is built.
   ["NEXT_PUBLIC_API_URL", args.api.replace(/\/$/, "")],
-  // The public email-content links Zoho fetches (the API's port 4001).
+  // The public email-content links Zoho fetches (the content app, port 4001).
   ["PUBLIC_BASE_URL", args.content.replace(/\/$/, "")],
   ["AUTO_TUNNEL", "false"],
   ["TEMPLATE_SYNC_INTERVAL_MINUTES", "0"],
@@ -86,13 +88,14 @@ out.push(
 const ENGINE_DB = ["DATABASE_URL", "DATABASE_SCHEMA", "DATABASE_CA_FILE", "DATABASE_POOL_SIZE", "DATABASE_POOL_MAX",
   "DB_NAME", "DB_USER", "DB_PASS", "DB_HOST", "DB_DIALECT", "DATA_DIR", "TRACKER_DATA", "STORAGE_DIR", "PGLITE_DIR"];
 
-for (const [k, v] of readEnv("services/email-tracker/.env")) if (!ENGINE_DB.includes(k)) out.push([`EMAIL_TRACKER_ENV_${k}`, v]);
+// Blank engine settings are left out: every engine treats a blank value exactly like a missing one.
+for (const [k, v] of readEnv("services/email-tracker/.env")) if (!ENGINE_DB.includes(k) && v !== "") out.push([`EMAIL_TRACKER_ENV_${k}`, v]);
 
 // The Distributor's own login is off behind the app; these are its working keys only. Its SECRET_KEY
 // signs its links and codes: kept if this PC has a real one, otherwise a new random one.
 const DIST_DROP = new Set(["BOOTSTRAP_ADMIN_PASSWORD", "CORS_ORIGINS", "ANTHROPIC_API_KEY", ...ENGINE_DB]);
 const dist = readEnv("services/distributor/backend/.env");
-for (const [k, v] of dist) if (!DIST_DROP.has(k) && k !== "SECRET_KEY") out.push([`DISTRIBUTOR_ENV_${k}`, v]);
+for (const [k, v] of dist) if (!DIST_DROP.has(k) && k !== "SECRET_KEY" && v !== "") out.push([`DISTRIBUTOR_ENV_${k}`, v]);
 const distKey = dist.find(([k]) => k === "SECRET_KEY")?.[1] ?? "";
 out.push([
   "DISTRIBUTOR_ENV_SECRET_KEY",
@@ -101,7 +104,7 @@ out.push([
 
 // The CRM's own login is off behind the app too; its mail and WhatsApp keys go to it alone.
 const CRM_DROP = new Set(["PROSPECT_JWT_SECRET", "JWT_SECRET", "ALLOWED_ORIGINS", ...ENGINE_DB]);
-for (const [k, v] of readEnv("services/crm/backend/.env")) if (!CRM_DROP.has(k)) out.push([`CRM_ENV_${k}`, v]);
+for (const [k, v] of readEnv("services/crm/backend/.env")) if (!CRM_DROP.has(k) && v !== "") out.push([`CRM_ENV_${k}`, v]);
 
 // Jobs (private to one person): its own password login is off behind the app, links in its alerts are
 // set by the server itself (lib/jobsEngine.ts); its API keys go to it alone.
