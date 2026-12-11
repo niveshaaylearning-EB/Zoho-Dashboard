@@ -10,7 +10,7 @@
 // the API itself (lib/*Engine.ts), never from its own settings.
 //
 // Usage (from the repository root):
-//   node scripts/make-server-env.mjs --web https://<web address> --content https://<content address>
+//   node scripts/make-server-env.mjs --web https://<web address> --api https://<api address> --content https://<content address>
 //
 // Writes deploy/server.env (git-ignored). It contains every secret: paste it into the API service's
 // Environment in Easypanel, then delete the file. Nothing is printed except the setting names.
@@ -21,7 +21,7 @@ import path from "node:path";
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((acc, a, i, all) => (a.startsWith("--") ? [...acc, [a.slice(2), all[i + 1]]] : acc), []),
 );
-for (const k of ["web", "content"]) {
+for (const k of ["web", "api", "content"]) {
   if (!args[k]) {
     console.error(`Missing --${k}. See the usage at the top of this file.`);
     process.exit(1);
@@ -74,6 +74,8 @@ const out = [];
 for (const [k, v] of api) if (!DROP.has(k)) out.push([k, v]);
 out.push(
   ["WEB_ORIGIN", args.web.replace(/\/$/, "")],
+  // The API's address, baked into the website when the single service (root Dockerfile) is built.
+  ["NEXT_PUBLIC_API_URL", args.api.replace(/\/$/, "")],
   // The public email-content links Zoho fetches (the API's port 4001).
   ["PUBLIC_BASE_URL", args.content.replace(/\/$/, "")],
   ["AUTO_TUNNEL", "false"],

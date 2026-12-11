@@ -1,24 +1,25 @@
 # Deploying the Niveshaay app on Easypanel
 
 One app, five sections (Communication, Email tracker, Distributor, CRM, Expo) plus **Jobs** (private to
-jay.chaudhari@niveshaay.com only), one login. On the server it is **two Easypanel services**: the app
-server and the app's screens. There is no database service and no data volume: **all data of every
+jay.chaudhari@niveshaay.com only), one login. On the server it is **one Easypanel service**, built
+from the `Dockerfile` at the repository root: it runs the app server and the app's screens together
+(`docker/start-all.mjs`). There is no database service and no data volume: **all data of every
 section lives in the shared PostgreSQL database** (below), so the server itself holds nothing that must
 be kept, and nothing has to be moved onto it at go-live.
 
 | Service | Built from | Listens on | Needs |
 |---|---|---|---|
-| `api` | GitHub repo, `apps/api/Dockerfile` | **4000** (API) and **4001** (email content for Zoho) | network access to the database |
-| `web` | GitHub repo, `apps/web/Dockerfile` | **3000** | nothing else |
+| one App service | GitHub repo, `Dockerfile` (repository root) | **3000** (screens), **4000** (API), **4001** (email content for Zoho) | network access to the database |
 
-The `api` container also runs the Email tracker, Distributor, CRM and Jobs engines. They listen on 127.0.0.1
+The container also runs the Email tracker, Distributor, CRM and Jobs engines. They listen on 127.0.0.1
 **inside the container only** and are reached through the API, which checks login and section access
-first (for Jobs: that the person is jay.chaudhari@niveshaay.com — nobody else, admins included). Do not expose any port other than 4000 and 4001.
+first (for Jobs: that the person is jay.chaudhari@niveshaay.com — nobody else, admins included). Do not expose any port other than 3000, 4000 and 4001.
 
-Repository: `github.com/niveshaaylearning-EB/Zoho-Dashboard`, branch `one-roof-sections` (or `main`
-once it's merged). Build context for both Dockerfiles: the repository root.
+Repository: `github.com/niveshaaylearning-EB/Zoho-Dashboard`, branch `main`. Build context: the
+repository root. (`apps/api/Dockerfile` and `apps/web/Dockerfile` can still build the two parts as two
+separate services, if that is ever wanted.)
 
-Server size: the `api` container runs Chromium (PDF screenshots), two Python engines and Node. Give
+Server size: the container runs Chromium (PDF screenshots), two Python engines and Node. Give
 it at least **2 GB RAM**, ideally 4 GB.
 
 ## The database
@@ -52,21 +53,21 @@ All under niveshaay.com, all HTTPS (Easypanel issues the certificates):
 
 | Placeholder used below | Points to | Example |
 |---|---|---|
-| `WEB` | `web` service, port 3000 | `https://hub.niveshaay.com` |
-| `API` | `api` service, port 4000 | `https://api.hub.niveshaay.com` |
-| `CONTENT` | `api` service, port 4001 | `https://content.hub.niveshaay.com` |
+| `WEB` | the service, port 3000 | `https://hub.niveshaay.com` |
+| `API` | the service, port 4000 | `https://api.hub.niveshaay.com` |
+| `CONTENT` | the service, port 4001 | `https://content.hub.niveshaay.com` |
 
 `WEB` and `API` must share the same parent domain (both under niveshaay.com) so the login cookie works.
 
-## 2. Settings for the `api` service
+## 2. Settings for the service
 
 Jay generates the full settings list on his PC (it contains every key and password, including the
 database's, so it is never committed or emailed):
 ```
-node scripts/make-server-env.mjs --web WEB --content CONTENT
+node scripts/make-server-env.mjs --web WEB --api API --content CONTENT
 ```
 This writes `deploy/server.env`. It already holds the database address (the same shared database as
-on Jay's PC), the production values (`AUTO_TUNNEL=false`, `WEB_ORIGIN`, `PUBLIC_BASE_URL`, …) and each
+on Jay's PC), the production values (`AUTO_TUNNEL=false`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL`, `PUBLIC_BASE_URL`, …) and each
 engine's own settings (`EMAIL_TRACKER_ENV_*`, `DISTRIBUTOR_ENV_*`, `CRM_ENV_*`, `JOBS_ENV_*`). It
 refuses to run if the database setting still points at Jay's PC or the sign-in key is a placeholder.
 
@@ -75,24 +76,22 @@ refuses to run if the database setting still points at Jay's PC or the sign-in k
 **Only one copy of the app may run at a time.** Both copies would work on the same data, so every
 email would be sorted twice, CRM reminders sent twice and Jobs scans run twice.
 
-1. **Jay: stop the app on his PC** (close the window started by `start-dashboard.bat`).
-2. Create the `api` service: **+ Service → App**, source: the GitHub repo and branch above.
-   - Build: **Dockerfile**, path `apps/api/Dockerfile`. Build argument: `MAIN_APP_URL=WEB` (the real
-     `WEB` address).
-   - **Domains**: `API` → port 4000, and `CONTENT` → port 4001.
+1. **Jay: stop the app on his PC** (close the window started by `start-dashboard.bat`). Leave the
+   Zoho window and the template-sync task running (see "Known limits").
+2. **+ Service → App**, source: the GitHub repo, branch `main`.
+   - Build: **Dockerfile**, path `Dockerfile` (the repository root; Easypanel's default).
    - **Environment**: paste the contents of `deploy/server.env` (step 2). Jay then deletes the file.
+     Easypanel also hands these to the build, which needs `NEXT_PUBLIC_API_URL` and `WEB_ORIGIN` (both
+     in the file); the build stops with a clear message if either is missing.
+   - **Domains** (all on this one service): `WEB` → port 3000, `API` → port 4000, `CONTENT` → port 4001.
    - No mounts or volumes.
-3. Create the `web` service: **+ Service → App**, same repo and branch.
-   - Build: **Dockerfile**, path `apps/web/Dockerfile`. Build argument: `NEXT_PUBLIC_API_URL=API` (the
-     real `API` address). The build stops with a clear message if it's missing, rather than producing
-     screens that point at the wrong place.
-   - **Domains**: `WEB` → port 3000. No environment or volume needed.
-4. Deploy both. On start the API applies any new database changes to its own schemas; the data is
-   already there.
+3. Deploy. On start the app applies any new database changes to its schemas; the data is already there.
 
-Both images have health checks (`/health` on the API, the login page on the web), so Easypanel
-restarts a service that stops answering. The web image runs only Next's self-contained server, as a
-non-root user; the `.dockerignore` keeps `deploy/`, every `.env` and local data out of both images.
+The image has a health check (the API's `/health` and the login page), so Easypanel restarts it if
+either stops answering; if either part stops, the container stops and restarts as a whole. The screens'
+server gets none of the keys and passwords. The `.dockerignore` keeps `deploy/`, every `.env` and local
+data out of the image. Easypanel shows every Environment value in the deployment log: keep access to the
+logs limited.
 
 **Alternative to Easypanel:** `docker-compose.yml` at the repository root runs the API and web
 together on any server with Docker (instructions at the top of that file).
@@ -103,7 +102,7 @@ together on any server with Docker (instructions at the top of that file).
    in as before (their accounts are in the database).
 2. Home page shows **Communication**, **Email tracker**, **Distributor**, **CRM**, **Expo** and **Jobs**;
    open each — the same data as on Jay's PC.
-3. `api` service logs show `[jobs] ✓ Ready`, `[email-tracker] … Inbox sorter started` and
+3. The service logs show `[jobs] ✓ Ready`, `[email-tracker] … Inbox sorter started` and
    `[distributor-api] … Uvicorn running on http://127.0.0.1:8100`.
 4. Sign in from a second account that only has one section: the others must not appear and their
    addresses must return "no access". It must not see the **Jobs** card, and `API/jobs-app` must
