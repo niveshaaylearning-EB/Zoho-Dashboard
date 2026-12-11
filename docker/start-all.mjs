@@ -12,9 +12,13 @@ import { spawn } from "node:child_process";
 import http from "node:http";
 
 const PUBLIC_PORT = Number(process.env.PUBLIC_PORT ?? 80);
-const API_PORT = Number(process.env.PORT ?? 4000);
-const CONTENT_PORT = Number(process.env.CONTENT_PORT ?? 4001);
+// Fixed inside the container. Easypanel sets its own PORT (3000) for every app; the API must not take
+// it, or it would clash with what the health check (and the router) expect.
+const API_PORT = 4000;
+const CONTENT_PORT = 4001;
 const WEB_PORT = 3001;
+process.env.PORT = String(API_PORT);
+process.env.CONTENT_PORT = String(CONTENT_PORT);
 
 const children = [];
 let stopping = false;
