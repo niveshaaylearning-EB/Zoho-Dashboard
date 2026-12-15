@@ -114,3 +114,10 @@ export function qs(params: Record<string, string | number | boolean | null | und
   const s = u.toString();
   return s ? `?${s}` : "";
 }
+
+/** A protected picture (e.g. the email signature logo) as a temporary object URL; revoke it when done. */
+export async function blobUrl(path: string): Promise<string> {
+  const res = await fetch(`${BASE}/api${path}`, EMBEDDED ? {} : { headers: { Authorization: `Bearer ${getToken() ?? ""}` } });
+  if (!res.ok) throw new ApiError(res.status, "Could not load the picture");
+  return URL.createObjectURL(await res.blob());
+}

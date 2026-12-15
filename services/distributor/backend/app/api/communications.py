@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
@@ -394,6 +394,11 @@ class DirectPreviewIn(BaseModel):
     organization_ids: list[int] = Field(min_length=1, max_length=direct_email.MAX_RECIPIENTS)
 
 
+class EmailSignatureIn(BaseModel):
+    text: str = Field(max_length=2000)
+    mobile: str | None = Field(None, max_length=30)
+
+
 class EmailTemplateIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     subject: str = Field(min_length=1, max_length=300)
@@ -419,6 +424,13 @@ def _direct_orgs(db: Session, ids: list[int], user: User) -> tuple[list[Organiza
 def _tpl_out(t: dict) -> dict:
     return {"id": t["id"], "name": t["name"], "subject": t["subject"], "body": t["body"],
             "attachment_name": t["attachment_name"] if t.get("attachment_path") else None, "updated_at": t.get("updated_at")}
+
+
+def _sig_out(db: Session) -> dict:
+    sig = direct_email.signature(db)
+    name = direct_email.sender(db)[1]
+    return {"text": sig["text"], "mobile": sig["mobile"], "logo_name": sig["logo_name"], "custom_logo": sig["custom_logo"],
+            "sender_name": name, "as_sent": direct_email.signature_text(db, name)}
 
 
 def _can_connect(user: User, address: str | None) -> bool:
@@ -495,6 +507,49 @@ def email_template_remove_attachment(template_id: int, db: Session = Depends(get
     return _tpl_out(t)
 
 
+@router.get("/comm/email-signature")
+def email_signature(db: Session = Depends(get_db), _: User = Depends(current_user)):
+    return _sig_out(db)
+
+
+@router.put("/comm/email-signature")
+def update_email_signature(body: EmailSignatureIn, db: Session = Depends(get_db), user: User = Depends(can_manage)):
+    try:
+        direct_email.set_signature_text(db, user.id, body.text, body.mobile)
+    except direct_email.TemplateError as e:
+        raise HTTPException(400, str(e))
+    db.commit()
+    return _sig_out(db)
+
+
+@router.get("/comm/email-signature/logo")
+def email_signature_logo(db: Session = Depends(get_db), _: User = Depends(current_user)):
+    name, mime, content = direct_email.signature_logo(db)
+    return Response(content, media_type=mime, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.post("/comm/email-signature/logo")
+async def upload_email_signature_logo(file: UploadFile = File(...), db: Session = Depends(get_db), user: User = Depends(can_manage)):
+    content = await file.read(direct_email.MAX_LOGO + 1)
+    name = re.sub(r"[^\w.\- ]", "_", file.filename or "logo.png")[:150]
+
+    def store() -> dict:
+        try:
+            direct_email.set_signature_logo(db, user.id, name, content)
+        except direct_email.TemplateError as e:
+            raise HTTPException(400, str(e))
+        db.commit()
+        return _sig_out(db)
+    return await run_in_threadpool(store)
+
+
+@router.delete("/comm/email-signature/logo")
+def reset_email_signature_logo(db: Session = Depends(get_db), user: User = Depends(can_manage)):
+    direct_email.reset_signature_logo(db, user.id)
+    db.commit()
+    return _sig_out(db)
+
+
 @router.post("/comm/direct-email/preview")
 def direct_preview(body: DirectPreviewIn, db: Session = Depends(get_db), user: User = Depends(can_edit_pipeline)):
     orgs, errors = _direct_orgs(db, body.organization_ids, user)
@@ -509,7 +564,8 @@ def direct_preview(body: DirectPreviewIn, db: Session = Depends(get_db), user: U
             "can_approve": user.role in REVIEW_ROLES, "can_edit_templates": user.role in (Role.ADMIN, Role.MANAGER),
             "sent_today": direct_email._counted_today(db), "daily_limit": s.email_daily_limit,
             "per_minute": s.direct_email_per_minute,
-            "placeholders": ["contact_name", "company", "city", "arn", "sender_name"]}
+            "signature": _sig_out(db),
+            "placeholders": ["first_name", "contact_name", "company", "city", "arn", "sender_name"]}
 
 
 @router.post("/comm/direct-email/send")
@@ -517,7 +573,7 @@ async def direct_send(organization_ids: str = Form(...), subject: str = Form(...
                       template_id: int | None = Form(None),
                       attachment: str = Form("template", pattern="^(template|none|upload)$"),
                       approve: bool = Form(False), test: bool = Form(False), save_to_template: bool = Form(False),
-                      file: UploadFile | None = File(None), db: Session = Depends(get_db), user: User = Depends(can_edit_pipeline)):
+                      signature: bool = Form(True), file: UploadFile | None = File(None), db: Session = Depends(get_db), user: User = Depends(can_edit_pipeline)):
     """attachment: 'template' (the chosen template's), 'none', or 'upload' (`file`, for this send). test=true sends
     the first distributor's version to the signed-in user only. save_to_template also keeps the text and the
     attachment choice in the chosen template (admins and managers)."""
@@ -539,11 +595,12 @@ async def direct_send(organization_ids: str = Form(...), subject: str = Form(...
     if attachment == "upload" and upload is None:
         raise HTTPException(400, "Choose the file to attach")
     return await run_in_threadpool(_direct_send, db, user, ids, subject, body, template_id, attachment, upload, approve, test,
-                                   save_to_template)
+                                   save_to_template, signature)
 
 
 def _direct_send(db: Session, user: User, ids: list[int], subject: str, body: str, template_id: int | None, mode: str,
-                 upload: tuple[str, bytes] | None, approve: bool, test: bool, save_to_template: bool) -> dict:
+                 upload: tuple[str, bytes] | None, approve: bool, test: bool, save_to_template: bool,
+                 with_signature: bool = True) -> dict:
     orgs, errors = _direct_orgs(db, ids, user)
     tpl = direct_email.get_template(db, template_id) if template_id is not None else None
     if template_id is not None and tpl is None:
@@ -556,12 +613,13 @@ def _direct_send(db: Session, user: User, ids: list[int], subject: str, body: st
         if not orgs:
             raise HTTPException(400, "No prospect to base the test on")
         try:
-            return {"test_sent_to": direct_email.send_test(db, orgs[0], user, subject=subject, body=body, attachment=att)}
+            return {"test_sent_to": direct_email.send_test(db, orgs[0], user, subject=subject, body=body, attachment=att,
+                                                                with_signature=with_signature)}
         except direct_email.SendRefused as e:
             raise HTTPException(409, f"The test could not be sent: {e}")
     try:
         out = direct_email.queue(db, orgs, user, subject=subject, body=body, attachment=att, approve=approve,
-                                 session_factory=SessionLocal)
+                                 session_factory=SessionLocal, with_signature=with_signature)
     except direct_email.SendRefused as e:
         raise HTTPException(409, str(e))
     if save_to_template and tpl is not None:

@@ -22,10 +22,10 @@ class FakeMailbox:
         if not ms_mailbox._load(db).get("account"):
             raise ms_mailbox.MailboxError(f"Connect the {expected} mailbox first")
 
-    def send(self, to, subject, html, attachment):
+    def send(self, to, subject, html, attachment, inline=None):
         if to in self.fail_for:
             raise ms_mailbox.MailboxError("Microsoft returned 400 ErrorInvalidRecipients: bad address")
-        FakeMailbox.sent.append({"to": to, "subject": subject, "html": html, "attachment": attachment})
+        FakeMailbox.sent.append({"to": to, "subject": subject, "html": html, "attachment": attachment, "inline": inline or []})
         return f"msg-{len(FakeMailbox.sent)}"
 
 
@@ -69,7 +69,7 @@ def test_single_send_from_own_mailbox_personalised_and_logged(client, admin_head
     p = client.post("/api/comm/direct-email/preview", headers=admin_headers, json={"organization_ids": [oid]}).json()
     assert p["from_email"] == SENDER and p["from_name"] == "Jay Chaudhari" and p["mailbox"]["connected"]
     assert p["recipients"][0]["email"] == "hello@directalphawealth.in" and p["recipients"][0]["needs_approval"]
-    assert p["templates"][0]["name"] == "Partnership introduction" and "{{contact_name}}" in p["templates"][0]["body"]
+    assert p["templates"][0]["name"] == "Partnership introduction" and "{{first_name}}" in p["templates"][0]["body"]
 
     r = _send(client, admin_headers, [oid]).json()  # not approved for outreach yet
     assert r["queued"] == 0 and "Verification Queue" in r["results"][0]["detail"] and not mailbox
@@ -171,7 +171,10 @@ def test_daily_limit_permissions_and_secrets(client, admin_headers, mailbox, mon
     viewer = make_user(client, admin_headers, "direct.viewer@niveshaay.com", "viewer")
     assert client.post("/api/comm/direct-email/preview", headers=viewer["headers"], json={"organization_ids": [a]}).status_code == 403
     # Neither the predefined email nor the mailbox sign-in is reachable through the general settings endpoints.
-    for key in ("email_templates", "direct_email_mailbox"):
+    assert client.put("/api/comm/email-signature", headers=rm["headers"], json={"text": "x"}).status_code == 403
+    assert client.post("/api/comm/email-signature/logo", headers=rm["headers"],
+                       files={"file": ("l.png", b"\x89PNG", "image/png")}).status_code == 403
+    for key in ("email_templates", "direct_email_mailbox", "email_signature"):
         assert client.get(f"/api/settings/{key}", headers=admin_headers).status_code == 404
         assert client.put(f"/api/settings/{key}", headers=admin_headers, json={"x": 1}).status_code == 404
     status = client.get("/api/comm/direct-email/mailbox", headers=admin_headers).json()
@@ -224,3 +227,47 @@ def test_template_create_rename_delete_and_pick(client, admin_headers, mailbox):
     r = _send(client, h, [oid], template_id=tid)
     assert r.status_code == 404 and "deleted" in r.json()["detail"]
     assert client.put(f"/api/comm/email-templates/{tid}", headers=h, json={"name": "x", "subject": "x", "body": "y"}).status_code == 404
+
+
+def test_signature_logo_formatting_and_first_name(client, admin_headers, mailbox, db):
+    oid = _create(client, admin_headers, "Direct Sign Capital", n=211)
+    from app.models import BusinessContact as Contact, Organization
+    org = db.get(Organization, oid)
+    db.add(Contact(organization_id=oid, contact_type="person", value="MR. RAJESH KUMAR", normalized_value="mr. rajesh kumar",
+                   person_name="MR. RAJESH KUMAR"))
+    db.commit()
+    sig = client.get("/api/comm/email-signature", headers=admin_headers).json()
+    assert "{{logo}}" in sig["text"] and not sig["custom_logo"]
+    assert client.get("/api/comm/email-signature/logo", headers=admin_headers).content[:4] == b"\x89PNG"  # built-in logo
+    r = client.put("/api/comm/email-signature", headers=admin_headers,
+                   json={"text": "Thanks & Regards,\n\n{{logo}}\n\n**{{sender_name}}** | www.niveshaay.com\n| {{mobile}} |",
+                         "mobile": "+91-00000 00000"})
+    assert r.status_code == 200 and r.json()["as_sent"].endswith("| +91-00000 00000 |")
+    assert client.put("/api/comm/email-signature", headers=admin_headers,
+                      json={"text": "x", "mobile": "<script>"}).status_code == 400
+
+    body = "Dear {{first_name}},\n\n**Who We Are**\n\n- **One:** first <b>\n- Two"
+    _wait(client, admin_headers, _send(client, admin_headers, [oid], body=body, approve=True))
+    m = mailbox[-1]
+    assert "Dear Rajesh," in m["html"] and "<b>Who We Are</b>" in m["html"]
+    assert "<li style='margin:0 0 6px'><b>One:</b> first &lt;b&gt;</li>" in m["html"]  # typed HTML is shown, not run
+    assert "<b>Jay Chaudhari</b>" in m["html"] and "href='https://www.niveshaay.com'" in m["html"] and "+91-00000 00000" in m["html"]
+    assert "cid:niveshaay-signature-logo" in m["html"] and m["inline"][0][0] == "niveshaay-signature-logo"
+    assert m["html"].index("Jay Chaudhari") < m["html"].index(get_settings().comm_footer)  # signature above the footer
+
+    _wait(client, admin_headers, _send(client, admin_headers, [oid], body=body, signature=False))
+    assert "Jay Chaudhari" not in mailbox[-1]["html"] and not mailbox[-1]["inline"]
+
+    assert client.post("/api/comm/email-signature/logo", headers=admin_headers,
+                       files={"file": ("x.svg", b"<svg onload=alert(1)>", "image/svg+xml")}).status_code == 400
+    r = client.post("/api/comm/email-signature/logo", headers=admin_headers, files={"file": ("mine.png", b"\x89PNGmine", "image/png")})
+    assert r.json()["custom_logo"] and r.json()["logo_name"] == "mine.png"
+    _wait(client, admin_headers, _send(client, admin_headers, [oid], body=body))
+    assert mailbox[-1]["inline"][0][1:] == ("mine.png", "image/png", b"\x89PNGmine")
+    assert not client.delete("/api/comm/email-signature/logo", headers=admin_headers).json()["custom_logo"]
+    r = client.put("/api/comm/email-signature", headers=admin_headers, json={"text": direct_email.DEFAULT_SIGNATURE, "mobile": ""})
+    assert "mobile" not in r.json()["as_sent"] and r.json()["as_sent"].endswith("www.niveshaay.com")  # no number, no empty line
+    r = client.put("/api/comm/email-signature", headers=admin_headers, json={"text": "Regards,\n{{sender_name}}", "mobile": "+91 90000 00000"})
+    assert r.json()["as_sent"] == "Regards,\nJay Chaudhari\n| +91 90000 00000 |"  # added even without {{mobile}}
+    client.put("/api/comm/email-signature", headers=admin_headers, json={"text": direct_email.DEFAULT_SIGNATURE, "mobile": ""})
+    assert direct_email.first_name(org) == "Rajesh"

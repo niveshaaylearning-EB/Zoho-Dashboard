@@ -12,12 +12,15 @@ through the queue at DIRECT_EMAIL_PER_MINUTE, under Exchange's limit of about 30
 Each row is marked 'sending' and committed before Microsoft is called, so nothing can go out twice.
 """
 
+import html
 import logging
 import mimetypes
+import re
 import threading
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
@@ -36,12 +39,70 @@ MAX_ATTACHMENT = 15 * 1024 * 1024
 DETAIL_PREFIX = "Email distributor"
 STARTER_TEMPLATE = {
     "name": "Partnership introduction",
-    "subject": "Partnering with Niveshaay — research-backed portfolios for your clients",
-    "body": ("Dear {{contact_name}},\n\nI am {{sender_name}} from Niveshaay Investment Advisors. We work with mutual fund "
-             "distributors who want to offer their clients research-backed equity portfolios alongside their existing "
-             "mutual fund advice.\n\nWould you be open to a 20-minute call this week to see whether this fits your practice?\n\n"
-             "Regards,\n{{sender_name}}\nNiveshaay Investment Advisors"),
+    "subject": "Strategic association with Niveshaay: research-backed equity portfolios for your clients",
+    "body": """Dear {{first_name}},
+
+Greetings from Niveshaay Investment Advisors Pvt. Ltd.
+
+What if you could expand your equity investment offerings without having to build an in-house equity research team?
+
+We would like to explore a strategic association with your organisation to bring Niveshaay's research-driven equity portfolios to your clients.
+
+**Who We Are**
+
+Niveshaay is a SEBI-registered Research Analyst firm focused on identifying long-term investment opportunities through fundamental research, sectoral analysis and portfolio construction.
+
+We offer a range of research-backed equity baskets designed around different investment themes and market opportunities.
+
+**What We Bring to the Partnership**
+
+Through our association, you can explore:
+
+- **Diversified Equity Strategies:** Access to multiple equity baskets catering to different investment themes and market opportunities.
+- **Research-Driven Approach:** Investment ideas backed by fundamental research and detailed analysis.
+- **Portfolio Management Support:** Periodic portfolio reviews, rebalancing updates and ongoing research communication.
+- **Multiple Investment Themes:** Exposure to opportunities across emerging sectors, businesses and market capitalisations.
+- **Partner-Centric Association:** An opportunity to strengthen your existing equity product offerings with research-backed solutions.
+
+**Our Equity Basket Offerings**
+
+Our portfolio range includes:
+
+- Mid & Small Cap Focused Portfolio – Fundamental
+- Green Energy Theme
+- Trends Trilogy – Fundamental
+- TechStack Theme
+- Consumer Trends Portfolio
+- Make in India Theme
+
+Each strategy is designed around a distinct investment philosophy and research framework.
+
+**Why Explore This Association?**
+
+Your existing client relationships are valuable. We believe that partnering with a specialised equity research firm can help you broaden the investment solutions you offer while allowing you to focus on client acquisition and relationship management.
+
+We would love to understand your current business model and explore how Niveshaay's research capabilities and equity basket offerings could complement your distribution business, subject to applicable SEBI regulations.
+
+**Let's Connect!**
+
+We would be happy to arrange a brief introductory discussion and walk you through our research approach, portfolio offerings and potential partnership structure.
+
+Would you be available for a 15–20 minute discussion sometime this week?
+
+Please find our Company Profile attached for your reference.
+
+Looking forward to exploring a mutually beneficial association.""",
 }
+
+SIGNATURE_KEY = "email_signature"  # not in governance.DEFAULT_SETTINGS either
+DEFAULT_SIGNATURE = "Thanks & Regards,\n\n{{logo}}\n\n**{{sender_name}}** | www.niveshaay.com\n| {{mobile}} |"
+MOBILE_RE = re.compile(r"^\+?[0-9][0-9 \-]{6,18}[0-9]$")
+BUILTIN_LOGO = Path(__file__).resolve().parent.parent / "assets" / "signature-logo.png"
+LOGO_CID = "niveshaay-signature-logo"
+MAX_LOGO = 1024 * 1024
+LOGO_TYPES = {"image/png", "image/jpeg", "image/gif"}
+BULLET = re.compile(r"^\s*[-•]\s+")
+HONORIFICS = {"mr", "mrs", "ms", "miss", "dr", "shri", "smt", "sri", "ca", "cs", "prof", "adv", "er"}
 
 
 class SendRefused(ValueError):
@@ -142,6 +203,95 @@ def store_attachment(db: Session, name: str, content: bytes) -> str:
     return filestore.put(db, f"comm_attachments/direct_{datetime.now(timezone.utc):%Y%m%d%H%M%S%f}_{name}", content, name)
 
 
+# ------------------------------------------------------------------ the signature
+
+def signature(db: Session) -> dict:
+    """{"text", "logo_name", "custom_logo"}: added under every email unless the sender leaves it off.
+    Outlook does not add its own signature to mail sent this way, so it lives here."""
+    value = governance.get_setting(db, SIGNATURE_KEY)
+    return {"text": value.get("text", DEFAULT_SIGNATURE), "mobile": value.get("mobile") or "", "logo_path": value.get("logo_path"),
+            "logo_name": value.get("logo_name") if value.get("logo_path") else "Niveshaay logo (built in)",
+            "custom_logo": bool(value.get("logo_path"))}
+
+
+def _write_signature(db: Session, user_id: int, **changes) -> dict:
+    value = dict(governance.get_setting(db, SIGNATURE_KEY))
+    value.update(changes)
+    governance.put_setting(db, SIGNATURE_KEY, value, user_id)
+    return signature(db)
+
+
+def set_signature_text(db: Session, user_id: int, text: str, mobile: str | None = None) -> dict:
+    changes = {"text": text.strip()[:2000]}
+    if mobile is not None:
+        mobile = " ".join(mobile.split())
+        if mobile and not MOBILE_RE.match(mobile):
+            raise TemplateError("Enter the mobile number as digits, e.g. +91-98765 43210")
+        changes["mobile"] = mobile
+    return _write_signature(db, user_id, **changes)
+
+
+def signature_text(db: Session, from_name: str) -> str:
+    """The signature as sent: the sender's name and mobile filled in. Without a mobile number the lines
+    that show it are left out; with one but no {{mobile}} in the text, it goes on a line at the end."""
+    sig = signature(db)
+    text = sig["text"]
+    if sig["mobile"] and "{{mobile}}" not in text.replace(" ", ""):
+        text += "\n| {{mobile}} |"
+    if not sig["mobile"]:
+        text = "\n".join(ln for ln in text.split("\n") if not re.search(r"\{\{\s*mobile\s*\}\}", ln))
+    return comm.render(text, {"sender_name": from_name, "mobile": sig["mobile"]})
+
+
+def set_signature_logo(db: Session, user_id: int, name: str, content: bytes) -> dict:
+    mime = _mime(name)
+    if mime not in LOGO_TYPES:
+        raise TemplateError("The logo must be a PNG, JPG or GIF image")
+    if len(content) > MAX_LOGO:
+        raise TemplateError("The logo must be under 1 MB")
+    path = filestore.put(db, f"comm_attachments/signature_{datetime.now(timezone.utc):%Y%m%d%H%M%S%f}_{name}", content, name)
+    return _write_signature(db, user_id, logo_path=path, logo_name=name)
+
+
+def reset_signature_logo(db: Session, user_id: int) -> dict:
+    return _write_signature(db, user_id, logo_path=None, logo_name=None)
+
+
+def signature_logo(db: Session) -> tuple[str, str, bytes]:
+    """(file name, mime type, bytes): the uploaded logo, else the built-in Niveshaay logo."""
+    sig = signature(db)
+    f = filestore.get(db, sig["logo_path"]) if sig["logo_path"] else None
+    if f:
+        return sig["logo_name"], _mime(sig["logo_name"]), f.content
+    return "niveshaay-logo.png", "image/png", BUILTIN_LOGO.read_bytes()
+
+
+def _inline(text: str) -> str:
+    """One line: escaped, with **bold** and web addresses made into links."""
+    out = html.escape(text)
+    out = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", out)
+    return re.sub(r"(?<![\w/@.])((?:https?://|www\.)[\w.-]+\.[a-z]{2,}(?:/[^\s<]*)?)",
+                  lambda m: f"<a href='{m.group(1) if m.group(1).startswith('http') else 'https://' + m.group(1)}'>{m.group(1)}</a>",
+                  out)
+
+
+def text_html(text: str, logo: bool = False) -> str:
+    """Plain text to email HTML: blank lines split paragraphs, lines starting with '- ' or '• ' become a
+    bullet list, **text** is bold. In a signature a line {{logo}} becomes the logo picture."""
+    parts = []
+    for block in re.split(r"\n\s*\n", text.replace("\r\n", "\n").strip()):
+        lines = block.split("\n")
+        if logo and block.strip() == "{{logo}}":
+            parts.append(f"<p style='margin:0 0 12px'><img src='cid:{LOGO_CID}' alt='Niveshaay' width='180' "
+                         f"style='display:block;width:180px;height:auto;border:0'></p>")
+        elif all(BULLET.match(ln) for ln in lines):
+            items = "".join(f"<li style='margin:0 0 6px'>{_inline(BULLET.sub('', ln))}</li>" for ln in lines)
+            parts.append(f"<ul style='margin:0 0 12px;padding-left:22px'>{items}</ul>")
+        else:
+            parts.append(f"<p style='margin:0 0 12px'>{'<br>'.join(_inline(ln) for ln in lines)}</p>")
+    return "".join(parts)
+
+
 # ------------------------------------------------------------------ who, to whom, what
 
 def sender(db: Session) -> tuple[str | None, str, User | None]:
@@ -173,22 +323,46 @@ def problem(db: Session, org: Organization, approve: bool) -> str | None:
 def personalise(org: Organization, from_name: str, from_user: User | None, subject: str, body: str) -> tuple[str, str]:
     ctx = comm.context(org, from_user)
     ctx["sender_name"] = ctx["rm_name"] = from_name
+    ctx["first_name"] = first_name(org)
     return comm.render(subject, ctx).strip(), comm.render(body, ctx)
 
 
-def email_html(to: str, body: str) -> str:
-    """The message as sent: the text, then the regulatory footer and the unsubscribe line (as every email)."""
+def first_name(org: Organization) -> str:
+    """The contact person's first name (titles like Mr. or Dr. skipped), else 'Sir/Madam'."""
+    person = next((c for c in org.contacts if c.contact_type == "person" and c.person_name), None)
+    words = [w for w in (person.person_name.split() if person else []) if w.strip(".").lower() not in HONORIFICS]
+    if not words:
+        return "Sir/Madam"
+    w = words[0].strip(".,")
+    return w.title() if w.isupper() or w.islower() else w
+
+
+def email_html(db: Session, to: str, body: str, from_name: str, with_signature: bool = True) -> tuple[str, list]:
+    """The message as sent, and its inline pictures [(content id, name, mime, bytes)]: the text, the
+    signature, then the regulatory footer and the unsubscribe line (as every email)."""
     s = get_settings()
     unsubscribe_url = (f"{s.public_base_url.rstrip('/')}/api/public/unsubscribe?e={to}&t={comm.unsubscribe_token(to)}"
                        if s.public_base_url else None)
-    return comm._email_html(body, s.comm_footer, unsubscribe_url)
+    unsub = (f"<a href='{html.escape(unsubscribe_url)}'>Unsubscribe</a>" if unsubscribe_url
+             else "Reply with 'Unsubscribe' to stop receiving these emails.")
+    sig_html, inline = "", []
+    if with_signature:
+        text = signature_text(db, from_name)
+        sig_html = f"<div style='margin-top:20px'>{text_html(text, logo=True)}</div>"
+        if "cid:" + LOGO_CID in sig_html:
+            inline.append((LOGO_CID, *signature_logo(db)))
+    page = (f"<div style='font-family:Arial,sans-serif;font-size:14px;color:#222;line-height:1.5'>{text_html(body)}{sig_html}"
+            f"<hr style='border:none;border-top:1px solid #ddd;margin:20px 0'>"
+            f"<p style='font-size:11px;color:#777'>{html.escape(s.comm_footer)}<br>{unsub}</p></div>")
+    return page, inline
 
 
 def recipients_preview(db: Session, orgs: list[Organization]) -> list[dict]:
     out = []
     for org in orgs:
         ctx = comm.context(org, None)
-        out.append({"id": org.id, "name": org.name, "contact_name": ctx["contact_name"], "email": comm.recipients(org)["email"],
+        out.append({"id": org.id, "name": org.name, "contact_name": ctx["contact_name"], "first_name": first_name(org),
+                    "city": ctx["city"], "arn": ctx["arn"], "email": comm.recipients(org)["email"],
                     "needs_approval": needs_approval(db, org), "problem": problem(db, org, approve=True)})
     return out
 
@@ -206,15 +380,17 @@ def _mime(name: str) -> str:
 
 # ------------------------------------------------------------------ test and queue
 
-def send_test(db: Session, org: Organization, user: User, *, subject: str, body: str, attachment: tuple[str, bytes] | None) -> str:
+def send_test(db: Session, org: Organization, user: User, *, subject: str, body: str, attachment: tuple[str, bytes] | None,
+              with_signature: bool = True) -> str:
     """The first distributor's version, to the signed-in user only (from the sender's mailbox)."""
     address, name, from_user = sender(db)
     if not address:
         raise SendRefused("No sender address is set (DIRECT_EMAIL_FROM)")
     subj, text = personalise(org, name, from_user, subject, body)
     try:
-        ms_mailbox.Mailbox(db, address).send(user.email, f"[Test] {subj}", email_html(user.email, text),
-                                             (attachment[0], _mime(attachment[0]), attachment[1]) if attachment else None)
+        page, inline = email_html(db, user.email, text, name, with_signature)
+        ms_mailbox.Mailbox(db, address).send(user.email, f"[Test] {subj}", page,
+                                             (attachment[0], _mime(attachment[0]), attachment[1]) if attachment else None, inline)
     except ms_mailbox.MailboxError as e:
         raise SendRefused(str(e))
     audit.log(db, "comm.direct_email_test", user.id, "organization", org.id, {"to": user.email})
@@ -228,7 +404,7 @@ _worker: threading.Thread | None = None
 
 
 def queue(db: Session, orgs: list[Organization], user: User, *, subject: str, body: str,
-          attachment: tuple[str, bytes] | None, approve: bool, session_factory) -> dict:
+          attachment: tuple[str, bytes] | None, approve: bool, session_factory, with_signature: bool = True) -> dict:
     """Checks every distributor, queues one personalised email for each that may be emailed, and starts
     the background sender. Returns the batch id and the ones skipped (with the reason)."""
     s = get_settings()
@@ -270,7 +446,8 @@ def queue(db: Session, orgs: list[Organization], user: User, *, subject: str, bo
     if queued:
         with _queue_lock:
             _batches[batch_id] = {"total": len(queued), "sent": 0, "failed": 0, "results": [], "done": False,
-                                  "items": queued, "attachment": attachment, "by": user.id, "sender": address}
+                                  "items": queued, "attachment": attachment, "by": user.id, "sender": address,
+                                  "from_name": name, "signature": with_signature}
         _ensure_worker(session_factory)
     return {"batch_id": batch_id if queued else None, "queued": len(queued), "skipped": len(skipped), "results": skipped}
 
@@ -327,7 +504,8 @@ def _work(session_factory) -> None:
                 msg.status = "sending"
                 db.commit()
                 try:
-                    msg.provider_message_id = mailbox.send(msg.recipient, msg.subject, email_html(msg.recipient, item["text"]), att)
+                    page, inline = email_html(db, msg.recipient, item["text"], b["from_name"], b["signature"])
+                    msg.provider_message_id = mailbox.send(msg.recipient, msg.subject, page, att, inline)
                     db.add(SalesActivity(organization_id=msg.organization_id, user_id=b["by"], activity_type="note",
                                          note=f"Email sent to {msg.recipient}: {msg.subject}" + (f" (attachment: {att[0]})" if att else "")))
                     _finish(db, b, msg, "sent", None)

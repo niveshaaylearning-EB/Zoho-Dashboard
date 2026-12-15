@@ -180,13 +180,19 @@ class Mailbox:
             return r
         raise MailboxError("Microsoft kept refusing (too many requests); try again later")
 
-    def send(self, to: str, subject: str, html: str, attachment: tuple[str, str, bytes] | None) -> str:
-        """Sends one message; returns its id. attachment = (name, mime type, bytes)."""
+    def send(self, to: str, subject: str, html: str, attachment: tuple[str, str, bytes] | None,
+             inline: list[tuple[str, str, str, bytes]] | None = None) -> str:
+        """Sends one message; returns its id. attachment = (name, mime type, bytes); inline = pictures the
+        HTML shows as cid:<content id>, [(content id, name, mime type, bytes)] (small, e.g. the signature logo)."""
         draft = self._call("POST", "/me/messages", json={
             "subject": subject, "body": {"contentType": "HTML", "content": html},
             "toRecipients": [{"emailAddress": {"address": to}}]}).json()
         mid = draft["id"]
         try:
+            for cid, name, mime, data in inline or []:
+                self._call("POST", f"/me/messages/{mid}/attachments", json={
+                    "@odata.type": "#microsoft.graph.fileAttachment", "name": name, "contentType": mime,
+                    "contentBytes": base64.b64encode(data).decode(), "isInline": True, "contentId": cid})
             self._attach_and_send(mid, attachment)
         except Exception:
             try:  # don't leave a half-made draft in the Drafts folder

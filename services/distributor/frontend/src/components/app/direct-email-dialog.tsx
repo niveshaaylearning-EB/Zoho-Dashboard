@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, Mail, Paperclip, Send, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Eye, Mail, Paperclip, Pencil, Send, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Textarea } from "@/components/ui/textarea";
 import { NativeSelect } from "@/components/app/bits";
+import { FORMAT_HINT, FormattedText, useSignatureLogo, type EmailSignature } from "@/components/app/email-format";
 import { api } from "@/lib/api";
 
 export type EmailTemplate = { id: number; name: string; subject: string; body: string; attachment_name: string | null; updated_at: string | null };
@@ -22,7 +23,10 @@ export type MailboxStatus = {
   connected_at: string | null;
   pending: { user_code?: string; verification_uri?: string; error?: string } | null;
 };
-type Recipient = { id: number; name: string | null; contact_name: string | null; email: string | null; needs_approval: boolean; problem: string | null };
+type Recipient = {
+  id: number; name: string | null; contact_name: string | null; first_name?: string; city?: string; arn?: string;
+  email: string | null; needs_approval: boolean; problem: string | null;
+};
 type Preview = {
   from_email: string | null;
   from_name: string;
@@ -37,6 +41,7 @@ type Preview = {
   daily_limit: number;
   per_minute: number;
   placeholders: string[];
+  signature: EmailSignature;
 };
 type Result = { id: number; name: string | null; status: string; detail: string };
 type Batch = { total: number; sent: number; failed: number; done: boolean; results: Result[] };
@@ -127,6 +132,8 @@ export function DirectEmailDialog({ open, onClose, orgIds, onDone }: { open: boo
   const [file, setFile] = useState<File | null>(null);
   const [approve, setApprove] = useState(false);
   const [saveToTemplate, setSaveToTemplate] = useState(false);
+  const [withSignature, setWithSignature] = useState(true);
+  const [showPreview, setShowPreview] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState<"" | "send" | "test">("");
   const [batch, setBatch] = useState<{ id: string; status: Batch | null; skipped: Result[] } | null>(null);
@@ -150,6 +157,8 @@ export function DirectEmailDialog({ open, onClose, orgIds, onDone }: { open: boo
     setBatch(null);
     if (!open || !idsKey) return;
     setApprove(false);
+    setWithSignature(true);
+    setShowPreview(false);
     api<Preview>("/comm/direct-email/preview", { method: "POST", json: { organization_ids: idsKey.split(",").map(Number) } })
       .then((p) => {
         setPreview(p);
@@ -206,6 +215,7 @@ export function DirectEmailDialog({ open, onClose, orgIds, onDone }: { open: boo
     f.set("approve", String(approve && needApproval.length > 0));
     f.set("test", String(test));
     f.set("save_to_template", String(saveToTemplate && !test && !!templateId));
+    f.set("signature", String(withSignature));
     if (mode === "upload" && file) f.set("file", file);
     return f;
   }
@@ -239,6 +249,16 @@ export function DirectEmailDialog({ open, onClose, orgIds, onDone }: { open: boo
       setBusy("");
     }
   }
+
+  const logoUrl = useSignatureLogo(0);
+  const sample = recipients.find((r) => r.email) ?? recipients[0];
+  const fill = (text: string) => text.replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k: string) => {
+    const v: Record<string, string | null | undefined> = {
+      first_name: sample?.first_name, contact_name: sample?.contact_name, company: sample?.name, city: sample?.city, arn: sample?.arn,
+      sender_name: preview?.from_name, rm_name: preview?.from_name,
+    };
+    return v[k] ?? m;
+  });
 
   const setMailbox = useCallback((mailbox: MailboxStatus) => setPreview((p) => (p ? { ...p, mailbox } : p)), []);
 
@@ -302,12 +322,41 @@ export function DirectEmailDialog({ open, onClose, orgIds, onDone }: { open: boo
               <Input id="de-subject" value={subject} onChange={(e) => { setSubject(e.target.value); setConfirming(false); }} />
             </div>
             <div className="grid gap-1.5">
-              <Label htmlFor="de-body">Message</Label>
-              <Textarea id="de-body" rows={12} className="max-h-80 min-h-48" value={body} onChange={(e) => { setBody(e.target.value); setConfirming(false); }} />
+              <div className="flex items-center justify-between">
+                <Label htmlFor="de-body">Message</Label>
+                <Button type="button" size="xs" variant="ghost" onClick={() => setShowPreview((v) => !v)}>
+                  {showPreview ? <><Pencil /> Edit</> : <><Eye /> Preview{sample?.name ? ` for ${sample.name}` : ""}</>}
+                </Button>
+              </div>
+              {showPreview ? (
+                <div className="max-h-96 overflow-y-auto rounded-md border bg-white px-4 py-3 text-[#222]">
+                  <p className="mb-3 border-b pb-2 text-sm"><b>{fill(subject)}</b></p>
+                  <FormattedText text={fill(body)} />
+                  {withSignature && <div className="mt-4"><FormattedText text={preview.signature.as_sent} logoUrl={logoUrl} /></div>}
+                  <p className="mt-3 border-t pt-2 text-[11px] text-neutral-500">Regulatory footer and unsubscribe line</p>
+                </div>
+              ) : (
+                <Textarea id="de-body" rows={12} className="max-h-80 min-h-48" value={body} onChange={(e) => { setBody(e.target.value); setConfirming(false); }} />
+              )}
               <p className="text-xs text-muted-foreground">
                 Filled in for each distributor: {preview.placeholders.map((p) => <code key={p} className="mr-1 rounded bg-muted px-1">{`{{${p}}}`}</code>)}
-                The regulatory footer and an unsubscribe line are added to every email.
+                {FORMAT_HINT} The regulatory footer and an unsubscribe line are added to every email.
               </p>
+            </div>
+
+            <div className="grid gap-1.5">
+              <div className="flex items-center justify-between">
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <Checkbox checked={withSignature} onCheckedChange={(v) => { setWithSignature(!!v); setConfirming(false); }} />
+                  Add my signature
+                </label>
+                <Link href="/email-templates" className="text-xs text-muted-foreground underline">Edit signature</Link>
+              </div>
+              {withSignature && (
+                <div className="rounded-md border bg-white px-4 py-3 text-[#222]">
+                  <FormattedText text={preview.signature.as_sent} logoUrl={logoUrl} />
+                </div>
+              )}
             </div>
 
             <div className="grid gap-1.5">
