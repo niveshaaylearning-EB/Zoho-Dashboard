@@ -192,7 +192,7 @@ export default function EmailTemplatesPage() {
                 )}
                 <p className="text-xs text-muted-foreground">
                   Filled in for each distributor: {PLACEHOLDERS.map((p) => <code key={p} className="mr-1 rounded bg-muted px-1">{`{{${p}}}`}</code>)}
-                  {FORMAT_HINT} Your signature (below), the regulatory footer and an unsubscribe line are added to every email.
+                  {FORMAT_HINT} Your signature (below) is added to every email.
                 </p>
               </div>
               <div className="grid gap-1.5">

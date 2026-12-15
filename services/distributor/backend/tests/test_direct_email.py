@@ -81,7 +81,7 @@ def test_single_send_from_own_mailbox_personalised_and_logged(client, admin_head
     m = mailbox[0]
     assert m["to"] == "hello@directalphawealth.in" and m["subject"] == "Hello Direct Alpha Wealth"
     assert "Dear Direct Alpha Wealth" in m["html"] and "Hi from Jay Chaudhari." in m["html"]
-    assert get_settings().comm_footer in m["html"]  # regulatory footer and unsubscribe line as on every email
+    assert get_settings().comm_footer not in m["html"] and "nsubscribe" not in m["html"]  # a personal email: no footer
     db.expire_all()
     msg = db.query(CommMessage).filter_by(organization_id=oid).one()
     assert msg.status == "sent" and msg.track_id is None and msg.provider_message_id == "msg-1" and SENDER in msg.detail
@@ -253,7 +253,7 @@ def test_signature_logo_formatting_and_first_name(client, admin_headers, mailbox
     assert "<li style='margin:0 0 6px'><b>One:</b> first &lt;b&gt;</li>" in m["html"]  # typed HTML is shown, not run
     assert "<b>Jay Chaudhari</b>" in m["html"] and "href='https://www.niveshaay.com'" in m["html"] and "+91-00000 00000" in m["html"]
     assert "cid:niveshaay-signature-logo" in m["html"] and m["inline"][0][0] == "niveshaay-signature-logo"
-    assert m["html"].index("Jay Chaudhari") < m["html"].index(get_settings().comm_footer)  # signature above the footer
+    assert m["html"].rstrip().endswith("</div></div>")  # the signature ends the email
 
     _wait(client, admin_headers, _send(client, admin_headers, [oid], body=body, signature=False))
     assert "Jay Chaudhari" not in mailbox[-1]["html"] and not mailbox[-1]["inline"]

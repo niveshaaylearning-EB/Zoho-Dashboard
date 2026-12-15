@@ -333,14 +333,13 @@ export function DirectEmailDialog({ open, onClose, orgIds, onDone }: { open: boo
                   <p className="mb-3 border-b pb-2 text-sm"><b>{fill(subject)}</b></p>
                   <FormattedText text={fill(body)} />
                   {withSignature && <div className="mt-4"><FormattedText text={preview.signature.as_sent} logoUrl={logoUrl} /></div>}
-                  <p className="mt-3 border-t pt-2 text-[11px] text-neutral-500">Regulatory footer and unsubscribe line</p>
                 </div>
               ) : (
                 <Textarea id="de-body" rows={12} className="max-h-80 min-h-48" value={body} onChange={(e) => { setBody(e.target.value); setConfirming(false); }} />
               )}
               <p className="text-xs text-muted-foreground">
                 Filled in for each distributor: {preview.placeholders.map((p) => <code key={p} className="mr-1 rounded bg-muted px-1">{`{{${p}}}`}</code>)}
-                {FORMAT_HINT} The regulatory footer and an unsubscribe line are added to every email.
+                {FORMAT_HINT}
               </p>
             </div>
 

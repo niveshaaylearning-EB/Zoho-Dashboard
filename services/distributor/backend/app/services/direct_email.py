@@ -4,8 +4,9 @@ Each send can change the text and the attachment first; only the greeting detail
 {{company}}, ...) change per distributor. It goes out from the sender's own Microsoft 365 mailbox
 (DIRECT_EMAIL_FROM, else the bootstrap admin; see ms_mailbox), so every email is in their Sent Items and
 replies come back to them. The same rules as every other outreach apply: the do-not-contact list, review
-before outreach, bulk-outreach approval, the daily email limit, and the regulatory footer and unsubscribe
-line on every message.
+before outreach, bulk-outreach approval and the daily email limit. Unlike the automated sequences, these
+personal emails carry no regulatory footer or unsubscribe line (the sender's choice); a distributor who
+asks to stop is marked Do not contact by hand.
 
 A send is queued (one 'queued' delivery-log row per distributor) and a single background sender works
 through the queue at DIRECT_EMAIL_PER_MINUTE, under Exchange's limit of about 30 a minute per mailbox.
@@ -338,22 +339,15 @@ def first_name(org: Organization) -> str:
 
 
 def email_html(db: Session, to: str, body: str, from_name: str, with_signature: bool = True) -> tuple[str, list]:
-    """The message as sent, and its inline pictures [(content id, name, mime, bytes)]: the text, the
-    signature, then the regulatory footer and the unsubscribe line (as every email)."""
-    s = get_settings()
-    unsubscribe_url = (f"{s.public_base_url.rstrip('/')}/api/public/unsubscribe?e={to}&t={comm.unsubscribe_token(to)}"
-                       if s.public_base_url else None)
-    unsub = (f"<a href='{html.escape(unsubscribe_url)}'>Unsubscribe</a>" if unsubscribe_url
-             else "Reply with 'Unsubscribe' to stop receiving these emails.")
+    """The message as sent, and its inline pictures [(content id, name, mime, bytes)]: the text, then the
+    signature. No regulatory footer or unsubscribe line: these read as a personal email from the sender."""
     sig_html, inline = "", []
     if with_signature:
         text = signature_text(db, from_name)
         sig_html = f"<div style='margin-top:20px'>{text_html(text, logo=True)}</div>"
         if "cid:" + LOGO_CID in sig_html:
             inline.append((LOGO_CID, *signature_logo(db)))
-    page = (f"<div style='font-family:Arial,sans-serif;font-size:14px;color:#222;line-height:1.5'>{text_html(body)}{sig_html}"
-            f"<hr style='border:none;border-top:1px solid #ddd;margin:20px 0'>"
-            f"<p style='font-size:11px;color:#777'>{html.escape(s.comm_footer)}<br>{unsub}</p></div>")
+    page = (f"<div style='font-family:Arial,sans-serif;font-size:14px;color:#222;line-height:1.5'>{text_html(body)}{sig_html}</div>")
     return page, inline
 
 
