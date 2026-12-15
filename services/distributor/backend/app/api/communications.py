@@ -644,7 +644,8 @@ def _direct_send(db: Session, user: User, ids: list[int], subject: str, body: st
             raise HTTPException(409, f"The test could not be sent: {e}")
     try:
         out = direct_email.queue(db, orgs, user, subject=subject, body=body, attachment=att, approve=approve,
-                                 session_factory=SessionLocal, with_signature=with_signature)
+                                 session_factory=SessionLocal, with_signature=with_signature,
+                                 template_name=tpl["name"] if tpl else None)
     except direct_email.SendRefused as e:
         raise HTTPException(409, str(e))
     if save_to_template and tpl is not None:
@@ -685,6 +686,51 @@ def direct_mailbox_disconnect(db: Session = Depends(get_db), user: User = Depend
     audit.log(db, "comm.mailbox_disconnected", user.id, "mailbox", address)
     db.commit()
     return ms_mailbox.status(db, address)
+
+
+def _log_filters(q: str | None, status: str | None, date_from: str | None, date_to: str | None, user: User) -> dict:
+    from datetime import date
+    try:
+        df = date.fromisoformat(date_from) if date_from else None
+        dt = date.fromisoformat(date_to) if date_to else None
+    except ValueError:
+        raise HTTPException(400, "Dates must be YYYY-MM-DD")
+    return {"q": q, "status": status, "date_from": df, "date_to": dt, "rm_id": user.id if user.role == Role.RM else None}
+
+
+@router.get("/comm/direct-email/log")
+def direct_log(q: str | None = Query(None, max_length=200), status: str | None = Query(None, pattern="^(sent|failed|queued)$"),
+               date_from: str | None = None, date_to: str | None = None, page: int = Query(1, ge=1),
+               page_size: int = Query(50, ge=1, le=200), db: Session = Depends(get_db), user: User = Depends(can_edit_pipeline)):
+    """The record of emails sent with Email distributor: who, when, what, from which template, by whom."""
+    f = _log_filters(q, status, date_from, date_to, user)
+    stmt = direct_email.log_query(**f)
+    total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0
+    rows = db.execute(stmt.offset((page - 1) * page_size).limit(page_size)).all()
+    return {"items": [direct_email.log_entry(m, name) for m, name in rows], "total": total, "page": page, "page_size": page_size,
+            "summary": direct_email.log_summary(db, f["rm_id"])}
+
+
+@router.get("/comm/direct-email/log.csv")
+def direct_log_csv(q: str | None = Query(None, max_length=200), status: str | None = Query(None, pattern="^(sent|failed|queued)$"),
+                   date_from: str | None = None, date_to: str | None = None, db: Session = Depends(get_db),
+                   user: User = Depends(can_edit_pipeline)):
+    import csv
+    import io
+    f = _log_filters(q, status, date_from, date_to, user)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["Date (IST)", "Distributor", "Email", "Subject", "Template", "Attachment", "Status", "Problem", "Sent by", "From"])
+    safe = lambda v: ("'" + v) if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") else (v or "")  # noqa: E731
+    for m, name in db.execute(direct_email.log_query(**f).limit(50000)):
+        e = direct_email.log_entry(m, name)
+        when = direct_email.utc(m.created_at).astimezone(comm.IST).strftime("%Y-%m-%d %H:%M") if m.created_at else ""
+        w.writerow([when] + [safe(e[k]) for k in ("organization", "recipient", "subject", "template", "attachment", "status",
+                                                    "error", "sent_by", "from")])
+    audit.log(db, "comm.direct_email_log_export", user.id, "report", "sent_emails", {k: str(v) for k, v in f.items() if v})
+    db.commit()
+    return Response(buf.getvalue().encode("utf-8-sig"), media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="sent-emails.csv"'})
 
 
 @router.get("/comm/direct-email/batches/{batch_id}")

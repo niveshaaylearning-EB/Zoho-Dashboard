@@ -303,3 +303,38 @@ def test_bulk_picker_leaves_out_those_already_emailed(client, admin_headers, mai
     viewer = make_user(client, admin_headers, "picker.viewer@niveshaay.com", "viewer")
     assert client.post("/api/comm/direct-email/candidates", headers=viewer["headers"], json={}).status_code == 403
     assert client.post("/api/comm/direct-email/candidates", headers=admin_headers, json={"limit": 999}).status_code == 422
+
+
+def test_sent_emails_record(client, admin_headers, mailbox, db):
+    a = _create(client, admin_headers, "Record Alpha Wealth", n=231)
+    b = _create(client, admin_headers, "Record Beta Wealth", n=232)
+    client.post("/api/comm/email-templates/1/attachment", headers=admin_headers,
+                files={"file": ("Profile; v2.pdf", b"%PDF-1 profile", "application/pdf")})
+    FakeMailbox.fail_for = {"hello@recordbetawealth.in"}
+    _wait(client, admin_headers, _send(client, admin_headers, [a], approve=True))
+    _wait(client, admin_headers, _send(client, admin_headers, [b], approve=True, subject="=HYPERLINK(1)"))
+    log = client.get("/api/comm/direct-email/log", headers=admin_headers, params={"q": "record"}).json()
+    assert log["total"] == 2
+    fail, ok = log["items"]  # newest first
+    assert (ok["organization"], ok["recipient"], ok["status"]) == ("Record Alpha Wealth", "hello@recordalphawealth.in", "sent")
+    assert ok["template"] == "Partnership introduction" and ok["attachment"] == "Profile_ v2.pdf" and ok["sent_by"] == "admin@niveshaay.com"
+    assert ok["from"] == SENDER and ok["error"] is None and ok["created_at"].endswith("+00:00")
+    assert fail["status"] == "failed" and "ErrorInvalidRecipients" in fail["error"]
+    assert client.get("/api/comm/direct-email/log", headers=admin_headers, params={"q": "record", "status": "failed"}).json()["total"] == 1
+    assert log["summary"]["sent_total"] >= 1 and log["summary"]["failed_total"] >= 1 and log["summary"]["sent_today"] >= 1
+    from datetime import date, timedelta
+    today = date.today().isoformat()
+    assert client.get("/api/comm/direct-email/log", headers=admin_headers,
+                      params={"q": "record", "date_from": (date.today() - timedelta(days=1)).isoformat(),
+                              "date_to": (date.today() + timedelta(days=1)).isoformat()}).json()["total"] == 2
+    assert client.get("/api/comm/direct-email/log", headers=admin_headers,
+                      params={"q": "record", "date_from": (date.today() + timedelta(days=2)).isoformat()}).json()["total"] == 0
+    assert client.get("/api/comm/direct-email/log", headers=admin_headers, params={"date_from": "15-12-2026"}).status_code == 400
+    csv = client.get("/api/comm/direct-email/log.csv", headers=admin_headers, params={"q": "record"})
+    assert csv.status_code == 200 and "Record Alpha Wealth" in csv.text and "'=HYPERLINK(1)" in csv.text  # no spreadsheet formulas
+    assert today[:4] in csv.text
+    rm = make_user(client, admin_headers, "record.rm@niveshaay.com", "rm")
+    assert client.get("/api/comm/direct-email/log", headers=rm["headers"], params={"q": "record"}).json()["total"] == 0
+    viewer = make_user(client, admin_headers, "record.viewer@niveshaay.com", "viewer")
+    assert client.get("/api/comm/direct-email/log", headers=viewer["headers"]).status_code == 403
+    assert client.get("/api/comm/direct-email/log.csv", headers=viewer["headers"]).status_code == 403

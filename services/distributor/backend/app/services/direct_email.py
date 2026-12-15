@@ -433,7 +433,8 @@ _worker: threading.Thread | None = None
 
 
 def queue(db: Session, orgs: list[Organization], user: User, *, subject: str, body: str,
-          attachment: tuple[str, bytes] | None, approve: bool, session_factory, with_signature: bool = True) -> dict:
+          attachment: tuple[str, bytes] | None, approve: bool, session_factory, with_signature: bool = True,
+          template_name: str | None = None) -> dict:
     """Checks every distributor, queues one personalised email for each that may be emailed, and starts
     the background sender. Returns the batch id and the ones skipped (with the reason)."""
     s = get_settings()
@@ -448,7 +449,8 @@ def queue(db: Session, orgs: list[Organization], user: User, *, subject: str, bo
         raise SendRefused("Bulk outreach is not approved yet (Settings & Compliance)")
 
     batch_id = uuid.uuid4().hex
-    tag = f"{DETAIL_PREFIX} [{batch_id}], from {address}, by {user.email}"
+    tag = (f"{DETAIL_PREFIX} [{batch_id}], from {address}, by {user.email}; template: {_tag_part(template_name)}; "
+           f"attachment: {_tag_part(attachment[0] if attachment else None)}")
     queued, skipped, room = [], [], s.email_daily_limit - _counted_today(db)
     for org in orgs:
         reason = problem(db, org, approve)
@@ -479,6 +481,67 @@ def queue(db: Session, orgs: list[Organization], user: User, *, subject: str, bo
                                   "from_name": name, "signature": with_signature}
         _ensure_worker(session_factory)
     return {"batch_id": batch_id if queued else None, "queued": len(queued), "skipped": len(skipped), "results": skipped}
+
+
+def _tag_part(value: str | None) -> str:
+    """A template or file name as kept in the delivery log (no ':' or ';', which separate the parts)."""
+    return re.sub(r"[:;]", " -", " ".join((value or "").split()))[:150] or "none"
+
+
+# ------------------------------------------------------------------ the record of emails sent
+
+TAG_RE = re.compile(r"^Email distributor \[(?P<batch>\w+)\], from (?P<sender>\S+), by (?P<by>[^\s;:]+)"
+                    r"(?:; template: (?P<template>[^;]*); attachment: (?P<attachment>[^:]*))?(?:: (?P<error>.*))?$", re.S)
+
+
+def utc(when: datetime) -> datetime:
+    """SQLite gives times back without a zone; they are UTC."""
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def log_entry(msg: CommMessage, org_name: str | None) -> dict:
+    m = TAG_RE.match(msg.detail or "")
+    part = (lambda k: m.group(k) if m and m.group(k) and m.group(k) != "none" else None)  # noqa: E731
+    return {"id": msg.id, "created_at": utc(msg.created_at).isoformat() if msg.created_at else None,
+            "organization_id": msg.organization_id, "organization": org_name, "recipient": msg.recipient,
+            "subject": msg.subject, "status": msg.status, "sent_by": part("by"), "from": part("sender"),
+            "template": part("template"), "attachment": part("attachment"), "error": part("error"), "batch": part("batch")}
+
+
+def log_query(*, q: str | None = None, status: str | None = None, date_from=None, date_to=None, rm_id: int | None = None):
+    """Every email sent with Email distributor (newest first), with the distributor's name."""
+    from datetime import time as dtime, timedelta
+    stmt = (select(CommMessage, Organization.name).join(Organization, Organization.id == CommMessage.organization_id)
+            .where(CommMessage.channel == "email", CommMessage.detail.like(f"{DETAIL_PREFIX} [%")))
+    if q and q.strip():
+        like = f"%{q.strip().lower()}%"
+        stmt = stmt.where(func.lower(Organization.name).like(like) | func.lower(CommMessage.recipient).like(like)
+                          | func.lower(CommMessage.subject).like(like))
+    if status == "queued":
+        stmt = stmt.where(CommMessage.status.in_(("queued", "sending")))
+    elif status:
+        stmt = stmt.where(CommMessage.status == status)
+    if date_from:
+        stmt = stmt.where(CommMessage.created_at >= datetime.combine(date_from, dtime.min, comm.IST).astimezone(timezone.utc))
+    if date_to:
+        stmt = stmt.where(CommMessage.created_at < datetime.combine(date_to + timedelta(days=1), dtime.min, comm.IST).astimezone(timezone.utc))
+    if rm_id is not None:
+        stmt = stmt.where(Organization.assigned_rm_id == rm_id)
+    return stmt.order_by(CommMessage.created_at.desc(), CommMessage.id.desc())
+
+
+def log_summary(db: Session, rm_id: int | None = None) -> dict:
+    from datetime import time as dtime
+    base = select(CommMessage).join(Organization, Organization.id == CommMessage.organization_id).where(
+        CommMessage.channel == "email", CommMessage.detail.like(f"{DETAIL_PREFIX} [%"))
+    if rm_id is not None:
+        base = base.where(Organization.assigned_rm_id == rm_id)
+    count = lambda q: db.scalar(select(func.count()).select_from(q.subquery())) or 0  # noqa: E731
+    today = datetime.combine(datetime.now(comm.IST).date(), dtime.min, comm.IST).astimezone(timezone.utc)
+    sent = base.where(CommMessage.status == "sent")
+    return {"sent_today": count(sent.where(CommMessage.created_at >= today)), "sent_total": count(sent),
+            "failed_total": count(base.where(CommMessage.status == "failed")),
+            "distributors_reached": db.scalar(select(func.count(func.distinct(sent.subquery().c.organization_id)))) or 0}
 
 
 def batch_status(batch_id: str) -> dict | None:
