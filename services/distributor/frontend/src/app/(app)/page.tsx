@@ -9,7 +9,8 @@ import { PageHeader, Stat } from "@/components/app/bits";
 import { api } from "@/lib/api";
 import { AccessRequests } from "@/components/app/access-requests";
 import { EMBEDDED } from "@/lib/api";
-import { useCurrentUser } from "@/components/app/shell";
+import { hasRole, useCurrentUser } from "@/components/app/shell";
+import { BulkEmailCard } from "@/components/app/bulk-email-card";
 
 type Overview = {
   total_prospects: number;
@@ -66,6 +67,8 @@ export default function OverviewPage() {
       />
 
       {user?.role === "admin" && !EMBEDDED && <AccessRequests compact />}
+
+      {hasRole(user, "manager", "rm") && <BulkEmailCard />}
 
       <Card className="mb-4">
         <CardContent className="pt-1">

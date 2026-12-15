@@ -23,7 +23,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import func, select, update
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
@@ -359,6 +359,41 @@ def recipients_preview(db: Session, orgs: list[Organization]) -> list[dict]:
                     "city": ctx["city"], "arn": ctx["arn"], "email": comm.recipients(org)["email"],
                     "needs_approval": needs_approval(db, org), "problem": problem(db, org, approve=True)})
     return out
+
+
+def emailed_condition():
+    """Prospects already emailed with Email distributor (sent, or on their way). Failed sends don't count."""
+    return exists().where(CommMessage.organization_id == Organization.id, CommMessage.channel == "email",
+                          CommMessage.detail.like(f"{DETAIL_PREFIX} [%"),
+                          CommMessage.status.in_(("sent", "sending", "queued")))
+
+
+def candidates(db: Session, f, limit: int, rm_id: int | None) -> dict:
+    """Distributors to pick for a bulk email: matching the filters, with an email address, not Do not
+    contact, and NOT emailed with Email distributor before (those are left out here; they can still be
+    emailed one by one from the Prospect Database). Best lead score first."""
+    from .prospect_query import _has_contact, build_query, load_options
+
+    f.include_dnc = False
+    base = build_query(f).where(_has_contact("email"))
+    if rm_id is not None:
+        base = base.where(Organization.assigned_rm_id == rm_id)
+    count = lambda q: db.scalar(select(func.count()).select_from(q.subquery())) or 0  # noqa: E731
+    fresh = base.where(~emailed_condition())
+    out, skipped = [], 0
+    q = fresh.options(*load_options()).order_by(Organization.lead_score.desc().nulls_last(), Organization.id)
+    for org in db.scalars(q.limit(limit + 200)):
+        if len(out) >= limit:
+            break
+        reason = problem(db, org, approve=True)
+        if reason:  # e.g. on the do-not-contact list by email or domain
+            skipped += 1
+            continue
+        ctx = comm.context(org, None)
+        out.append({"id": org.id, "name": org.name, "city": org.city_name, "contact_name": ctx["contact_name"],
+                    "email": comm.recipients(org)["email"], "needs_approval": needs_approval(db, org),
+                    "lead_score": org.lead_score})
+    return {"available": count(fresh), "already_emailed": count(base.where(emailed_condition())), "items": out}
 
 
 def _counted_today(db: Session) -> int:

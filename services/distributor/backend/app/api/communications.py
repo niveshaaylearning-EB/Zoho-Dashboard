@@ -550,6 +550,31 @@ def reset_email_signature_logo(db: Session = Depends(get_db), user: User = Depen
     return _sig_out(db)
 
 
+class CandidatesIn(BaseModel):
+    q: str | None = Field(None, max_length=200)
+    city_id: int | None = None
+    state: str | None = Field(None, max_length=100)
+    category: str | None = Field(None, max_length=100)
+    product: str | None = Field(None, max_length=100)
+    arn_status: str | None = Field(None, max_length=100)
+    priority: str | None = Field(None, max_length=100)
+    pipeline_status: str | None = Field(None, max_length=100)
+    rm_id: int | None = None
+    min_score: int | None = Field(None, ge=0, le=100)
+    limit: int = Field(200, ge=1, le=direct_email.MAX_RECIPIENTS)
+
+
+@router.post("/comm/direct-email/candidates")
+def direct_candidates(body: CandidatesIn, db: Session = Depends(get_db), user: User = Depends(can_edit_pipeline)):
+    """Overview's bulk picker: who can be emailed next for these filters (never emailed before)."""
+    from ..services.prospect_query import ProspectFilters
+
+    f = ProspectFilters(**body.model_dump(exclude={"limit"}))
+    out = direct_email.candidates(db, f, body.limit, user.id if user.role == Role.RM else None)
+    s = get_settings()
+    return {**out, "sent_today": direct_email._counted_today(db), "daily_limit": s.email_daily_limit}
+
+
 @router.post("/comm/direct-email/preview")
 def direct_preview(body: DirectPreviewIn, db: Session = Depends(get_db), user: User = Depends(can_edit_pipeline)):
     orgs, errors = _direct_orgs(db, body.organization_ids, user)

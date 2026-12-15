@@ -271,3 +271,35 @@ def test_signature_logo_formatting_and_first_name(client, admin_headers, mailbox
     assert r.json()["as_sent"] == "Regards,\nJay Chaudhari\n| +91 90000 00000 |"  # added even without {{mobile}}
     client.put("/api/comm/email-signature", headers=admin_headers, json={"text": direct_email.DEFAULT_SIGNATURE, "mobile": ""})
     assert direct_email.first_name(org) == "Rajesh"
+
+
+def test_bulk_picker_leaves_out_those_already_emailed(client, admin_headers, mailbox, db):
+    a = _create(client, admin_headers, "Picker Alpha Finserv", n=221)
+    b = _create(client, admin_headers, "Picker Beta Finserv", n=222)
+    c = _create(client, admin_headers, "Picker Gamma Finserv", n=223)
+    _create(client, admin_headers, "Picker Noemail Finserv", email=None, n=224)
+    find = lambda **kw: client.post("/api/comm/direct-email/candidates", headers=admin_headers,  # noqa: E731
+                                    json={"q": "picker", **kw}).json()
+    r = find()
+    assert {x["id"] for x in r["items"]} == {a, b, c} and r["available"] == 3 and r["already_emailed"] == 0
+    assert r["daily_limit"] == get_settings().email_daily_limit and "sent_today" in r
+    assert len(find(limit=2)["items"]) == 2
+
+    _wait(client, admin_headers, _send(client, admin_headers, [a], approve=True))
+    FakeMailbox.fail_for = {"hello@pickergammafinserv.in"}
+    _wait(client, admin_headers, _send(client, admin_headers, [c], approve=True))  # failed: may be picked again
+    r = find()
+    assert {x["id"] for x in r["items"]} == {b, c} and r["already_emailed"] == 1
+    # Still possible by hand from the Prospect Database.
+    _wait(client, admin_headers, _send(client, admin_headers, [a]))
+    assert mailbox[-1]["to"] == "hello@pickeralphafinserv.in"
+
+    client.patch(f"/api/prospects/{b}", headers=admin_headers, json={"do_not_contact": True})
+    assert {x["id"] for x in find()["items"]} == {c}
+    assert find(city_id=999999)["items"] == []
+
+    rm = make_user(client, admin_headers, "picker.rm@niveshaay.com", "rm")
+    assert client.post("/api/comm/direct-email/candidates", headers=rm["headers"], json={"q": "picker"}).json()["items"] == []
+    viewer = make_user(client, admin_headers, "picker.viewer@niveshaay.com", "viewer")
+    assert client.post("/api/comm/direct-email/candidates", headers=viewer["headers"], json={}).status_code == 403
+    assert client.post("/api/comm/direct-email/candidates", headers=admin_headers, json={"limit": 999}).status_code == 422
