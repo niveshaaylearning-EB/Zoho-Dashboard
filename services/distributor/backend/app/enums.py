@@ -111,6 +111,7 @@ class Priority(StrEnum):
 class JobType(StrEnum):
     DISCOVERY = "discovery"
     ENRICH_WEBSITES = "enrich_websites"
+    FIND_WEBSITES = "find_websites"
     VERIFY_ARN = "verify_arn"
     VERIFY_CONTACTS = "verify_contacts"
     CLASSIFY = "classify"

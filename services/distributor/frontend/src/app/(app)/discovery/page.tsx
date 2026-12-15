@@ -33,6 +33,7 @@ type JobEvent = { id: number; level: string; source: string | null; message: str
 const JOB_LABELS: Record<string, string> = {
   discovery: "Discovery",
   enrich_websites: "Enrich business contacts (websites)",
+  find_websites: "Find websites & emails (free)",
   verify_arn: "Verify ARN",
   verify_contacts: "Verify contacts",
   classify: "AI classification",
@@ -170,6 +171,10 @@ export default function DiscoveryPage() {
                 </Button>
                 <Button variant="outline" onClick={() => start("verify_arn", scope)}>Verify ARN</Button>
                 <Button variant="outline" onClick={() => start("enrich_websites", { ...scope, use_ai: useAi })}>Enrich Business Contacts</Button>
+                <Button variant="outline" onClick={() => start("find_websites", scope)}
+                  title="For firms with no website and no email: guesses the web address from the firm's name, accepts it only if the site shows the firm's ARN or its full name with mutual-fund wording, then reads the contact pages for emails. Free (no search API, no Claude). Each firm is tried once; individuals are skipped. About 15–20 seconds per firm.">
+                  Find Websites &amp; Emails (free)
+                </Button>
                 <Button variant="outline" onClick={() => start("verify_contacts", { ...scope, check_deliverability: deliverability })}>Verify Contacts</Button>
                 <Button variant="outline" onClick={() => start("classify", { ...scope, use_ai: useAi })}>Classify</Button>
                 <Button variant="outline" onClick={() => start("score", scope)}>Score</Button>

@@ -13,8 +13,9 @@ from ..connectors.website import PoliteFetcher, enrich_website
 from ..enums import JobType, SourceKey
 from ..models import City, Organization, SourceEvidence
 from ..services import arn_verification, classifier, contact_verification, dedup, governance, review, scoring, usage
+from ..services import direct_email, website_finder
 from ..services.enrichment import apply_website_result, has_distributor_signal
-from ..services.ingest import RawProspect, ingest_prospect
+from ..services.ingest import RawProspect, add_evidence, ingest_prospect
 from ..services.org_batch import BATCH_SIZE, ORG_LOADS, OrgBatch, batches, load_orgs
 from .runner import JobContext
 
@@ -321,6 +322,52 @@ def enrich_websites(ctx: JobContext) -> str:
     return f"{n} websites processed; new emails {stats['emails']}, phones {stats['phones']}, persons {stats['persons']}, ARN claims {stats['arns']}, robots-blocked {stats['blocked']}"
 
 
+def find_websites(ctx: JobContext) -> str:
+    """Firms with no website and no email: guess their web address from the name, accept it only when the
+    site proves it is theirs (website_finder), then read its contact pages for emails. Free: no search API,
+    no Claude. Each firm is tried once (evidence 'website_search'); individuals are skipped."""
+    if not governance.source_enabled(ctx.db, SourceKey.WEBSITE):
+        ctx.event("Company website enrichment is disabled in Settings", "warning", "company_website")
+        return "Skipped: source disabled"
+    from ..services.prospect_query import _has_contact
+
+    tried = select(SourceEvidence.organization_id).where(SourceEvidence.field_name == "website_search")
+    pool = (_org_query(ctx).where(Organization.website.is_(None), Organization.do_not_contact.is_(False),
+                                  ~_has_contact("email"), Organization.id.not_in(tried)))
+    rows = ctx.db.execute(pool.with_only_columns(Organization.id, Organization.name)).all()
+    ids = [i for i, name in rows if not direct_email._looks_like_person(name) and not website_finder.HUF.search(name or "")]
+    ctx.event(f"{len(ids)} firms to try ({len(rows) - len(ids)} individuals skipped)", "info", "company_website")
+    if not ids:
+        return "No firms left to try"
+    fetcher = PoliteFetcher()
+    stats = {"found": 0, "emails": 0, "phones": 0}
+
+    def fn(org: Organization, batch: OrgBatch):
+        ctx.idle()  # DNS lookups and fetches take seconds: no transaction open meanwhile
+        hit = website_finder.find_website(org.name, [r.arn for r in org.registrations], fetcher)
+        if not hit:
+            add_evidence(ctx.db, org.id, SourceKey.WEBSITE, "website_search", "not found", None,
+                         excerpt="Tried: " + ", ".join(website_finder.candidate_domains(org.name)), job_id=ctx.job_id)
+            return
+        url, why, _ = hit
+        add_evidence(ctx.db, org.id, SourceKey.WEBSITE, "website_search", "found", url, excerpt=f"Address guessed from the name; {why}",
+                     job_id=ctx.job_id)
+        result = enrich_website(url, fetcher)  # now the contact pages too
+        st = apply_website_result(ctx.db, org, result, ctx.job_id)
+        ctx.db.flush()
+        batch.reload_evidence(org.id)
+        stats["found"] += 1
+        stats["emails"] += st["emails"]
+        stats["phones"] += st["phones"]
+        ctx.incr(records_updated=1)
+        ctx.event(f"{org.prospect_code} {org.name}: {url} ({why}); {st['emails']} email(s)", "info", "company_website")
+        classifier.classify(ctx.db, org, use_ai=False, batch=batch)
+        _post_process(ctx, org, batch)
+
+    n = _iterate(ctx, select(Organization).where(Organization.id.in_(ids)), fn)
+    return f"{n} firms tried; websites found {stats['found']}; new emails {stats['emails']}, phones {stats['phones']}"
+
+
 def verify_arn(ctx: JobContext) -> str:
     expired = arn_verification.recheck_expiry(ctx.db)
     ctx.commit()
@@ -501,6 +548,7 @@ HANDLERS = {
     JobType.LINKEDIN_PEOPLE: linkedin_people,
     JobType.DISCOVERY: discovery,
     JobType.ENRICH_WEBSITES: enrich_websites,
+    JobType.FIND_WEBSITES: find_websites,
     JobType.VERIFY_ARN: verify_arn,
     JobType.VERIFY_CONTACTS: verify_contacts,
     JobType.CLASSIFY: classify,
