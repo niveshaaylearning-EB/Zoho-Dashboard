@@ -119,6 +119,16 @@ class Settings(BaseSettings):
     email_from_name: str = "Niveshaay"
     email_reply_to: str | None = None
     email_daily_limit: int = 200  # keep low while the sending domain warms up
+    # "Email distributor" (one predefined email, edited per send): who it comes from and whom replies reach.
+    # Empty = the bootstrap admin's address (BOOTSTRAP_ADMIN_EMAIL) and that user's name.
+    direct_email_from: str | None = None
+    direct_email_from_name: str | None = None
+    # It is sent from that person's own Microsoft 365 mailbox (so it is in their Sent Items), through the
+    # company's Microsoft app (the Email tracker's: in the app these come from EMAIL_TRACKER_ENV_*).
+    ms_tenant_id: str | None = None
+    ms_client_id: str | None = None
+    # Exchange Online accepts about 30 messages a minute from one mailbox; stay under it.
+    direct_email_per_minute: int = 25
     # Public URL of this API, used for one-click unsubscribe links (leave empty when running locally).
     public_base_url: str | None = None
     # Mandatory regulatory footer appended to every message (SEBI advertisement code).

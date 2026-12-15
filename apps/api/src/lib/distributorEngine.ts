@@ -64,6 +64,9 @@ export function startDistributorEngine() {
       INTERNAL_SECRET: env.INTERNAL_SECRET,
       // The shared key, so Distributor Claude use is billed and capped with everything else.
       ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY,
+      // "Email distributor" sends from the sender's own Microsoft 365 mailbox through the company's
+      // Microsoft app, the Email tracker's (IDs only; no secret). DISTRIBUTOR_ENV_MS_* can set others.
+      ...microsoftApp(),
     },
   });
   const web = superviseEngine({
@@ -80,4 +83,11 @@ export async function stopDistributorEngine() {
   const hs = handles;
   handles = [];
   await Promise.all(hs.map((h) => h.stop()));
+}
+
+/** The company's Microsoft app (tenant and app IDs, not secrets) for the Distributor's sending mailbox. */
+function microsoftApp(): Record<string, string> {
+  const tenant = process.env.DISTRIBUTOR_ENV_MS_TENANT_ID || process.env.EMAIL_TRACKER_ENV_TENANT_ID;
+  const client = process.env.DISTRIBUTOR_ENV_MS_CLIENT_ID || process.env.EMAIL_TRACKER_ENV_CLIENT_ID;
+  return tenant && client ? { MS_TENANT_ID: tenant, MS_CLIENT_ID: client } : {};
 }

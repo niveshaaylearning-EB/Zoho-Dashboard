@@ -153,6 +153,19 @@ def check_deployment(s: Settings) -> None:
         raise SystemExit(CELERY_REFUSED)
 
 
+def _settle_direct_emails() -> None:
+    """Emails still queued by "Email distributor" were lost with the previous run: mark them so."""
+    from .db import SessionLocal
+    from .services import direct_email
+    try:
+        with SessionLocal() as db:
+            n = direct_email.settle_leftovers(db)
+        if n:
+            log.warning("Email distributor: %d queued emails were not sent before the restart (marked failed)", n)
+    except Exception:  # noqa: BLE001 - never block start-up on this
+        log.exception("Could not check for unsent Email distributor emails")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     s = get_settings()
@@ -170,6 +183,7 @@ async def lifespan(app: FastAPI):
             raise RuntimeError(msg)
         log.warning("%s Allowed only with SQLite (development).", msg)
     await prepare_database(s)
+    _settle_direct_emails()
     stop = threading.Event()
     if not s.use_celery:
         threading.Thread(target=_local_scheduler, args=(stop,), daemon=True, name="scheduler").start()

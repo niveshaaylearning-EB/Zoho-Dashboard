@@ -4,7 +4,7 @@ import hmac
 import re
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
@@ -12,12 +12,13 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from ..config import get_settings
-from ..db import get_db, sqlite_limit, sqlite_offset
+from ..db import SessionLocal, get_db, sqlite_limit, sqlite_offset
 from ..enums import Role
 from ..models import CommEnrollment, CommMessage, CommStep, CommTrack, Organization, User
 from ..security import can_edit_pipeline, can_manage, current_user
-from ..services import audit, filestore
+from ..services import audit, filestore, governance
 from ..services import communications as comm
+from ..services import direct_email, ms_mailbox
 from ..services.prospect_query import load_options
 
 router = APIRouter(prefix="/api")
@@ -385,3 +386,227 @@ def public_comm_file(step_id: int, t: str, db: Session = Depends(get_db)):
     if not f:
         raise HTTPException(404, "Not found")
     return filestore.download(f, step.attachment_name or f.name)
+
+
+# ------------------------------------------------------------------ Email distributor (email templates)
+
+class DirectPreviewIn(BaseModel):
+    organization_ids: list[int] = Field(min_length=1, max_length=direct_email.MAX_RECIPIENTS)
+
+
+class EmailTemplateIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    subject: str = Field(min_length=1, max_length=300)
+    body: str = Field(min_length=1, max_length=20000)
+
+
+def _direct_orgs(db: Session, ids: list[int], user: User) -> tuple[list[Organization], dict[int, str]]:
+    """The prospects, in the order given, and why any can't be used (not found / not this RM's)."""
+    found = {o.id: o for o in db.scalars(select(Organization).where(Organization.id.in_(ids), Organization.merged_into_id.is_(None))
+                                          .options(*load_options()))}
+    orgs, errors = [], {}
+    for oid in dict.fromkeys(ids):
+        org = found.get(oid)
+        if not org:
+            errors[oid] = "Prospect not found"
+        elif user.role == Role.RM and org.assigned_rm_id != user.id:
+            errors[oid] = "Not assigned to you"
+        else:
+            orgs.append(org)
+    return orgs, errors
+
+
+def _tpl_out(t: dict) -> dict:
+    return {"id": t["id"], "name": t["name"], "subject": t["subject"], "body": t["body"],
+            "attachment_name": t["attachment_name"] if t.get("attachment_path") else None, "updated_at": t.get("updated_at")}
+
+
+def _can_connect(user: User, address: str | None) -> bool:
+    """The sender connects their own mailbox; the admin may start it for them (it still needs their sign-in)."""
+    return bool(address) and (user.role == Role.ADMIN or user.email.lower() == address)
+
+
+@router.get("/comm/email-templates")
+def email_templates(db: Session = Depends(get_db), _: User = Depends(current_user)):
+    return [_tpl_out(t) for t in direct_email.templates(db)]
+
+
+@router.post("/comm/email-templates")
+def create_email_template(body: EmailTemplateIn, db: Session = Depends(get_db), user: User = Depends(can_manage)):
+    try:
+        t = direct_email.create_template(db, user.id, name=body.name, subject=body.subject, body=body.body)
+    except direct_email.TemplateError as e:
+        raise HTTPException(409, str(e))
+    db.commit()
+    return _tpl_out(t)
+
+
+@router.put("/comm/email-templates/{template_id}")
+def update_email_template(template_id: int, body: EmailTemplateIn, db: Session = Depends(get_db), user: User = Depends(can_manage)):
+    try:
+        t = direct_email.update_template(db, user.id, template_id, name=body.name, subject=body.subject, body=body.body)
+    except direct_email.TemplateError as e:
+        raise HTTPException(404 if "not found" in str(e) else 409, str(e))
+    db.commit()
+    return _tpl_out(t)
+
+
+@router.delete("/comm/email-templates/{template_id}")
+def delete_email_template(template_id: int, db: Session = Depends(get_db), user: User = Depends(can_manage)):
+    try:
+        direct_email.delete_template(db, user.id, template_id)
+    except direct_email.TemplateError as e:
+        raise HTTPException(404, str(e))
+    db.commit()
+    return {"deleted": template_id}
+
+
+async def _read_upload(file: UploadFile) -> tuple[str, bytes]:
+    content = await file.read()
+    if len(content) > direct_email.MAX_ATTACHMENT:
+        raise HTTPException(413, "Attachment must be under 15 MB")
+    if not content:
+        raise HTTPException(400, "The attachment is empty")
+    return re.sub(r"[^\w.\- ]", "_", file.filename or "attachment")[:150], content
+
+
+@router.post("/comm/email-templates/{template_id}/attachment")
+async def email_template_attachment(template_id: int, file: UploadFile = File(...), db: Session = Depends(get_db),
+                                    user: User = Depends(can_manage)):
+    upload = await _read_upload(file)
+
+    def store() -> dict:
+        try:
+            t = direct_email.update_template(db, user.id, template_id, attachment=upload)
+        except direct_email.TemplateError as e:
+            raise HTTPException(404, str(e))
+        db.commit()
+        return _tpl_out(t)
+    return await run_in_threadpool(store)
+
+
+@router.delete("/comm/email-templates/{template_id}/attachment")
+def email_template_remove_attachment(template_id: int, db: Session = Depends(get_db), user: User = Depends(can_manage)):
+    try:
+        t = direct_email.update_template(db, user.id, template_id, remove_attachment=True)
+    except direct_email.TemplateError as e:
+        raise HTTPException(404, str(e))
+    db.commit()
+    return _tpl_out(t)
+
+
+@router.post("/comm/direct-email/preview")
+def direct_preview(body: DirectPreviewIn, db: Session = Depends(get_db), user: User = Depends(can_edit_pipeline)):
+    orgs, errors = _direct_orgs(db, body.organization_ids, user)
+    address, name, _ = direct_email.sender(db)
+    s = get_settings()
+    return {"from_email": address, "from_name": name, "templates": [_tpl_out(t) for t in direct_email.templates(db)],
+            "mailbox": ms_mailbox.status(db, address), "can_connect": _can_connect(user, address),
+            "recipients": direct_email.recipients_preview(db, orgs)
+            + [{"id": oid, "name": None, "contact_name": None, "email": None, "needs_approval": False, "problem": e}
+               for oid, e in errors.items()],
+            "bulk_allowed": bool(governance.get_setting(db, "outreach").get("bulk_outreach_enabled")),
+            "can_approve": user.role in REVIEW_ROLES, "can_edit_templates": user.role in (Role.ADMIN, Role.MANAGER),
+            "sent_today": direct_email._counted_today(db), "daily_limit": s.email_daily_limit,
+            "per_minute": s.direct_email_per_minute,
+            "placeholders": ["contact_name", "company", "city", "arn", "sender_name"]}
+
+
+@router.post("/comm/direct-email/send")
+async def direct_send(organization_ids: str = Form(...), subject: str = Form(...), body: str = Form(...),
+                      template_id: int | None = Form(None),
+                      attachment: str = Form("template", pattern="^(template|none|upload)$"),
+                      approve: bool = Form(False), test: bool = Form(False), save_to_template: bool = Form(False),
+                      file: UploadFile | None = File(None), db: Session = Depends(get_db), user: User = Depends(can_edit_pipeline)):
+    """attachment: 'template' (the chosen template's), 'none', or 'upload' (`file`, for this send). test=true sends
+    the first distributor's version to the signed-in user only. save_to_template also keeps the text and the
+    attachment choice in the chosen template (admins and managers)."""
+    try:
+        ids = [int(x) for x in organization_ids.split(",") if x.strip()]
+    except ValueError:
+        raise HTTPException(400, "Bad prospect list")
+    if not 1 <= len(ids) <= direct_email.MAX_RECIPIENTS:
+        raise HTTPException(400, f"Choose between 1 and {direct_email.MAX_RECIPIENTS} prospects")
+    if len(subject) > 300 or len(body) > 20000:
+        raise HTTPException(400, "The subject or message is too long")
+    if approve and user.role not in REVIEW_ROLES:
+        raise HTTPException(403, "Only compliance or managers can approve prospects")
+    if save_to_template and user.role not in (Role.ADMIN, Role.MANAGER):
+        raise HTTPException(403, "Only admins and managers can change email templates")
+    if (attachment == "template" or save_to_template) and template_id is None:
+        raise HTTPException(400, "Choose a template")
+    upload = await _read_upload(file) if attachment == "upload" and file is not None else None
+    if attachment == "upload" and upload is None:
+        raise HTTPException(400, "Choose the file to attach")
+    return await run_in_threadpool(_direct_send, db, user, ids, subject, body, template_id, attachment, upload, approve, test,
+                                   save_to_template)
+
+
+def _direct_send(db: Session, user: User, ids: list[int], subject: str, body: str, template_id: int | None, mode: str,
+                 upload: tuple[str, bytes] | None, approve: bool, test: bool, save_to_template: bool) -> dict:
+    orgs, errors = _direct_orgs(db, ids, user)
+    tpl = direct_email.get_template(db, template_id) if template_id is not None else None
+    if template_id is not None and tpl is None:
+        raise HTTPException(404, "Template not found (it may have been deleted)")
+    try:
+        att = direct_email.template_attachment(db, tpl) if mode == "template" else upload
+    except direct_email.TemplateError as e:
+        raise HTTPException(409, str(e))
+    if test:
+        if not orgs:
+            raise HTTPException(400, "No prospect to base the test on")
+        try:
+            return {"test_sent_to": direct_email.send_test(db, orgs[0], user, subject=subject, body=body, attachment=att)}
+        except direct_email.SendRefused as e:
+            raise HTTPException(409, f"The test could not be sent: {e}")
+    try:
+        out = direct_email.queue(db, orgs, user, subject=subject, body=body, attachment=att, approve=approve,
+                                 session_factory=SessionLocal)
+    except direct_email.SendRefused as e:
+        raise HTTPException(409, str(e))
+    if save_to_template and tpl is not None:
+        direct_email.update_template(db, user.id, tpl["id"], subject=subject, body=body,
+                                     attachment=upload if mode == "upload" else None, remove_attachment=mode == "none")
+        db.commit()
+    out["skipped"] += len(errors)
+    out["results"] += [{"id": oid, "name": None, "status": "skipped", "detail": e} for oid, e in errors.items()]
+    return out
+
+
+@router.get("/comm/direct-email/mailbox")
+def direct_mailbox(db: Session = Depends(get_db), user: User = Depends(can_edit_pipeline)):
+    address, _, _ = direct_email.sender(db)
+    return {**ms_mailbox.status(db, address), "address": address, "can_connect": _can_connect(user, address)}
+
+
+@router.post("/comm/direct-email/mailbox/connect")
+def direct_mailbox_connect(db: Session = Depends(get_db), user: User = Depends(can_edit_pipeline)):
+    address, _, _ = direct_email.sender(db)
+    if not _can_connect(user, address):
+        raise HTTPException(403, f"Only {address or 'the sender'} or the admin can connect the sending mailbox")
+    try:
+        out = ms_mailbox.start_sign_in(address, SessionLocal)
+    except ms_mailbox.MailboxError as e:
+        raise HTTPException(409, str(e))
+    audit.log(db, "comm.mailbox_connect_started", user.id, "mailbox", address)
+    db.commit()
+    return out
+
+
+@router.delete("/comm/direct-email/mailbox")
+def direct_mailbox_disconnect(db: Session = Depends(get_db), user: User = Depends(can_edit_pipeline)):
+    address, _, _ = direct_email.sender(db)
+    if not _can_connect(user, address):
+        raise HTTPException(403, f"Only {address or 'the sender'} or the admin can disconnect the sending mailbox")
+    ms_mailbox.disconnect(db)
+    audit.log(db, "comm.mailbox_disconnected", user.id, "mailbox", address)
+    db.commit()
+    return ms_mailbox.status(db, address)
+
+
+@router.get("/comm/direct-email/batches/{batch_id}")
+def direct_batch(batch_id: str, _: User = Depends(can_edit_pipeline)):
+    b = direct_email.batch_status(batch_id)
+    if b is None:
+        raise HTTPException(404, "Not found (the server may have restarted; check the prospects' activity)")
+    return b

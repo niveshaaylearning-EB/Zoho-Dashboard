@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, CalendarClock, ExternalLink as OpenIcon, MoreHorizontal, NotebookPen, Phone, Plus, RefreshCw, Send, UserCog, Users, Workflow } from "lucide-react";
+import { ArrowDown, ArrowUp, CalendarClock, ExternalLink as OpenIcon, Mail, MoreHorizontal, NotebookPen, Phone, Plus, RefreshCw, Send, UserCog, Users, Workflow } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DirectEmailDialog } from "@/components/app/direct-email-dialog";
 import { EnrollDialog } from "@/components/app/enroll-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -35,7 +36,7 @@ const SOURCE_LABELS: Record<string, string> = {
 const sourceLabel = (s: string | null | undefined) => (s ? (SOURCE_LABELS[s] ?? s.replace(/_/g, " ")) : null);
 
 // Sticky left columns: checkbox (40px) + actions (44px), then the name.
-const STICKY_NAME = "sticky left-[84px] z-[1] bg-background group-hover:bg-muted shadow-[inset_-1px_0_0_var(--border)]";
+const STICKY_NAME = "sticky left-[112px] z-[1] bg-background group-hover:bg-muted shadow-[inset_-1px_0_0_var(--border)]";
 
 const COLUMNS: Col[] = [
   { key: "name", label: "Company / Distributor", sort: "name", className: STICKY_NAME, wrap: "w-56", render: (r) => <Link className="font-medium hover:underline" href={`/prospects/${r.id}`}>{r.name}</Link> },
@@ -99,6 +100,7 @@ export default function ProspectsPage() {
   const [quick, setQuick] = useState<QuickAction | null>(null);
   const [tracks, setTracks] = useState<CommTrack[]>([]);
   const [sendTo, setSendTo] = useState<{ ids: number[]; name?: string; trackId?: number } | null>(null);
+  const [emailTo, setEmailTo] = useState<number[] | null>(null);
 
   useEffect(() => {
     api<Meta>("/prospects/meta").then(setMeta);
@@ -179,6 +181,11 @@ export default function ProspectsPage() {
             </Button>
           )}
           {hasRole(user, "manager", "rm") && (
+            <Button size="sm" variant="outline" onClick={() => setEmailTo([...selected])}>
+              <Mail /> Email
+            </Button>
+          )}
+          {hasRole(user, "manager", "rm") && (
             <Button size="sm" variant="outline" onClick={() => setSendTo({ ids: [...selected] })}>
               <Send /> Send communication
             </Button>
@@ -200,11 +207,11 @@ export default function ProspectsPage() {
                   aria-label="Select all on page"
                 />
               </th>
-              <th className="sticky left-10 z-[2] w-11 min-w-11 bg-muted px-1 py-2">
+              <th className="sticky left-10 z-[2] w-[72px] min-w-[72px] bg-muted px-1 py-2">
                 <span className="sr-only">Actions</span>
               </th>
               {COLUMNS.map((c) => (
-                <th key={c.key} className={cn("px-2 py-2 font-medium whitespace-nowrap", c.className === STICKY_NAME && "sticky left-[84px] z-[2] bg-muted shadow-[inset_-1px_0_0_var(--border)]")}>
+                <th key={c.key} className={cn("px-2 py-2 font-medium whitespace-nowrap", c.className === STICKY_NAME && "sticky left-[112px] z-[2] bg-muted shadow-[inset_-1px_0_0_var(--border)]")}>
                   {c.sort ? (
                     <button
                       className="inline-flex items-center gap-1 hover:text-foreground"
@@ -238,7 +245,12 @@ export default function ProspectsPage() {
                     aria-label={`Select ${r.name}`}
                   />
                 </td>
-                <td className="sticky left-10 z-[1] w-11 min-w-11 bg-background px-1 py-1.5 group-hover:bg-muted">
+                <td className="sticky left-10 z-[1] w-[72px] min-w-[72px] bg-background px-1 py-1.5 group-hover:bg-muted">
+                  {hasRole(user, "manager", "rm") && (
+                    <Button variant="ghost" size="icon-xs" aria-label={`Email ${r.name}`} title="Email distributor" onClick={() => setEmailTo([r.id])}>
+                      <Mail />
+                    </Button>
+                  )}
                   <RowActions row={r} canAssign={hasRole(user, "manager")} tracks={hasRole(user, "manager", "rm") ? tracks : []}
                     onPick={(kind) => setQuick({ row: r, kind })} onSend={(trackId) => setSendTo({ ids: [r.id], name: r.name, trackId })} />
                 </td>
@@ -281,6 +293,7 @@ export default function ProspectsPage() {
       <QuickActionDialog action={quick} onClose={() => setQuick(null)} meta={meta} rmOptions={rmOptions} onDone={load} />
       <EnrollDialog open={!!sendTo} onClose={() => setSendTo(null)} orgIds={sendTo?.ids ?? []} orgName={sendTo?.name} tracks={tracks}
         initialTrackId={sendTo?.trackId} onDone={load} />
+      <DirectEmailDialog open={!!emailTo} onClose={() => setEmailTo(null)} orgIds={emailTo ?? []} onDone={load} />
     </>
   );
 }

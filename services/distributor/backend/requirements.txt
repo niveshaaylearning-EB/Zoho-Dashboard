@@ -21,4 +21,8 @@ phonenumbers==9.0.4
 dnspython==2.7.0
 tldextract==5.3.0
 anthropic
+# Email distributor: sends from the sender's own Microsoft 365 mailbox (copies in their Sent Items)
+msal>=1.39,<2
+# Encrypts that mailbox's stored sign-in (also a dependency of msal)
+cryptography>=42
 pytest==8.3.5
