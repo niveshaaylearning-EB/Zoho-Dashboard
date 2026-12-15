@@ -329,13 +329,45 @@ def personalise(org: Organization, from_name: str, from_user: User | None, subje
 
 
 def first_name(org: Organization) -> str:
-    """The contact person's first name (titles like Mr. or Dr. skipped), else 'Sir/Madam'."""
+    """'Dear ...': the contact person's first name; for an individual distributor (registered in their own
+    name, e.g. "Sunil Tanted" or "T R Govindakrishnan") their first name; for a firm, 'Sir/Madam'.
+    Titles (Mr., Dr.) and initials are skipped."""
     person = next((c for c in org.contacts if c.contact_type == "person" and c.person_name), None)
-    words = [w for w in (person.person_name.split() if person else []) if w.strip(".").lower() not in HONORIFICS]
+    if person:
+        name = person.person_name
+    elif _looks_like_person(org.name):
+        name = org.name
+    else:
+        return "Sir/Madam"
+    words = [w.strip(".,") for w in name.replace(".", ". ").split()]
+    words = [w for w in words if w and w.lower() not in HONORIFICS and len(w) > 1]
     if not words:
         return "Sir/Madam"
-    w = words[0].strip(".,")
+    w = words[0]
     return w.title() if w.isupper() or w.islower() else w
+
+
+# Words that mark a firm, beyond the registry's own list (normalization.COMPANY_MARKERS).
+FIRM_WORDS = re.compile(
+    r"\b(broking|brokers?|stock|stocks|shares?|fund|funds|fincorp|fintech|money|insurance|trust|hub|point|desk|mutual|"
+    r"consultancy|consulting|agency|agencies|house|cent(?:er|re)|india|indian|trading|traders|distributors?|distribution|"
+    r"planners?|planning|academy|bank|banking|co|inc|firm|office|global|holdings?|wealthcare|markets?|"
+    r"invest\w*|advis\w*|associat\w*|consult\w*|corp\w*|technolog\w*|systems?|world|club|society|foundation|huf|"
+    r"bros|brothers|sons|and|of|the|nidhi|credit|leasing|portfolio|equity|equities|capitals?|financials?|finvest|"
+    r"securities|services?|solutions?|ventures?|enterprises?|partners?|management|associates?|group|asset|assets|"
+    r"fin\w*|\w+fin|\w*serve|capital\w*|grow\w*|well|wealth\w*|projects?|mindframe|yog|artha|arthika|my|own|plutus|"
+    r"vest\w*|\w+vest|money\w*|prosper\w*|growth|future|smart|first|prime|gold|golden|sure|safe|nivesh\w*|"
+    r"labs?|works|studio|media|realty|estates?|properties|infra\w*|industries|exports?|imports?)\b|[&@/\d]",
+    re.I)
+
+
+def _looks_like_person(name: str | None) -> bool:
+    from .normalization import COMPANY_MARKERS
+    name = (name or "").strip()
+    words = name.replace(".", " ").split()
+    if not 2 <= len(words) <= 5 or COMPANY_MARKERS.search(name) or FIRM_WORDS.search(name):
+        return False
+    return all(w.isalpha() for w in words) and any(len(w) > 2 for w in words)
 
 
 def email_html(db: Session, to: str, body: str, from_name: str, with_signature: bool = True) -> tuple[str, list]:

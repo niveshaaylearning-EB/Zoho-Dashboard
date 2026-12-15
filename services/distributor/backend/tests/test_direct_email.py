@@ -338,3 +338,16 @@ def test_sent_emails_record(client, admin_headers, mailbox, db):
     viewer = make_user(client, admin_headers, "record.viewer@niveshaay.com", "viewer")
     assert client.get("/api/comm/direct-email/log", headers=viewer["headers"]).status_code == 403
     assert client.get("/api/comm/direct-email/log.csv", headers=viewer["headers"]).status_code == 403
+
+
+def test_greeting_uses_an_individuals_first_name():
+    from types import SimpleNamespace as N
+    cases = {"Sunil Tanted": "Sunil", "T R Govindakrishnan": "Govindakrishnan", "S. BALAKRISHNAN": "Balakrishnan",
+             "V M Praveen Kumar": "Praveen", "Ullas Divakaran": "Ullas",
+             "SNV Stock Broking Pvt Ltd.": "Sir/Madam", "Mtrust Investments": "Sir/Madam", "Tistaa Finserve": "Sir/Madam",
+             "Grow Well": "Sir/Madam", "My Own Finvisor": "Sir/Madam", "Rajendra Shripad Satalkar HUF": "Sir/Madam",
+             "Gupta & Sons": "Sir/Madam", "Kaveri": "Sir/Madam", "Intelli360 Asset Pvt Ltd": "Sir/Madam"}
+    for name, want in cases.items():
+        assert direct_email.first_name(N(name=name, contacts=[])) == want, name
+    person = N(contact_type="person", person_name="Dr. Meera Iyer")
+    assert direct_email.first_name(N(name="Iyer Wealth Pvt Ltd", contacts=[person])) == "Meera"  # the contact person first
