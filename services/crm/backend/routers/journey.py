@@ -26,6 +26,7 @@ from sqlmodel import Session, text
 
 import handlers
 import messages
+import partner
 import reminders
 import whatsapp_utils
 from auth_utils import get_current_user
@@ -449,6 +450,9 @@ def close_lead(client_id: int, body: CloseBody, session: Session = Depends(get_s
     if status_val == TRANSFERRED_AIF:
         result["aif_email"] = _email_aif_team(session, dict(client), user, who, note)
         result["aif_email_to"] = aif_team_emails()
+        # The AIF CRM gets the lead too (partner.py): pushed now, retried until it gets through.
+        row_id = partner.record_transfer(engine, session, dict(client), note, who, user["email_id"])
+        result["aif_link"] = "queued" if row_id and partner.connected() else "waiting" if row_id else "failed"
     return result
 
 

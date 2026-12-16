@@ -65,6 +65,13 @@ export const getProspectiveAccess = () => api.get('/prospects/access');
 export const grantProspectiveAccess = (granteeEmail) => api.post('/prospects/access', { grantee_email: granteeEmail });
 export const revokeProspectiveAccess = (granteeEmail) => api.delete(`/prospects/access/${encodeURIComponent(granteeEmail)}`);
 
+// ---- the AIF link (leads passed between this CRM and the AIF team's CRM) ----
+export const getPartnerConfig = () => api.get('/partner/config');
+export const getPartnerReceived = (params) => api.get('/partner/received', { params });
+export const getPartnerTransferred = (params) => api.get('/partner/transferred', { params });
+export const assignPartnerLead = (rowId, email) => api.post(`/partner/received/${rowId}/assign`, { email });
+export const retryPartnerTransfer = (rowId) => api.post(`/partner/transferred/${rowId}/retry`);
+
 // ---- follow-up reminder numbers (WhatsApp via the Evolution API) ----
 export const getReminderNumbers = () => api.get('/reminders/numbers');
 export const addReminderNumber = (phone, label) => api.post('/reminders/numbers', { phone, label: label || null });

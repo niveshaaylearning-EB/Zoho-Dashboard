@@ -83,9 +83,11 @@ export const CLOSE_ACTIONS = {
     },
 };
 // What happened to the AIF team e-mail after a transfer (shown with the message above).
-export const aifEmailNote = (res) => !res?.aif_email ? ''
+export const aifEmailNote = (res) => [!res?.aif_email ? ''
     : res.aif_email === 'sent' ? `The AIF team was e-mailed (${(res.aif_email_to || []).join(', ')}).`
-        : `The AIF team was NOT e-mailed (${res.aif_email.replace(/^not sent: /, '')}) — please tell them yourself.`;
+        : `The AIF team was NOT e-mailed (${res.aif_email.replace(/^not sent: /, '')}) — please tell them yourself.`,
+    // The AIF link (From AIF page): the lead is also on its way into the AIF team's CRM.
+    res?.aif_link === 'queued' ? 'It is also on its way to the AIF dashboard.' : ''].filter(Boolean).join(' ');
 
 // The colour of the dot on each status pill (the pill itself stays neutral; see StatusBadge).
 // Blue / indigo = moving forward, emerald / teal = won or back, amber shades = could not connect.
