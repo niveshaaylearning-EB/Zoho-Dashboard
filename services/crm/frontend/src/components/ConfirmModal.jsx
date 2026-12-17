@@ -17,7 +17,8 @@ const ConfirmModal = ({
     confirmText = "Delete", 
     cancelText = "Cancel",
     variant = "destructive",
-    loading = false
+    loading = false,
+    confirmDisabled = false
 }) => {
     return (
         <Dialog open={isOpen} onOpenChange={(open) => !open && !loading && onClose()}>
@@ -50,7 +51,7 @@ const ConfirmModal = ({
                     <Button 
                         variant={variant === 'destructive' ? 'destructive' : variant}
                         onClick={onConfirm} 
-                        disabled={loading}
+                        disabled={loading || confirmDisabled}
                         className={cn(
                             "w-full sm:w-auto h-9 px-5 font-bold rounded-xl shadow-lg transition-all active:scale-95 text-xs",
                             variant === 'destructive' 

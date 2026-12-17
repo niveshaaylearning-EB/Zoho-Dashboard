@@ -56,7 +56,10 @@ export const getProspectiveReminders = () => api.get('/prospects/reminders');
 export const deleteProspectiveClient = (id) => api.delete(`/prospects/${id}`);
 export const deleteProspectiveClientsBulk = (ids) => api.post('/prospects/delete-bulk', { ids });
 // Final action on a lead: 'confirm' (closed, on the Confirmed page) or 'not_interested' (greyed out).
-export const closeProspectiveClient = (id, decision, note) => api.post(`/prospects/${id}/close`, { decision, note: note || null });
+export const closeProspectiveClient = (id, decision, note, extra) => api.post(`/prospects/${id}/close`, { decision, note: note || null, ...(extra || {}) });
+// Who the Transfer to AIF e-mail goes to (saved list; admins can change it).
+export const getAifEmails = () => api.get('/settings/aif-emails');
+export const saveAifEmails = (emails) => api.put('/settings/aif-emails', { emails });
 // Reopen a Not Interested lead (the client came back): adds a 'Revived' journey entry.
 export const reviveProspectiveClient = (id, note) => closeProspectiveClient(id, 'revive', note);
 

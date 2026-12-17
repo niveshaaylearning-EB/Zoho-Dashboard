@@ -10,6 +10,7 @@ import { useToast } from './ui/toast';
 import HandlerSelect from './HandlerSelect';
 import LocationSelect from './LocationSelect';
 import ConfirmModal from './ConfirmModal';
+import AifRecipients from './AifRecipients';
 import BasketPicker from './BasketPicker';
 import {
     Avatar, CategoryChip, ExpectedInvestment, ModeChip, NextMeeting, SegmentedTabs, StatusBadge, TEMP_DOT, TempBadge, TempLabel, TypeChip,
@@ -191,7 +192,8 @@ export default function ProspectiveJourneyModal({ client, currentUser, onClose, 
     const [skipped, setSkipped] = useState([]);
     const [editing, setEditing] = useState(false);
     const [edit, setEdit] = useState({});
-    const [closing, setClosing] = useState(null);     // 'confirm' | 'not_interested' | 'revive'
+    const [closing, setClosing] = useState(null);     // 'confirm' | 'not_interested' | 'transfer_aif' | 'revive'
+    const [aifPick, setAifPick] = useState(null);     // Transfer to AIF: { emails, save, ready }
 
     const load = useCallback(async () => {
         setErr('');
@@ -293,7 +295,8 @@ export default function ProspectiveJourneyModal({ client, currentUser, onClose, 
         if (!closing) return;
         setBusy(true); setErr(''); setNotice('');
         try {
-            const res = await closeProspectiveClient(client.id, closing);
+            const aif = closing === 'transfer_aif' && aifPick ? { aif_emails: aifPick.emails, save_aif_emails: aifPick.save } : undefined;
+            const res = await closeProspectiveClient(client.id, closing, null, aif);
             setNotice([CLOSE_ACTIONS[closing].done(c.name), aifEmailNote(res.data)].filter(Boolean).join(' '));
             setClosing(null); await load(); onChanged && onChanged();
         } catch (e) { setErr(e.response?.data?.detail || 'Failed.'); }
@@ -564,7 +567,9 @@ export default function ProspectiveJourneyModal({ client, currentUser, onClose, 
                 variant={CLOSE_ACTIONS[closing]?.variant || 'default'}
                 confirmText={CLOSE_ACTIONS[closing]?.confirmText}
                 title={CLOSE_ACTIONS[closing]?.title}
-                description={<><b>{c.name}</b> {CLOSE_ACTIONS[closing]?.body}</>} />
+                confirmDisabled={closing === 'transfer_aif' && !aifPick?.ready}
+                description={<><b>{c.name}</b> {CLOSE_ACTIONS[closing]?.body}
+                    {closing === 'transfer_aif' && <AifRecipients onChange={setAifPick} />}</>} />
         </div>
     );
 }

@@ -13,17 +13,17 @@ Confirmed list. Nothing is sent anywhere else: no AIF dashboard tranche or onboa
 welcome message to the prospect.
 """
 import logging
-import os
 import re
 import threading
 from datetime import date, datetime
 from email.message import EmailMessage
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlmodel import Session, text
 
+import crm_settings
 import handlers
 import messages
 import partner
@@ -96,6 +96,9 @@ class JourneyEntryCreate(BaseModel):
 class CloseBody(BaseModel):
     decision: str                                 # 'confirm' | 'not_interested' | 'transfer_aif' | 'revive'
     note: Optional[str] = None
+    # Transfer to AIF only: who gets the e-mail this time (default: the saved list), and (admin) save it as the list.
+    aif_emails: Optional[List[str]] = Field(default=None, max_length=50)
+    save_aif_emails: bool = False
 
 
 @router.get("/journey/slots")
@@ -361,15 +364,16 @@ def add_journey_entry(client_id: int, body: JourneyEntryCreate, session: Session
 
 
 def aif_team_emails() -> list:
-    """Where a lead handed over to the AIF team is mailed (AIF_TEAM_EMAIL, comma-separated)."""
-    raw = os.getenv("AIF_TEAM_EMAIL") or "investment.management@niveshaay.com"
-    return [a.strip() for a in raw.split(",") if a.strip()]
+    """Where a lead handed over to the AIF team is mailed: the list saved in the dashboard (crm_settings.py),
+    else AIF_TEAM_EMAIL, else the built-in default."""
+    return crm_settings.emails("aif_transfer_emails")
 
 
-def _email_aif_team(session: Session, client: dict, user: dict, who: str, note: str) -> str:
+def _email_aif_team(session: Session, client: dict, user: dict, who: str, note: str, to: Optional[list] = None) -> str:
     """Mail the AIF team the lead's details and its recent journey; the RM is copied and is the reply-to.
+    to: the addresses picked in the Transfer to AIF box (default: the saved list).
     Returns 'sent' or why it was not sent (the transfer itself is already recorded)."""
-    to = aif_team_emails()
+    to = to if to is not None else aif_team_emails()
     if not to:
         return "not sent: no AIF team address (AIF_TEAM_EMAIL)"
     rows = session.exec(text(f"""
@@ -445,11 +449,29 @@ def close_lead(client_id: int, body: CloseBody, session: Session = Depends(get_s
     else:
         raise HTTPException(status_code=400, detail="decision must be 'confirm', 'not_interested', 'transfer_aif' or 'revive'")
     note = (body.note or "").strip() or default_note
+    aif_to = None
+    if status_val == TRANSFERRED_AIF and body.aif_emails is not None:
+        # Checked before anything is recorded, so a typo does not leave a half-done transfer.
+        try:
+            aif_to = crm_settings.check_emails(body.aif_emails, user.get("email_id"))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if body.save_aif_emails and user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Only an admin can save the e-mail list")
     result = _add_entry(session, user, dict(client), JourneyEntryCreate(follow_up_status=status_val, message=note))
     result["status"] = status_val
     if status_val == TRANSFERRED_AIF:
-        result["aif_email"] = _email_aif_team(session, dict(client), user, who, note)
-        result["aif_email_to"] = aif_team_emails()
+        to = aif_to if aif_to is not None else aif_team_emails()
+        result["aif_email"] = _email_aif_team(session, dict(client), user, who, note, to)
+        result["aif_email_to"] = to
+        if aif_to is not None and body.save_aif_emails:
+            try:
+                crm_settings.save_emails(session, "aif_transfer_emails", aif_to, user.get("email_id"))
+                result["aif_emails_saved"] = True
+            except Exception:
+                session.rollback()
+                logger.exception("Could not save the AIF e-mail list")
+                result["aif_emails_saved"] = False
         # The AIF CRM gets the lead too (partner.py): pushed now, retried until it gets through.
         row_id = partner.record_transfer(engine, session, dict(client), note, who, user["email_id"])
         result["aif_link"] = "queued" if row_id and partner.connected() else "waiting" if row_id else "failed"

@@ -7,6 +7,7 @@ import ProspectiveClientTable from '../components/ProspectiveClientTable';
 import ProspectiveJourneyModal from '../components/ProspectiveJourneyModal';
 import LeadBoard from '../components/LeadBoard';
 import ConfirmModal from '../components/ConfirmModal';
+import AifRecipients from '../components/AifRecipients';
 import ReminderNumbersDialog from '../components/ReminderNumbersDialog';
 import WhatsAppIntakeDialog from '../components/WhatsAppIntakeDialog';
 import BasketPicker from '../components/BasketPicker';
@@ -150,6 +151,7 @@ export default function Prospects() {
     const [toDelete, setToDelete] = useState(null);
     const [deleting, setDeleting] = useState(false);
     const [closing, setClosing] = useState(null);   // { client, decision }
+    const [aifPick, setAifPick] = useState(null);   // Transfer to AIF: { emails, save, ready }
     const [closeBusy, setCloseBusy] = useState(false);
 
     // Share access
@@ -293,7 +295,8 @@ export default function Prospects() {
         if (!closing) return;
         setCloseBusy(true);
         try {
-            const res = await closeProspectiveClient(closing.client.id, closing.decision);
+            const aif = closing.decision === 'transfer_aif' && aifPick ? { aif_emails: aifPick.emails, save_aif_emails: aifPick.save } : undefined;
+            const res = await closeProspectiveClient(closing.client.id, closing.decision, null, aif);
             const parts = [CLOSE_ACTIONS[closing.decision].done(closing.client.name), aifEmailNote(res.data)].filter(Boolean);
             toast.success(parts.join(' '), 8000);
             setClosing(null); refreshAll();
@@ -549,7 +552,9 @@ export default function Prospects() {
                 variant={CLOSE_ACTIONS[closing?.decision]?.variant || 'default'}
                 confirmText={CLOSE_ACTIONS[closing?.decision]?.confirmText}
                 title={CLOSE_ACTIONS[closing?.decision]?.title}
-                description={<><b>{closing?.client?.name}</b> {CLOSE_ACTIONS[closing?.decision]?.body}</>} />
+                confirmDisabled={closing?.decision === 'transfer_aif' && !aifPick?.ready}
+                description={<><b>{closing?.client?.name}</b> {CLOSE_ACTIONS[closing?.decision]?.body}
+                    {closing?.decision === 'transfer_aif' && <AifRecipients onChange={setAifPick} />}</>} />
         </div>
     );
 }
