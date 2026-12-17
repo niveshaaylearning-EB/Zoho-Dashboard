@@ -72,6 +72,16 @@ export const getPartnerTransferred = (params) => api.get('/partner/transferred',
 export const assignPartnerLead = (rowId, email) => api.post(`/partner/received/${rowId}/assign`, { email });
 export const retryPartnerTransfer = (rowId) => api.post(`/partner/transferred/${rowId}/retry`);
 
+// ---- website leads (Zoho Forms submissions) ----
+export const getWebsiteLeadsSummary = () => api.get('/website-leads/summary');
+export const getWebsiteLeads = (params) => api.get('/website-leads', { params });
+export const getWebsiteLeadForms = () => api.get('/website-leads/forms');
+export const getWebsiteLead = (id) => api.get(`/website-leads/${id}`);
+export const getWebsiteLeadsAnalytics = (days) => api.get('/website-leads/analytics', { params: { days } });
+export const assignWebsiteLead = (id, body) => api.post(`/website-leads/${id}/assign`, body);
+export const ignoreWebsiteLead = (id) => api.post(`/website-leads/${id}/ignore`);
+export const restoreWebsiteLead = (id) => api.post(`/website-leads/${id}/restore`);
+
 // ---- follow-up reminder numbers (WhatsApp via the Evolution API) ----
 export const getReminderNumbers = () => api.get('/reminders/numbers');
 export const addReminderNumber = (phone, label) => api.post('/reminders/numbers', { phone, label: label || null });
@@ -115,6 +125,7 @@ const download = async (path, params, fallbackName) => {
 export const exportProspects = (params) => download('/prospects/export', params, 'Niveshaay-CRM-Leads.xlsx');
 export const exportMeetings = (params) => download('/meetings/export', params, 'Niveshaay-CRM-Meetings.xlsx');
 export const exportAnalytics = (months) => download('/analytics/export', { months }, 'Niveshaay-CRM-Analytics.xlsx');
+export const exportWebsiteLeads = (params) => download('/website-leads/export', params, 'Niveshaay-CRM-Website-Leads.xlsx');
 export const exportLead = (clientId) => download(`/prospects/${clientId}/export`, undefined, 'Niveshaay-CRM-Lead.xlsx');
 // The morning plan (today's follow-ups, overdue ones, investments due this week) as the PDF the 9 AM WhatsApp carries.
 export const downloadDailyPlan = () => download('/reminders/daily-plan.pdf', undefined, 'Niveshaay-plan.pdf');

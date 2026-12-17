@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
-import { ArrowRightLeft, BadgeCheck, BarChart3, Inbox, MapPin, UserX, Users } from 'lucide-react';
-import { currentUser, displayName, getPartnerConfig, getProspectiveSummary, isAdmin } from '../services/api';
+import { ArrowRightLeft, BadgeCheck, BarChart3, Globe, Inbox, MapPin, UserX, Users } from 'lucide-react';
+import { currentUser, displayName, getPartnerConfig, getProspectiveSummary, getWebsiteLeadsSummary, isAdmin } from '../services/api';
 import { Avatar } from './LeadBadges';
 import { cn } from '../lib/utils';
 
@@ -17,6 +17,7 @@ const NAV = [
     { to: '/not-interested', label: 'Not Interested', Icon: UserX },
     { to: '/transferred-aif', label: 'Transferred to AIF', Icon: ArrowRightLeft },
     { to: '/from-aif', label: 'From AIF', Icon: Inbox, badge: 'aif_unassigned', badgeTitle: 'leads from AIF to assign' },
+    { to: '/website-leads', label: 'Website Leads', Icon: Globe, badge: 'web_new', badgeTitle: 'new website enquiries to assign' },
     { to: '/analytics', label: 'Analytics', Icon: BarChart3 },
 ];
 
@@ -26,11 +27,12 @@ export default function Layout() {
 
     useEffect(() => {
         let alive = true;
-        // The From AIF badge (admin only): leads the AIF team sent that still need an RM.
+        // The From AIF and Website Leads badges (admin only): what still needs an RM.
         const load = () => Promise.all([
             getProspectiveSummary().then((r) => r.data).catch(() => null),
             isAdmin(user) ? getPartnerConfig().then((r) => r.data?.unassigned || 0).catch(() => 0) : Promise.resolve(0),
-        ]).then(([s, aif]) => { if (alive && s) setSummary({ ...s, aif_unassigned: aif }); });
+            isAdmin(user) ? getWebsiteLeadsSummary().then((r) => r.data?.new || 0).catch(() => 0) : Promise.resolve(0),
+        ]).then(([s, aif, web]) => { if (alive && s) setSummary({ ...s, aif_unassigned: aif, web_new: web }); });
         load();
         const t = setInterval(load, 120000);
         window.addEventListener('crm:refresh', load);

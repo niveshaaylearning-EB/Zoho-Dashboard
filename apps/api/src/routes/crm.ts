@@ -22,8 +22,9 @@ export const crmRouter = Router();
 // The CRM's own login, its WhatsApp webhook (token-based, for a public address) and the team sync
 // (this API only) are never reachable from a browser. Checked against the path as the engine will
 // decode it (lib/enginePath.ts), so "%69nternal" can't walk round it.
-// The AIF CRM's lead drop and ping come in only through /api/partner (routes/partner.ts), never from here.
-const BLOCKED_API = [/^\/auth\/(send-otp|verify-otp)(\/|$)/i, /^\/webhooks(\/|$)/i, /^\/internal(\/|$)/i, /^\/partner\/(leads|ping)(\/|$)/i];
+// The AIF CRM's lead drop and ping come in only through /api/partner (routes/partner.ts), and website form
+// submissions only through /api/webhooks/zoho-forms (routes/zohoForms.ts), never from here.
+const BLOCKED_API = [/^\/auth\/(send-otp|verify-otp)(\/|$)/i, /^\/webhooks(\/|$)/i, /^\/internal(\/|$)/i, /^\/partner\/(leads|ping)(\/|$)/i, /^\/website-leads\/intake(\/|$)/i];
 
 const PASS_REQUEST = ["content-type", "content-length", "accept", "accept-encoding"];
 const PASS_RESPONSE = ["content-type", "content-length", "content-encoding", "content-disposition", "cache-control", "etag", "last-modified", "vary"];

@@ -16,6 +16,7 @@ import { internalRouter } from "./routes/internal.js";
 import { distributorRouter } from "./routes/distributor.js";
 import { crmRouter } from "./routes/crm.js";
 import { partnerRouter } from "./routes/partner.js";
+import { zohoFormsRouter } from "./routes/zohoForms.js";
 import { framedSignIn, jobsRouter, requireJobsOwner } from "./routes/jobs.js";
 import { dataImportRouter } from "./routes/dataImport.js";
 import { expoRouter } from "./routes/expo.js";
@@ -42,6 +43,9 @@ export function createApp() {
   // The AIF link: the AIF team's CRM hands leads to our CRM section here. No sign-in; the shared key,
   // a size cap and rate limits instead, and only two exact paths (routes/partner.ts).
   app.use("/api/partner", partnerRouter);
+  // Website form submissions from Zoho Forms -> the CRM's Website Leads page. No sign-in; a secret
+  // key, a size cap and rate limits instead (routes/zohoForms.ts).
+  app.use("/api/webhooks/zoho-forms", zohoFormsRouter);
   // Jobs: PRIVATE TO ONE PERSON (config/jobsOwner.ts) — not a section, never grantable; anyone
   // but the owner (other admins included) gets 404. Then streamed to its engine.
   app.use("/jobs-app", framedSignIn, requireAuth, requireJobsOwner, jobsRouter);

@@ -7,8 +7,12 @@
   * conversions: a lead is converted on its first 'Subscribed' (Confirmed) follow-up; the time to
     convert is that date minus the lead's created_at, in days (average, median, fastest, slowest);
   * breakdowns by temperature, type, basket, current status, handler and source;
-  * what is coming up: meetings in the next 7 days.
+  * what is coming up: meetings in the next 7 days;
+  * where leads come from, tracked end to end: every source (added in the CRM, upload, WhatsApp, the AIF
+    team, website forms) with its open / confirmed / conversion; website form submissions per month and per
+    form; the AIF link both ways.
 """
+import logging
 from datetime import date, datetime, timedelta
 from statistics import median
 from typing import Optional
@@ -17,15 +21,19 @@ from fastapi import APIRouter, Depends, Query
 from sqlmodel import Session, text
 
 import handlers
+import partner
+import website_leads
 from auth_utils import get_current_user
 from database import get_session
 from exports import STATUS_LABEL, Col, Sheet, build_workbook, stamp, xlsx_response
 from prospect_db import T_CLIENTS, T_JOURNEY, accessible_owner_emails, ensure_prospect_tables, latest_status_expr
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/analytics", tags=["analytics"], dependencies=[Depends(get_current_user)])
 
 STATUS_EXPR = latest_status_expr("c")
-SOURCE_LABEL = {"portal": "Added in the CRM", "upload": "Excel / CSV upload", "whatsapp": "WhatsApp"}
+SOURCE_LABEL = {"portal": "Added in the CRM", "upload": "Excel / CSV upload", "whatsapp": "WhatsApp", "partner": "From AIF team",
+                "website": "Website forms"}
 
 
 def _month_start(d: date) -> date:
@@ -154,10 +162,13 @@ def summary(session: Session = Depends(get_session), user: dict = Depends(get_cu
           AND COALESCE(latest.follow_up_status, '') NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF')
     """), params={**params, "d0": today, "d7": today + timedelta(days=7)}).one()
 
+    tracking = _tracking(session, user, scope, params, series, _add_months(this_month, -(months - 1)))
+
     return {
         "as_of": str(today),
         "months": months,
         "series": series,
+        "tracking": tracking,
         "headline": {
             "total_leads": total, "open_leads": open_leads, "confirmed": confirmed, "not_interested": not_interested,
             "this_month": cur, "last_month": prev, "mom_growth_pct": _pct(cur, prev),
@@ -183,6 +194,82 @@ def summary(session: Session = Depends(get_session), user: dict = Depends(get_cu
         },
         "upcoming_7_days": {"meetings": int(upcoming[0] or 0), "in_person": int(upcoming[1] or 0)},
     }
+
+
+def _tracking(session: Session, user: dict, scope: str, params: dict, series: list, period_start: date) -> dict:
+    """Where leads come from, end to end. Adds web_submissions / web_leads to each month of the series."""
+    src_rows = session.exec(text(f"""
+        SELECT COALESCE(NULLIF(TRIM(c.source), ''), 'portal'), COUNT(*),
+               COUNT(*) FILTER (WHERE COALESCE({STATUS_EXPR}, '') NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF')),
+               COUNT(*) FILTER (WHERE COALESCE({STATUS_EXPR}, '') = 'Subscribed'),
+               COUNT(*) FILTER (WHERE COALESCE({STATUS_EXPR}, '') = 'Not Interested'),
+               COUNT(*) FILTER (WHERE COALESCE({STATUS_EXPR}, '') = 'Transferred to AIF'),
+               COUNT(*) FILTER (WHERE c.created_at >= :p0)
+        FROM {T_CLIENTS} c WHERE {scope} GROUP BY 1 ORDER BY 2 DESC
+    """), params={**params, "p0": period_start}).all()
+    sources = [{"source": r[0], "label": SOURCE_LABEL.get(r[0], r[0]), "leads": int(r[1]), "open": int(r[2]), "confirmed": int(r[3]),
+                "not_interested": int(r[4]), "transferred_aif": int(r[5]), "in_period": int(r[6]),
+                "conversion_pct": round(int(r[3]) / int(r[1]) * 100.0, 1) if r[1] else 0.0} for r in src_rows]
+
+    out = {"sources": sources, "website": None, "aif": None}
+    # Website forms: admin sees every submission, others the ones that became leads they can see.
+    try:
+        website_leads.ensure_table(session)
+        if website_leads.table_ready:
+            owners = accessible_owner_emails(session, user)
+            wscope, wp = ("TRUE", {}) if owners is None else \
+                ("w.client_id IS NOT NULL AND LOWER(COALESCE(c.owner_email, '')) = ANY(:owners)", {"owners": owners})
+            wbase = f"FROM {website_leads.T_WEB} w LEFT JOIN {T_CLIENTS} c ON c.id = w.client_id WHERE {wscope}"
+            monthly = {r[0]: (int(r[1]), int(r[2])) for r in session.exec(text(f"""
+                SELECT to_char(date_trunc('month', w.received_at), 'YYYY-MM'), COUNT(*), COUNT(*) FILTER (WHERE w.client_id IS NOT NULL)
+                {wbase} AND w.received_at >= :p0 GROUP BY 1
+            """), params={**wp, "p0": period_start}).all()}
+            for m in series:
+                m["web_submissions"], m["web_leads"] = monthly.get(m["month"], (0, 0))
+            t = session.exec(text(f"""
+                SELECT COUNT(*), COUNT(*) FILTER (WHERE w.status = 'new'), COUNT(*) FILTER (WHERE w.status IN ('assigned', 'merged')),
+                       COUNT(*) FILTER (WHERE w.status = 'ignored'),
+                       COUNT(*) FILTER (WHERE w.client_id IS NOT NULL AND COALESCE({STATUS_EXPR}, '') = 'Subscribed')
+                {wbase} AND w.received_at >= :p0
+            """), params={**wp, "p0": period_start}).one()
+            forms = session.exec(text(f"""
+                SELECT MAX(w.form_name), COUNT(*), COUNT(*) FILTER (WHERE w.status IN ('assigned', 'merged')),
+                       COUNT(*) FILTER (WHERE w.client_id IS NOT NULL AND COALESCE({STATUS_EXPR}, '') = 'Subscribed')
+                {wbase} AND w.received_at >= :p0 GROUP BY w.form_id ORDER BY 2 DESC LIMIT 10
+            """), params={**wp, "p0": period_start}).all()
+            campaigns = session.exec(text(f"""
+                SELECT COALESCE(NULLIF(TRIM(w.utm_source), ''), '(none)'), COUNT(*) {wbase} AND w.received_at >= :p0
+                GROUP BY 1 ORDER BY 2 DESC LIMIT 8
+            """), params={**wp, "p0": period_start}).all()
+            submissions, became = int(t[0] or 0), int(t[2] or 0)
+            out["website"] = {
+                "submissions": submissions, "new": int(t[1] or 0), "became_leads": became, "ignored": int(t[3] or 0),
+                "confirmed": int(t[4] or 0), "lead_rate_pct": round(became / submissions * 100.0, 1) if submissions else 0.0,
+                "forms": [{"label": r[0], "submissions": int(r[1]), "leads": int(r[2]), "confirmed": int(r[3])} for r in forms],
+                "utm_source": [{"label": r[0], "count": int(r[1])} for r in campaigns],
+            }
+    except Exception:
+        session.rollback()
+        logger.exception("Website form tracking for analytics failed")
+    # The AIF link, both ways (leads in the caller's view).
+    try:
+        partner.ensure_table(session)
+        if partner.table_ready:
+            a = session.exec(text(f"""
+                SELECT COUNT(*) FILTER (WHERE p.direction = 'out'),
+                       COUNT(*) FILTER (WHERE p.direction = 'out' AND p.sync_status = 'sent'),
+                       COUNT(*) FILTER (WHERE p.direction = 'in'),
+                       COUNT(*) FILTER (WHERE p.direction = 'in' AND COALESCE(c.owner_email, '') <> ''),
+                       COUNT(*) FILTER (WHERE p.direction = 'in' AND COALESCE({STATUS_EXPR}, '') = 'Subscribed')
+                FROM {partner.T_PARTNER} p JOIN {T_CLIENTS} c ON c.id = p.client_id
+                WHERE {scope} AND p.created_at >= :p0
+            """), params={**params, "p0": period_start}).one()
+            out["aif"] = {"sent": int(a[0] or 0), "delivered": int(a[1] or 0), "received": int(a[2] or 0),
+                          "received_assigned": int(a[3] or 0), "received_confirmed": int(a[4] or 0)}
+    except Exception:
+        session.rollback()
+        logger.exception("AIF link tracking for analytics failed")
+    return out
 
 
 @router.get("/export")
@@ -230,7 +317,19 @@ def export_analytics(session: Session = Depends(get_session), user: dict = Depen
         Col("Handled by", "label", 24), Col("Leads", "count", 10, "int"), Col("Confirmed", "confirmed", 11, "int"),
         Col("Conversion", "conversion", 12, "pct", get=lambda r: round(r["confirmed"] / r["count"] * 100.0, 1) if r["count"] else 0.0),
     ])
+    sources = Sheet("Lead sources", data["tracking"]["sources"], [
+        Col("Source", "label", 24), Col("Leads", "leads", 10, "int"), Col(f"Added in the last {months} months", "in_period", 16, "int"),
+        Col("Open", "open", 10, "int"), Col("Confirmed", "confirmed", 11, "int"), Col("Not interested", "not_interested", 14, "int"),
+        Col("Transferred to AIF", "transferred_aif", 17, "int"), Col("Conversion", "conversion_pct", 12, "pct"),
+    ])
+    parts = [summary_sheet, monthly, breakdowns, rms, sources]
+    web = data["tracking"].get("website")
+    if web:
+        parts.append(Sheet("Website forms", web["forms"], [
+            Col("Form", "label", 30), Col("Submissions", "submissions", 13, "int"), Col("Became leads", "leads", 13, "int"),
+            Col("Confirmed", "confirmed", 11, "int"),
+        ]))
     info = [("Exported on", datetime.now()), ("Exported by", handlers.name_for_user(user["email_id"], user.get("name"))),
             ("Period", f"Last {months} months"), ("As of", data["as_of"])]
-    return xlsx_response(build_workbook([summary_sheet, monthly, breakdowns, rms], info),
+    return xlsx_response(build_workbook(parts, info),
                          f"Niveshaay-CRM-Analytics-{months}-months-{stamp()}.xlsx")

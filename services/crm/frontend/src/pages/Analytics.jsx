@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Link } from 'react-router-dom';
 import { ArrowDownRight, ArrowUpRight, CalendarCheck, Clock, Download, Flame, Minus, Trophy, Users } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Skeleton } from '../components/ui/skeleton';
@@ -66,6 +67,85 @@ const Bars = ({ items, colorFor }) => {
         </div>
     );
 };
+
+const SOURCE_LABEL = { portal: 'Added in the CRM', upload: 'Excel / CSV upload', whatsapp: 'WhatsApp', partner: 'From AIF team', website: 'Website forms' };
+
+// Lead tracking across the whole CRM: every source end to end, the website forms and the AIF link.
+function Tracking({ t, series, months }) {
+    const web = t.website, aif = t.aif;
+    return (
+        <>
+            <div className="pt-2">
+                <h3 className="text-lg font-semibold tracking-tight">Lead tracking</h3>
+                <p className="text-sm text-slate-500">Where every lead came from and how each source converts. "Last {months} months" counts leads added in that time; the rest is all time.</p>
+            </div>
+            <Panel title="Lead sources">
+                <div className="overflow-x-auto">
+                    <table className="w-full min-w-[640px] text-sm">
+                        <thead><tr className="text-left text-[11px] uppercase tracking-wider text-muted-foreground">
+                            <th className="py-1.5">Source</th><th className="py-1.5 text-right">Leads</th><th className="py-1.5 text-right">Last {months} months</th>
+                            <th className="py-1.5 text-right">Open</th><th className="py-1.5 text-right">Confirmed</th><th className="py-1.5 text-right">Not interested</th>
+                            <th className="py-1.5 text-right">To AIF</th><th className="py-1.5 text-right">Conversion</th>
+                        </tr></thead>
+                        <tbody>
+                            {t.sources.map((r) => (
+                                <tr key={r.source} className="border-t border-slate-100 dark:border-slate-800">
+                                    <td className="py-1.5">{SOURCE_LABEL[r.source] || r.label}</td><td className="py-1.5 text-right font-medium">{r.leads}</td>
+                                    <td className="py-1.5 text-right">{r.in_period}</td><td className="py-1.5 text-right">{r.open}</td><td className="py-1.5 text-right">{r.confirmed}</td>
+                                    <td className="py-1.5 text-right">{r.not_interested}</td><td className="py-1.5 text-right">{r.transferred_aif}</td>
+                                    <td className="py-1.5 text-right text-muted-foreground">{r.conversion_pct}%</td>
+                                </tr>
+                            ))}
+                            {t.sources.length === 0 && <tr><td colSpan={8} className="py-3 text-center text-xs text-muted-foreground">No data yet.</td></tr>}
+                        </tbody>
+                    </table>
+                </div>
+            </Panel>
+            <div className="grid gap-3 lg:grid-cols-3">
+                {web && (
+                    <Panel title={`Website forms, last ${months} months`} className="lg:col-span-2">
+                        <div className="mb-3 flex flex-wrap gap-x-6 gap-y-1 text-sm">
+                            <span><b className="tabular-nums">{web.submissions}</b> <span className="text-slate-500">submissions</span></span>
+                            <span><b className="tabular-nums">{web.became_leads}</b> <span className="text-slate-500">became leads ({web.lead_rate_pct}%)</span></span>
+                            <span><b className="tabular-nums">{web.confirmed}</b> <span className="text-slate-500">confirmed</span></span>
+                            <span><b className="tabular-nums">{web.new}</b> <span className="text-slate-500">waiting</span></span>
+                            <Link to="/website-leads" className="ml-auto text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-300">Open Website Leads →</Link>
+                        </div>
+                        <div className="grid gap-4 md:grid-cols-2">
+                            <div className="h-48">
+                                <ResponsiveContainer width="100%" height="100%">
+                                    <BarChart data={series} margin={{ top: 5, right: 5, left: -20, bottom: 0 }}>
+                                        <CartesianGrid strokeDasharray="3 3" stroke="#E2D5B2" vertical={false} />
+                                        <XAxis dataKey="label" tick={{ fontSize: 9 }} interval={months > 12 ? 3 : 1} />
+                                        <YAxis tick={{ fontSize: 10 }} allowDecimals={false} width={36} />
+                                        <Tooltip formatter={(v, n) => [v, n === 'web_submissions' ? 'Submissions' : 'Became leads']} />
+                                        <Bar dataKey="web_submissions" fill="#AC4D3B" radius={[3, 3, 0, 0]} />
+                                        <Bar dataKey="web_leads" fill="#456233" radius={[3, 3, 0, 0]} />
+                                    </BarChart>
+                                </ResponsiveContainer>
+                            </div>
+                            <div className="space-y-3">
+                                <div><div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-slate-500">By form</div><Bars items={web.forms.map((f) => ({ label: f.label, count: f.submissions }))} /></div>
+                                <div><div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-slate-500">By UTM source</div><Bars items={web.utm_source} /></div>
+                            </div>
+                        </div>
+                    </Panel>
+                )}
+                {aif && (
+                    <Panel title={`AIF link, last ${months} months`}>
+                        <div className="space-y-2 text-sm">
+                            {[['Transferred to AIF', aif.sent], ['…delivered to their dashboard', aif.delivered], ['Received from AIF', aif.received],
+                              ['…assigned to an RM', aif.received_assigned], ['…confirmed', aif.received_confirmed]].map(([k, v]) => (
+                                <div key={k} className="flex items-center justify-between border-b border-slate-100 pb-1.5 dark:border-slate-800"><span className="text-slate-600 dark:text-slate-300">{k}</span><b className="tabular-nums">{v}</b></div>
+                            ))}
+                            <Link to="/from-aif" className="inline-block pt-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-300">Open From AIF →</Link>
+                        </div>
+                    </Panel>
+                )}
+            </div>
+        </>
+    );
+}
 
 export default function Analytics() {
     useTitle('Analytics');
@@ -190,8 +270,10 @@ export default function Analytics() {
                                 </tbody>
                             </table>
                         </Panel>
-                        <Panel title="Where leads come from"><Bars items={bd.source.map((s) => ({ ...s, label: { portal: 'Added in the CRM', upload: 'Excel / CSV upload', whatsapp: 'WhatsApp' }[s.label] || s.label }))} /></Panel>
+                        <Panel title="Where leads come from"><Bars items={bd.source.map((s) => ({ ...s, label: SOURCE_LABEL[s.label] || s.label }))} /></Panel>
                     </div>
+
+                    {data.tracking && <Tracking t={data.tracking} series={data.series} months={months} />}
                     <p className="text-[11px] text-muted-foreground">As of {data.as_of}. Growth compares new leads by the date they were added; conversion time runs from that date to the first Confirmed follow-up. Admins see every lead, others their own and shared leads.</p>
                 </>
             )}

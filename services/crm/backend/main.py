@@ -25,9 +25,11 @@ import handlers  # noqa: E402
 import hub_bridge  # noqa: E402
 import lead_intake  # noqa: E402
 import partner  # noqa: E402
+import website_leads  # noqa: E402
 import reminders  # noqa: E402
 from routers import analytics, auth, journey, meetings, prospects, webhooks  # noqa: E402
 from routers import partner as partner_router  # noqa: E402
+from routers import website_leads as website_leads_router  # noqa: E402
 from routers import reminders as reminders_router  # noqa: E402
 
 logging.basicConfig(level=logging.INFO)
@@ -53,6 +55,7 @@ def startup() -> None:
             reminders.ensure_reminder_tables(session)
             lead_intake.ensure_intake_table(session)
             partner.ensure_table(session)
+            website_leads.ensure_table(session)
             fixed = handlers.normalize_existing(session)
             if fixed:
                 logger.info("Handled By: %s lead(s) moved to the canonical handler name", fixed)
@@ -78,4 +81,5 @@ app.include_router(reminders_router.router)
 app.include_router(webhooks.router)          # /api/intake/status (signed-in)
 app.include_router(webhooks.webhook_router)  # /api/webhooks/evolution (token)
 app.include_router(partner_router.router)   # /api/partner/* (From AIF page; /leads + /ping with X-Partner-Key)
+app.include_router(website_leads_router.router)  # /api/website-leads/* (Website Leads page; /intake via the Zoho Forms webhook)
 app.include_router(hub_bridge.router)        # /api/internal/team (the Niveshaay dashboard only)
