@@ -296,7 +296,7 @@ export default function Prospects() {
         setCloseBusy(true);
         try {
             const aif = closing.decision === 'transfer_aif' && aifPick ? { aif_emails: aifPick.emails, save_aif_emails: aifPick.save } : undefined;
-            const res = await closeProspectiveClient(closing.client.id, closing.decision, null, aif);
+            const res = await closeProspectiveClient(closing.client.id, closing.decision, closing.decision === 'transfer_aif' ? aifPick?.reason : null, aif);
             const parts = [CLOSE_ACTIONS[closing.decision].done(closing.client.name), aifEmailNote(res.data)].filter(Boolean);
             toast.success(parts.join(' '), 8000);
             setClosing(null); refreshAll();

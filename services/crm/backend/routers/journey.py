@@ -23,6 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlmodel import Session, text
 
+import aif_transfer_email
 import crm_settings
 import handlers
 import messages
@@ -95,7 +96,7 @@ class JourneyEntryCreate(BaseModel):
 
 class CloseBody(BaseModel):
     decision: str                                 # 'confirm' | 'not_interested' | 'transfer_aif' | 'revive'
-    note: Optional[str] = None
+    note: Optional[str] = Field(default=None, max_length=2000)   # the AIF link accepts up to 2000 characters
     # Transfer to AIF only: who gets the e-mail this time (default: the saved list), and (admin) save it as the list.
     aif_emails: Optional[List[str]] = Field(default=None, max_length=50)
     save_aif_emails: bool = False
@@ -369,47 +370,33 @@ def aif_team_emails() -> list:
     return crm_settings.emails("aif_transfer_emails")
 
 
-def _email_aif_team(session: Session, client: dict, user: dict, who: str, note: str, to: Optional[list] = None) -> str:
-    """Mail the AIF team the lead's details and its recent journey; the RM is copied and is the reply-to.
+def _email_aif_team(session: Session, client: dict, user: dict, who: str, reason: str, to: Optional[list] = None,
+                    skip_entry: Optional[int] = None) -> str:
+    """Mail the AIF team the lead's details and its recent journey (aif_transfer_email.py: branded HTML with a
+    plain-text copy); the RM is copied and is the reply-to.
+    reason: what was typed in the Transfer to AIF box ('' = none, no Reason block).
     to: the addresses picked in the Transfer to AIF box (default: the saved list).
+    skip_entry: the journey entry the transfer itself just added (left out of the history).
     Returns 'sent' or why it was not sent (the transfer itself is already recorded)."""
     to = to if to is not None else aif_team_emails()
     if not to:
         return "not sent: no AIF team address (AIF_TEAM_EMAIL)"
     rows = session.exec(text(f"""
         SELECT created_at, follow_up_status, message, created_by FROM {T_JOURNEY}
-        WHERE client_id = :c ORDER BY created_at DESC, id DESC LIMIT 10
-    """), params={"c": client["id"]}).all()
-    place = ", ".join(x for x in (clean_text(client.get("city")), clean_text(client.get("state"))) if x)
-    lines = [
-        f"{who} has transferred this lead from the equity-basket CRM to the AIF team.",
-        "",
-        f"Name:            {client.get('name') or '—'}",
-        f"Phone:           {client.get('contact') or '—'}",
-        f"E-mail:          {clean_text(client.get('email')) or '—'}",
-        f"City / state:    {place or '—'}",
-        f"Lead type:       {client.get('lead_type') or '—'}",
-        f"Temperature:     {client.get('lead_temperature') or '—'}",
-        f"Baskets:         {client.get('category_interest') or '—'}",
-        f"Background:      {clean_text(client.get('professional_background')) or '—'}",
-        f"Handled by:      {client.get('handled_by') or '—'}",
-        "",
-        f"Why: {note}",
-        "",
-        "Recent history (newest first):",
-    ]
-    for at, status, message, by in rows:
-        when = at.strftime("%d %b %Y, %I:%M %p") if at else ""
-        lines.append(f"  • {when} — {status or 'Note'}{(': ' + message) if message else ''}{(' (' + by + ')') if by else ''}")
-    if not rows:
-        lines.append("  (none)")
-    lines += ["", f"Reply to this e-mail to reach {who} directly.", "", "— Niveshaay CRM"]
+        WHERE client_id = :c AND id <> :skip ORDER BY created_at DESC, id DESC LIMIT 10
+    """), params={"c": client["id"], "skip": skip_entry or 0}).all()
+    lead = dict(client)
+    for k in ("city", "state", "email", "professional_background"):
+        lead[k] = clean_text(lead.get(k))
+    subject, plain, html = aif_transfer_email.build(lead, who, user["email_id"], reason,
+                                                     [tuple(r) for r in rows])
     msg = EmailMessage()
-    msg["Subject"] = f"Lead transferred to AIF: {client.get('name') or 'lead'}"
+    msg["Subject"] = subject
     msg["To"] = ", ".join(to)
     msg["Cc"] = user["email_id"]
     msg["Reply-To"] = user["email_id"]
-    msg.set_content(chr(10).join(lines))
+    msg.set_content(plain)
+    msg.add_alternative(html, subtype="html")
     try:
         Mailer().send(msg, archive=False)
         return "sent"
@@ -462,7 +449,8 @@ def close_lead(client_id: int, body: CloseBody, session: Session = Depends(get_s
     result["status"] = status_val
     if status_val == TRANSFERRED_AIF:
         to = aif_to if aif_to is not None else aif_team_emails()
-        result["aif_email"] = _email_aif_team(session, dict(client), user, who, note, to)
+        result["aif_email"] = _email_aif_team(session, dict(client), user, who, (body.note or "").strip(), to,
+                                              skip_entry=result.get("id"))
         result["aif_email_to"] = to
         if aif_to is not None and body.save_aif_emails:
             try:

@@ -7,11 +7,13 @@ import { getAifEmails } from '../services/api';
 const EMAIL_RE = /^[^@\s,;<>"']+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 
 /**
- * Inside the "Transfer to AIF" box: who gets the e-mail with the lead's details.
- * The saved addresses are listed ticked; untick any, or add another (company addresses only) for this transfer.
- * An admin can also save the picked addresses as the list for future transfers.
- * Reports { emails, save, ready } through onChange.
+ * Inside the "Transfer to AIF" box: an optional reason for the AIF team, and who gets the e-mail with the
+ * lead's details. The saved addresses are listed ticked; untick any, or add another (company addresses only)
+ * for this transfer. An admin can also save the picked addresses as the list for future transfers.
+ * Reports { reason, emails, save, ready } through onChange.
  */
+const REASON_MAX = 1000;
+
 export default function AifRecipients({ onChange }) {
     const [info, setInfo] = useState(null);      // { emails, domain, max, can_save }
     const [loadErr, setLoadErr] = useState('');
@@ -20,6 +22,7 @@ export default function AifRecipients({ onChange }) {
     const [typed, setTyped] = useState('');
     const [typedErr, setTypedErr] = useState('');
     const [save, setSave] = useState(false);
+    const [reason, setReason] = useState('');
 
     useEffect(() => {
         let alive = true;
@@ -33,8 +36,8 @@ export default function AifRecipients({ onChange }) {
     const differs = picked.length !== saved.length || picked.some((e) => !saved.includes(e));
 
     useEffect(() => {
-        onChange && onChange({ emails: picked, save: !!(save && differs && info?.can_save), ready: !!info && picked.length > 0 });
-    }, [picked, save, differs, info]); // eslint-disable-line react-hooks/exhaustive-deps
+        onChange && onChange({ reason: reason.trim(), emails: picked, save: !!(save && differs && info?.can_save), ready: !!info && picked.length > 0 });
+    }, [reason, picked, save, differs, info]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const toggle = (e) => setPicked((p) => (p.includes(e) ? p.filter((x) => x !== e) : [...p, e]));
 
@@ -55,7 +58,14 @@ export default function AifRecipients({ onChange }) {
 
     return (
         <div className="mt-3 space-y-2 rounded-xl border border-slate-200 p-3 text-left dark:border-slate-800">
-            <p className="text-xs font-bold uppercase tracking-wider text-slate-500">E-mail the lead's details to</p>
+            <label htmlFor="aif-reason" className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+                Reason for the AIF team <span className="font-medium normal-case tracking-normal text-slate-400">(optional)</span>
+            </label>
+            <textarea id="aif-reason" rows={3} value={reason} maxLength={REASON_MAX} onChange={(ev) => setReason(ev.target.value)}
+                placeholder="e.g. Wants to invest ₹1 crore+, AIF suits better"
+                className="w-full resize-y rounded-md border border-slate-300 bg-transparent px-2.5 py-1.5 text-[13px] text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 dark:border-slate-700 dark:text-slate-200" />
+            {reason.length > REASON_MAX - 100 && <p className="text-[11px] text-slate-400">{REASON_MAX - reason.length} characters left</p>}
+            <p className="pt-1 text-xs font-bold uppercase tracking-wider text-slate-500">E-mail the lead's details to</p>
             <div className="space-y-1.5">
                 {options.map((e) => (
                     <div key={e} className="flex items-center gap-2 text-[13px] text-slate-700 dark:text-slate-200">

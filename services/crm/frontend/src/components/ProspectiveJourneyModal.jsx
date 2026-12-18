@@ -296,7 +296,7 @@ export default function ProspectiveJourneyModal({ client, currentUser, onClose, 
         setBusy(true); setErr(''); setNotice('');
         try {
             const aif = closing === 'transfer_aif' && aifPick ? { aif_emails: aifPick.emails, save_aif_emails: aifPick.save } : undefined;
-            const res = await closeProspectiveClient(client.id, closing, null, aif);
+            const res = await closeProspectiveClient(client.id, closing, closing === 'transfer_aif' ? aifPick?.reason : null, aif);
             setNotice([CLOSE_ACTIONS[closing].done(c.name), aifEmailNote(res.data)].filter(Boolean).join(' '));
             setClosing(null); await load(); onChanged && onChanged();
         } catch (e) { setErr(e.response?.data?.detail || 'Failed.'); }
