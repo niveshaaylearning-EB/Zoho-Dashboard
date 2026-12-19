@@ -88,6 +88,11 @@ export const getWebsiteLeadsAnalytics = (days) => api.get('/website-leads/analyt
 export const assignWebsiteLead = (id, body) => api.post(`/website-leads/${id}/assign`, body);
 export const ignoreWebsiteLead = (id) => api.post(`/website-leads/${id}/ignore`);
 export const restoreWebsiteLead = (id) => api.post(`/website-leads/${id}/restore`);
+// Past entries of one form from its Zoho Forms export (admin).
+export const importWebsiteLeads = (file, form, formName) => {
+    const fd = new FormData(); fd.append('file', file); fd.append('form', form); fd.append('form_name', formName);
+    return api.post('/website-leads/import', fd, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 300000 });
+};
 
 // ---- follow-up reminder numbers (WhatsApp via the Evolution API) ----
 export const getReminderNumbers = () => api.get('/reminders/numbers');

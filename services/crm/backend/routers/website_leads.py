@@ -9,14 +9,18 @@
     GET  /api/website-leads/{id}              one submission with every answer
     POST /api/website-leads/{id}/assign       admin: make it an RM's lead, or add it to the lead we already have
                                               (for now every new submission is assigned on arrival: access.AUTO_ASSIGN)
+    POST /api/website-leads/import            admin: past entries from a Zoho Forms export (Excel / CSV), one form per file
     POST /api/website-leads/{id}/ignore       admin: spam / test
     POST /api/website-leads/{id}/restore      admin: back to New
 """
+import csv
+import io
 import logging
+import re
 from datetime import date, datetime, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -480,6 +484,117 @@ def _set_status(session: Session, row_id: int, status: str, allowed_from: tuple)
     session.exec(text(f"UPDATE {T_WEB} SET status = :s, updated_at = NOW() WHERE id = :i"), params={"s": status, "i": row_id})
     session.commit()
     return {"status": status}
+
+
+# ----------------------------------------------------------------------------- import past entries (admin)
+IMPORT_MAX_BYTES = 5 * 1024 * 1024
+IMPORT_MAX_ROWS = 5000
+FORM_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,59}$")
+# Zoho's own columns in an export, about who added / edited the entry in Zoho (not the visitor): left out, so
+# e.g. "Added Email ID" is never taken for the visitor's e-mail.
+ZOHO_SYSTEM = {"addeduser", "addedemailid", "addedby", "modifiedtime", "modifieduser", "modifiedemailid", "modifiedby",
+               "taskowner", "approvalstatus", "approvedby", "approvedtime"}
+
+
+def _cell(v) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, datetime):
+        return v.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(v, date):
+        return v.isoformat()
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))                       # a phone number stored as a number: 9537407484.0 -> 9537407484
+    return str(v).strip()
+
+
+def _read_sheet(content: bytes, filename: str) -> list:
+    """[{header: text}] from a CSV or the first sheet of an .xlsx / .xls; headers kept as written."""
+    name = (filename or "").lower()
+    if name.endswith(".csv"):
+        rows = list(csv.reader(io.StringIO(content.decode("utf-8-sig", errors="replace"))))
+    elif name.endswith(".xls"):
+        import xlrd
+        book = xlrd.open_workbook(file_contents=content)
+        sheet = book.sheet_by_index(0)
+        rows = []
+        for i in range(sheet.nrows):
+            row = []
+            for j in range(sheet.ncols):
+                c = sheet.cell(i, j)
+                row.append(datetime(*xlrd.xldate_as_tuple(c.value, book.datemode)) if c.ctype == xlrd.XL_CELL_DATE else c.value)
+            rows.append(row)
+    elif name.endswith(".xlsx"):
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+        rows = [list(r) for r in wb.worksheets[0].iter_rows(values_only=True)]
+    else:
+        raise HTTPException(status_code=400, detail="Upload the Zoho Forms export as .xlsx, .xls or .csv")
+    rows = [r for r in rows if any(_cell(c) for c in r)]
+    if not rows:
+        return []
+    headers = [_cell(h) for h in rows[0]]
+    out = []
+    for r in rows[1:]:
+        d = {}
+        for h, v in zip(headers, list(r) + [None] * (len(headers) - len(r))):
+            val = _cell(v)
+            if h and val and h not in d and W._key(h) not in ZOHO_SYSTEM:
+                d[h] = val
+        if d:
+            out.append(d)
+    return out
+
+
+@router.post("/import")
+def import_entries(file: UploadFile = File(...), form: str = Form(..., max_length=60), form_name: str = Form(..., max_length=200),
+                   session: Session = Depends(get_session), user: dict = Depends(require_admin)):
+    """Past entries of one form from its Zoho Forms export. Each goes the same way as a live one (dated when it was
+    submitted, then assigned on arrival: access.AUTO_ASSIGN); entries we already hold are skipped."""
+    _ready(session)
+    form = (form or "").strip().lower()
+    form_name = (form_name or "").strip()
+    if not FORM_SLUG.match(form):
+        raise HTTPException(status_code=400, detail="Form id: lower-case letters, digits and dashes, e.g. book-a-call")
+    if not form_name:
+        raise HTTPException(status_code=400, detail="Give the form's name")
+    content = file.file.read(IMPORT_MAX_BYTES + 1)
+    if len(content) > IMPORT_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="The file is over 5 MB; export fewer entries at a time")
+    try:
+        rows = _read_sheet(content, file.filename or "")
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Reading a website-leads import failed")
+        raise HTTPException(status_code=400, detail="The file could not be read; upload the export as Zoho Forms gives it")
+    if not rows:
+        raise HTTPException(status_code=400, detail="The file has no entries")
+    if len(rows) > IMPORT_MAX_ROWS:
+        raise HTTPException(status_code=400, detail=f"At most {IMPORT_MAX_ROWS} entries per file")
+    result = {"rows": len(rows), "added": 0, "duplicates": 0, "assigned": 0, "merged": 0, "left_new": 0, "skipped": []}
+    for i, payload in enumerate(rows, start=2):           # row 1 is the header
+        try:
+            row_id, created = W.store(session, payload, form, form_name, imported=True)
+        except W.Invalid as ex:
+            session.rollback()
+            result["skipped"].append({"row": i, "reason": str(ex)})
+            continue
+        except Exception:
+            session.rollback()
+            logger.exception("Importing row %s failed", i)
+            result["skipped"].append({"row": i, "reason": "could not be saved"})
+            continue
+        if not created:
+            result["duplicates"] += 1
+            continue
+        result["added"] += 1
+        auto = _auto_assign(session, row_id)
+        result[auto if auto in ("assigned", "merged") else "left_new"] += 1
+    result["skipped"] = result["skipped"][:50]
+    logger.info("Website leads import (%s) by %s: %s", form, user.get("email_id"),
+                {k: v for k, v in result.items() if k != "skipped"})
+    return result
 
 
 @router.post("/{row_id}/ignore")

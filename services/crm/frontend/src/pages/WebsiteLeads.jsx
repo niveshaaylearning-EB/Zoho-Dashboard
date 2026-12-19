@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { AlertTriangle, BarChart3, Clock, Download, Eye, Globe, Hourglass, Inbox, ListChecks, Mail, Phone, RefreshCw, RotateCcw, Search, Target, UserPlus, Users, XCircle } from 'lucide-react';
+import { AlertTriangle, BarChart3, Clock, Download, Eye, FileUp, Globe, Hourglass, Inbox, ListChecks, Mail, Phone, RefreshCw, RotateCcw, Search, Target, UserPlus, Users, XCircle } from 'lucide-react';
 import ProspectiveJourneyModal from '../components/ProspectiveJourneyModal';
+import WebsiteImport from '../components/WebsiteImport';
 import { EmptyState, SegmentedTabs, TABLE, fmtDateTime, fmtPhone } from '../components/LeadBadges';
 import { Button } from '../components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../components/ui/dialog';
@@ -37,13 +38,15 @@ export default function WebsiteLeads() {
     const isAdmin = isAdminUser(user);
     const [tab, setTab] = useState('list');
     const [summary, setSummary] = useState(null);
+    const [importOpen, setImportOpen] = useState(false);
+    const [reloadKey, setReloadKey] = useState(0);   // bumped after an import: the list reloads
 
     useEffect(() => { getWebsiteLeadsSummary().then((r) => setSummary(r.data)).catch(() => {}); }, [tab]);
 
     return (
         <div className="space-y-4">
             <div className="flex flex-wrap items-end justify-between gap-3">
-                <div>
+                <div className="min-w-[280px] flex-1">
                     <h2 className="font-heading text-2xl font-bold tracking-tight">Website Leads</h2>
                     <p className="mt-0.5 text-sm text-slate-500">
                         Enquiries from the website's forms, the moment they are submitted.{' '}
@@ -51,23 +54,32 @@ export default function WebsiteLeads() {
                             : 'The ones assigned to you are listed here and on your Leads page.'}
                     </p>
                 </div>
-                <SegmentedTabs value={tab} onChange={setTab} options={[
-                    { value: 'list', label: `Submissions${summary?.new ? ` (${summary.new} new)` : ''}`, Icon: ListChecks },
-                    { value: 'analytics', label: 'Analytics', Icon: BarChart3 },
-                ]} />
+                <div className="flex items-center gap-2">
+                    {isAdmin && (
+                        <Button variant="outline" size="sm" onClick={() => setImportOpen(true)} className="h-9" title="Import past entries from a Zoho Forms export">
+                            <FileUp className="mr-1 h-4 w-4" />Import past entries
+                        </Button>
+                    )}
+                    <SegmentedTabs value={tab} onChange={setTab} options={[
+                        { value: 'list', label: `Submissions${summary?.new ? ` (${summary.new} new)` : ''}`, Icon: ListChecks },
+                        { value: 'analytics', label: 'Analytics', Icon: BarChart3 },
+                    ]} />
+                </div>
             </div>
+            {isAdmin && <WebsiteImport open={importOpen} onClose={() => setImportOpen(false)}
+                onDone={() => { setReloadKey((k) => k + 1); getWebsiteLeadsSummary().then((r) => setSummary(r.data)).catch(() => {}); }} />}
             {isAdmin && summary && !summary.enabled && (
                 <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-900/50 dark:bg-amber-900/20 dark:text-amber-200">
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                     <span>The Zoho Forms webhook is not switched on yet, so no submissions arrive. On the server set CRM_ENV_ZOHO_FORMS_WEBHOOK_SECRET (32+ characters) and use the same secret in each form's webhook.</span>
                 </div>
             )}
-            {tab === 'list' ? <Submissions isAdmin={isAdmin} user={user} /> : <WebAnalytics />}
+            {tab === 'list' ? <Submissions isAdmin={isAdmin} user={user} reloadKey={reloadKey} /> : <WebAnalytics key={reloadKey} />}
         </div>
     );
 }
 
-function Submissions({ isAdmin, user }) {
+function Submissions({ isAdmin, user, reloadKey }) {
     const toast = useToast();
     const [rows, setRows] = useState([]);
     const [total, setTotal] = useState(0);
@@ -106,6 +118,10 @@ function Submissions({ isAdmin, user }) {
     useEffect(() => { loadCounts(); }, [loadCounts]);
 
     const refresh = () => { load(); loadCounts(); window.dispatchEvent(new Event('crm:refresh')); };
+    useEffect(() => {   // after an import
+        if (!reloadKey) return;
+        refresh(); getWebsiteLeadForms().then((r) => setForms(r.data?.forms || [])).catch(() => {});
+    }, [reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
     const n = (k) => (counts ? ` (${counts[k]})` : '');
 
     const doExport = async () => {

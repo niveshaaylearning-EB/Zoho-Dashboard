@@ -103,6 +103,8 @@ def ensure_table(session: Session) -> None:
         session.exec(text(f"CREATE INDEX IF NOT EXISTS idx_wl_received ON {T_WEB} (received_at)"))
         session.exec(text(f"CREATE INDEX IF NOT EXISTS idx_wl_status ON {T_WEB} (status)"))
         session.exec(text(f"CREATE INDEX IF NOT EXISTS idx_wl_client ON {T_WEB} (client_id)"))
+        # Entries brought in from a Zoho Forms export (Import past entries) rather than the webhook.
+        session.exec(text(f"ALTER TABLE {T_WEB} ADD COLUMN IF NOT EXISTS imported_at TIMESTAMP"))
         session.commit()
         table_ready = True
     except Exception:
@@ -169,8 +171,8 @@ ALIASES = {
     "submitted_at": ("submissiondate", "submittedat", "submittedon", "submittedtime", "submissiontime", "addedtime", "createdtime",
                      "datesubmitted", "timestamp"),
     "name": ("name", "fullname", "yourname", "contactname", "clientname", "applicantname", "investorname", "customername"),
-    "first_name": ("firstname", "fname", "givenname"),
-    "last_name": ("lastname", "lname", "surname", "familyname"),
+    "first_name": ("firstname", "fname", "givenname", "namefirst"),
+    "last_name": ("lastname", "lname", "surname", "familyname", "namelast"),
     "email": ("email", "emailid", "emailaddress", "youremail", "mail", "emailaddr", "workemail"),
     "mobile": ("mobile", "mobilenumber", "mobileno", "phone", "phonenumber", "phoneno", "contactnumber", "contactno", "whatsapp",
                "whatsappnumber", "whatsappno", "cell", "cellphone", "telephone"),
@@ -291,13 +293,38 @@ def find_match(session: Session, mobile: Optional[str], email: Optional[str]) ->
     return row[0] if row else None
 
 
-def store(session: Session, payload: dict, form_hint: Optional[str], form_name_hint: Optional[str]) -> tuple:
-    """Save one submission. Returns (row id, created: bool); created is False for a duplicate."""
+def _seen_before(session: Session, rec: dict) -> Optional[int]:
+    """An imported entry we already hold (e.g. it also came through the webhook): same form, same submission
+    time to the second, and the same e-mail or phone."""
+    if not rec["submitted_at"] or not (rec["email"] or digits10(rec["mobile"])):
+        return None
+    conds, params = [], {"f": rec["form_id"], "t": rec["submitted_at"]}
+    if rec["email"]:
+        conds.append("LOWER(COALESCE(email, '')) = :e")
+        params["e"] = rec["email"]
+    if digits10(rec["mobile"]):
+        conds.append("RIGHT(REGEXP_REPLACE(COALESCE(mobile, ''), '[^0-9]', '', 'g'), 10) = :p")
+        params["p"] = digits10(rec["mobile"])
+    row = session.exec(text(f"""
+        SELECT id FROM {T_WEB} WHERE form_id = :f AND date_trunc('second', submitted_at) = date_trunc('second', CAST(:t AS TIMESTAMP))
+          AND ({' OR '.join(conds)}) LIMIT 1
+    """), params=params).first()
+    return row[0] if row else None
+
+
+def store(session: Session, payload: dict, form_hint: Optional[str], form_name_hint: Optional[str],
+          imported: bool = False) -> tuple:
+    """Save one submission. Returns (row id, created: bool); created is False for a duplicate.
+    imported: from a Zoho Forms export; dated when it was submitted, and skipped when we already hold it."""
     rec = normalize(payload, form_hint, form_name_hint)
     existing = session.exec(text(f"SELECT id FROM {T_WEB} WHERE form_id = :f AND submission_id = :s"),
                             params={"f": rec["form_id"], "s": rec["submission_id"]}).first()
     if existing:
         return existing[0], False
+    if imported:
+        seen = _seen_before(session, rec)
+        if seen:
+            return seen, False
     match = find_match(session, rec["mobile"], rec["email"])
     raw = json.dumps(payload, ensure_ascii=False, default=str)
     if len(raw) > 200_000:
@@ -306,13 +333,15 @@ def store(session: Session, payload: dict, form_hint: Optional[str], form_name_h
         row_id = session.exec(text(f"""
             INSERT INTO {T_WEB} (form_id, form_name, submission_id, submitted_at, submitted_at_raw, name, email, mobile, company, city,
                                  utm_source, utm_medium, utm_campaign, utm_term, utm_content, referrer, page_url, fields, raw,
-                                 match_client_id)
+                                 match_client_id, received_at, imported_at)
             VALUES (:form_id, :form_name, :submission_id, :submitted_at, :submitted_at_raw, :name, :email, :mobile, :company, :city,
                     :utm_source, :utm_medium, :utm_campaign, :utm_term, :utm_content, :referrer, :page_url,
-                    CAST(:fields AS JSON), CAST(:raw AS JSON), :match)
+                    CAST(:fields AS JSON), CAST(:raw AS JSON), :match,
+                    COALESCE(CAST(:recv AS TIMESTAMP), NOW()), CASE WHEN :imp THEN NOW() END)
             ON CONFLICT (form_id, submission_id) DO NOTHING
             RETURNING id
-        """), params={**rec, "fields": json.dumps(rec["fields"], ensure_ascii=False), "raw": raw, "match": match}).first()
+        """), params={**rec, "fields": json.dumps(rec["fields"], ensure_ascii=False), "raw": raw, "match": match,
+                      "recv": rec["submitted_at"] if imported else None, "imp": bool(imported)}).first()
         session.commit()
     except Exception:
         session.rollback()
