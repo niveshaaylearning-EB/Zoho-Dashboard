@@ -2,7 +2,8 @@
 
     GET  /api/partner/config                   the link's state (signed in)
     GET  /api/partner/received                 leads AIF sent (admin: all; an RM: the ones assigned to them)
-    POST /api/partner/received/{id}/assign     admin: give a received lead its RM
+    POST /api/partner/received/{id}/assign     admin: give a received lead its RM (for now each lead is assigned on
+                                               arrival to the CRM admin: access.AUTO_ASSIGN)
     GET  /api/partner/transferred              leads we transferred, with whether they reached AIF
     POST /api/partner/transferred/{id}/retry   admin: push an unsent transfer again now
     POST /api/partner/leads                    the AIF CRM posts a lead here (X-Partner-Key; no sign-in)
@@ -23,7 +24,7 @@ from sqlmodel import Session, text
 import handlers
 import hub_bridge
 import partner
-from access import team_users
+from access import auto_assignee, team_users
 from auth_utils import get_current_user, require_admin
 from database import engine, get_session
 from prospect_db import (T_CLIENTS, T_JOURNEY, accessible_owner_emails, clean_text, ensure_prospect_tables, latest_status_expr,
@@ -118,26 +119,35 @@ class AssignBody(BaseModel):
 @router.post("/received/{row_id}/assign")
 def assign(row_id: int, body: AssignBody, session: Session = Depends(get_session), user: dict = Depends(require_admin)):
     _ready(session)
+    return _assign_received(session, row_id, body.email, user["email_id"], user.get("name"))
+
+
+def _assign_received(session: Session, row_id: int, email: Optional[str], actor_email: Optional[str],
+                     actor_name: Optional[str]) -> dict:
+    """Give a received lead its RM. actor_email None = assigned on arrival (access.AUTO_ASSIGN). Commits."""
+    auto = actor_email is None
     row = session.exec(text(f"""
         SELECT p.client_id FROM {T_PARTNER} p JOIN {T_CLIENTS} c ON c.id = p.client_id WHERE p.id = :i AND p.direction = 'in'
     """), params={"i": row_id}).first()
     if not row:
         raise HTTPException(status_code=404, detail="Received lead not found")
-    email = (body.email or "").strip().lower()
+    email = (email or "").strip().lower()
     member = next((u for u in team_users(session) if (u["email_id"] or "").lower() == email and u["portal_access"]), None)
     if not member:
         raise HTTPException(status_code=400, detail="Pick someone on the CRM team")
     handler = member["handler_name"]
-    who = handlers.name_for_user(user["email_id"], user.get("name"))
+    by = actor_email or f"{partner.name()} CRM"
+    line = f"Assigned to {handler} automatically." if auto else \
+        f"Assigned to {handler} by {handlers.name_for_user(actor_email, actor_name)}."
     try:
         session.exec(text(f"UPDATE {T_CLIENTS} SET owner_email = :o, handled_by = :h WHERE id = :c"),
                      params={"o": email, "h": handler, "c": row[0]})
         session.exec(text(f"UPDATE {T_PARTNER} SET assigned_by = :b, assigned_at = NOW() WHERE id = :i"),
-                     params={"b": user["email_id"], "i": row_id})
+                     params={"b": actor_email or "auto", "i": row_id})
         session.exec(text(f"""
             INSERT INTO {T_JOURNEY} (client_id, follow_up_status, message, created_by, entry_kind)
             VALUES (:c, '', :m, :by, 'note')
-        """), params={"c": row[0], "m": f"Assigned to {handler} by {who}.", "by": user["email_id"]})
+        """), params={"c": row[0], "m": line, "by": by})
         session.commit()
     except Exception:
         session.rollback()
@@ -304,10 +314,21 @@ def receive(body: InTransfer, session: Session = Depends(get_session)):
             return JSONResponse({"duplicate": True, "id": again[0], "message": "Already received"}, status_code=200)
         logger.exception("Receiving a partner lead failed")
         raise HTTPException(status_code=500, detail="The lead could not be saved")
-    logger.info("Lead received from %s: row %s, lead %s", partner.name(), row_id, client_id)
+    # For now: straight to the CRM admin (access.AUTO_ASSIGN). Never fails the hand-over: on any problem the
+    # lead simply waits on the From AIF page as before.
+    assigned_to = None
+    try:
+        who = auto_assignee(session)
+        if who:
+            assigned_to = _assign_received(session, row_id, who["email_id"], None, None)["handled_by"]
+    except Exception:
+        session.rollback()
+        logger.exception("Auto-assigning received lead row %s failed; it waits on From AIF", row_id)
+    logger.info("Lead received from %s: row %s, lead %s%s", partner.name(), row_id, client_id,
+                f" (assigned to {assigned_to})" if assigned_to else "")
     lead_dict = {"name": name_val, "contact": clean_text(lead.contact), "email": email_val,
                  "city": clean_text(lead.city), "state": clean_text(lead.state)}
-    threading.Thread(target=partner.after_receive, args=(engine, row_id, lead_dict, note, sender), daemon=True).start()
+    threading.Thread(target=partner.after_receive, args=(engine, row_id, lead_dict, note, sender, assigned_to), daemon=True).start()
     return {"duplicate": False, "id": client_id, "message": "Lead received"}
 
 

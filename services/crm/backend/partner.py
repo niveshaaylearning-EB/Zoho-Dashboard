@@ -298,7 +298,7 @@ def find_match(session: Session, phone: Optional[str], email: Optional[str]) -> 
     return {"id": row[0], "name": row[1], "handled_by": row[2]} if row else None
 
 
-def mail_received(lead: dict, note: str, sent_by: str) -> str:
+def mail_received(lead: dict, note: str, sent_by: str, assigned_to: Optional[str] = None) -> str:
     """PARTNER_NOTIFY_ON_RECEIVE (optional): a lead arrived from the partner."""
     to = notify_on_receive()
     if not to:
@@ -308,7 +308,8 @@ def mail_received(lead: dict, note: str, sent_by: str) -> str:
     except Exception:
         return "skipped: mail unavailable"
     lines = [f"The {name()} team{(' (' + sent_by + ')') if sent_by else ''} has sent a lead to the CRM.",
-             "It is on the CRM's From AIF page, waiting for the admin to assign it to an RM.", ""]
+             (f"It is on the CRM's From AIF page and has been assigned to {assigned_to}." if assigned_to
+              else "It is on the CRM's From AIF page, waiting for the admin to assign it to an RM."), ""]
     for label, key in (("Name", "name"), ("Phone", "contact"), ("E-mail", "email"), ("City", "city"), ("State", "state")):
         if lead.get(key):
             lines.append(f"{label}: {lead[key]}")
@@ -329,8 +330,8 @@ def mail_received(lead: dict, note: str, sent_by: str) -> str:
         return f"failed: {str(ex)[:150]}"
 
 
-def after_receive(engine, row_id: int, lead: dict, note: str, sent_by: str) -> None:
-    status = mail_received(lead, note, sent_by)
+def after_receive(engine, row_id: int, lead: dict, note: str, sent_by: str, assigned_to: Optional[str] = None) -> None:
+    status = mail_received(lead, note, sent_by, assigned_to)
     try:
         with Session(engine) as session:
             session.exec(text(f"UPDATE {T_PARTNER} SET mail_status = :m WHERE id = :i"), params={"m": status, "i": row_id})

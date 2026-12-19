@@ -8,7 +8,7 @@
     GET  /api/website-leads/export            the list as Excel (admin)
     GET  /api/website-leads/{id}              one submission with every answer
     POST /api/website-leads/{id}/assign       admin: make it an RM's lead, or add it to the lead we already have
-                                              (for now every new submission is assigned on arrival: AUTO_ASSIGN)
+                                              (for now every new submission is assigned on arrival: access.AUTO_ASSIGN)
     POST /api/website-leads/{id}/ignore       admin: spam / test
     POST /api/website-leads/{id}/restore      admin: back to New
 """
@@ -25,7 +25,7 @@ from sqlmodel import Session, text
 import handlers
 import hub_bridge
 import website_leads as W
-from access import team_users
+from access import auto_assignee, team_users
 from auth_utils import get_current_user, require_admin
 from database import engine, get_session
 from exports import Col, Sheet, build_workbook, describe_filters, stamp, xlsx_response
@@ -75,31 +75,20 @@ def _gate(x_webhook_secret: Optional[str] = Header(None), x_internal_secret: Opt
         raise HTTPException(status_code=401, detail="Invalid webhook secret")
 
 
-# For now (one person on the CRM team) every new submission is assigned on arrival to the CRM admin: added
-# to the lead we already have when it matches one, else a new lead. Zoho's "Test" samples are left as New.
-# Set to False to go back to assigning by hand from the Website Leads page.
-AUTO_ASSIGN = True
+# For now every new submission is assigned on arrival to the CRM admin (access.AUTO_ASSIGN): added to the
+# lead we already have when it matches one, else a new lead. Zoho's "Test" samples are left as New.
 ZOHO_TEST_NAME = "this is a test submission"
-
-
-def _auto_assignee(session: Session) -> Optional[dict]:
-    """The CRM admin (role admin in the team list), when there is exactly one."""
-    admins = [u for u in team_users(session) if u["role"] == "admin" and u["portal_access"] and u.get("email_id")]
-    return admins[0] if len(admins) == 1 else None
 
 
 def _auto_assign(session: Session, row_id: int) -> Optional[str]:
     """Assign a just-stored submission; returns 'assigned' / 'merged', or None when it is left as New.
     Never raises: the submission is already stored, so the webhook still succeeds."""
-    if not AUTO_ASSIGN:
-        return None
     try:
         row = session.exec(text(f"SELECT status, name, match_client_id FROM {T_WEB} WHERE id = :i"), params={"i": row_id}).mappings().first()
         if not row or row["status"] != "new" or (row["name"] or "").strip().lower() == ZOHO_TEST_NAME:
             return None
-        who = _auto_assignee(session)
+        who = auto_assignee(session)
         if not who:
-            logger.warning("Website lead %s not auto-assigned: no single CRM admin", row_id)
             return None
         merge = bool(row["match_client_id"]) and bool(session.exec(
             text(f"SELECT 1 FROM {T_CLIENTS} WHERE id = :c"), params={"c": row["match_client_id"]}).first())

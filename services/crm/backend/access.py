@@ -62,3 +62,17 @@ def team_users(session: Session) -> list:
     return [{"email_id": e, "name": n, "handler_name": canonical_name(e, n), "role": normalize_role(r),
              "portal_access": normalize_role(r) in ("admin", "rm") or bool(p)}
             for e, n, r, p in rows]
+
+
+# For now (one person on the CRM team) incoming leads are assigned on arrival to the CRM admin: website form
+# submissions (routers/website_leads.py) and leads from the AIF team (routers/partner.py). Set to False to go
+# back to assigning them by hand from the Website Leads / From AIF pages.
+AUTO_ASSIGN = True
+
+
+def auto_assignee(session: Session) -> Optional[dict]:
+    """Who incoming leads go to: the CRM admin (role admin in the team list) when there is exactly one, else None."""
+    if not AUTO_ASSIGN:
+        return None
+    admins = [u for u in team_users(session) if u["role"] == "admin" and u["portal_access"] and u.get("email_id")]
+    return admins[0] if len(admins) == 1 else None
