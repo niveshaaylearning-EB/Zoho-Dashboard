@@ -8,6 +8,7 @@
     GET  /api/website-leads/export            the list as Excel (admin)
     GET  /api/website-leads/{id}              one submission with every answer
     POST /api/website-leads/{id}/assign       admin: make it an RM's lead, or add it to the lead we already have
+                                              (for now every new submission is assigned on arrival: AUTO_ASSIGN)
     POST /api/website-leads/{id}/ignore       admin: spam / test
     POST /api/website-leads/{id}/restore      admin: back to New
 """
@@ -74,11 +75,49 @@ def _gate(x_webhook_secret: Optional[str] = Header(None), x_internal_secret: Opt
         raise HTTPException(status_code=401, detail="Invalid webhook secret")
 
 
+# For now (one person on the CRM team) every new submission is assigned on arrival to the CRM admin: added
+# to the lead we already have when it matches one, else a new lead. Zoho's "Test" samples are left as New.
+# Set to False to go back to assigning by hand from the Website Leads page.
+AUTO_ASSIGN = True
+ZOHO_TEST_NAME = "this is a test submission"
+
+
+def _auto_assignee(session: Session) -> Optional[dict]:
+    """The CRM admin (role admin in the team list), when there is exactly one."""
+    admins = [u for u in team_users(session) if u["role"] == "admin" and u["portal_access"] and u.get("email_id")]
+    return admins[0] if len(admins) == 1 else None
+
+
+def _auto_assign(session: Session, row_id: int) -> Optional[str]:
+    """Assign a just-stored submission; returns 'assigned' / 'merged', or None when it is left as New.
+    Never raises: the submission is already stored, so the webhook still succeeds."""
+    if not AUTO_ASSIGN:
+        return None
+    try:
+        row = session.exec(text(f"SELECT status, name, match_client_id FROM {T_WEB} WHERE id = :i"), params={"i": row_id}).mappings().first()
+        if not row or row["status"] != "new" or (row["name"] or "").strip().lower() == ZOHO_TEST_NAME:
+            return None
+        who = _auto_assignee(session)
+        if not who:
+            logger.warning("Website lead %s not auto-assigned: no single CRM admin", row_id)
+            return None
+        merge = bool(row["match_client_id"]) and bool(session.exec(
+            text(f"SELECT 1 FROM {T_CLIENTS} WHERE id = :c"), params={"c": row["match_client_id"]}).first())
+        _assign_row(session, row_id, who["email_id"], merge, actor_email=None, actor_name=None)
+        return "merged" if merge else "assigned"
+    except Exception:
+        session.rollback()
+        logger.exception("Auto-assigning website lead %s failed; it stays New", row_id)
+        return None
+
+
 def _intake_sync(body: bytes, content_type: str, form: Optional[str], form_name: Optional[str]):
     with Session(engine) as session:
         _ready(session)
         payload = W.parse_body(body, content_type)
-        return W.store(session, payload, form, form_name)
+        row_id, created = W.store(session, payload, form, form_name)
+        auto = _auto_assign(session, row_id) if created else None
+        return row_id, created, auto
 
 
 @router.post("/intake", dependencies=[Depends(_gate)])
@@ -88,7 +127,7 @@ async def intake(request: Request, form: Optional[str] = Query(None, max_length=
     if len(body) > MAX_BODY:
         raise HTTPException(status_code=413, detail="The submission is too large")
     try:
-        row_id, created = await run_in_threadpool(_intake_sync, body, request.headers.get("content-type", ""), form, form_name)
+        row_id, created, auto = await run_in_threadpool(_intake_sync, body, request.headers.get("content-type", ""), form, form_name)
     except W.Invalid as ex:
         logger.warning("Website form submission refused (form=%s): %s", form or "-", ex)
         raise HTTPException(status_code=400, detail=str(ex))
@@ -100,7 +139,7 @@ async def intake(request: Request, form: Optional[str] = Query(None, max_length=
     if not created:
         logger.info("Website form submission %s was already stored", row_id)
         return JSONResponse({"status": "duplicate", "id": row_id, "message": "Already received"}, status_code=200)
-    logger.info("Website form submission stored: %s", row_id)
+    logger.info("Website form submission stored: %s%s", row_id, f" ({auto})" if auto else "")
     return JSONResponse({"status": "stored", "id": row_id, "message": "Submission received"}, status_code=201)
 
 
@@ -363,33 +402,44 @@ class AssignBody(BaseModel):
 @router.post("/{row_id}/assign")
 def assign(row_id: int, body: AssignBody, session: Session = Depends(get_session), user: dict = Depends(require_admin)):
     _ready(session)
+    return _assign_row(session, row_id, body.email, body.add_to_existing, user["email_id"], user.get("name"))
+
+
+def _assign_row(session: Session, row_id: int, email: Optional[str], add_to_existing: bool,
+                actor_email: Optional[str], actor_name: Optional[str]) -> dict:
+    """Make a submission a lead of `email`, or add it to the matching lead. actor_email None = auto-assigned
+    on arrival (AUTO_ASSIGN). Commits; raises HTTPException on a bad pick."""
     row = session.exec(text(f"SELECT * FROM {T_WEB} WHERE id = :i"), params={"i": row_id}).mappings().first()
     if not row:
         raise HTTPException(status_code=404, detail="Submission not found")
     row = dict(row)
-    who = handlers.name_for_user(user["email_id"], user.get("name"))
+    auto = actor_email is None
+    by = actor_email or "Website form"                  # journey entries' created_by
+    assigned_by = actor_email or "auto"
+    who = handlers.name_for_user(actor_email, actor_name) if not auto else None
     when = (row.get("submitted_at") or row.get("received_at"))
     tracking = ", ".join(f"{k}: {row[k]}" for k in ("utm_source", "utm_medium", "utm_campaign", "referrer", "page_url") if row.get(k))
     note = (f"Website form: {row.get('form_name') or row['form_id']}" + (f" (submitted {when:%d %b %Y, %I:%M %p})" if when else "") + "\n\n"
             + W.answers_text(row.get("fields") or {}) + (f"\n\nTracking: {tracking}" if tracking else ""))
 
     try:
-        if body.add_to_existing:
+        if add_to_existing:
             target = row.get("match_client_id")
             if not target or not session.exec(text(f"SELECT 1 FROM {T_CLIENTS} WHERE id = :c"), params={"c": target}).first():
                 raise HTTPException(status_code=400, detail="There is no existing lead to add this to")
             session.exec(text(f"""
                 INSERT INTO {T_JOURNEY} (client_id, follow_up_status, message, created_by, entry_kind)
                 VALUES (:c, '', :m, :by, 'note')
-            """), params={"c": target, "m": (note + f"\n\nAdded to this lead by {who}.")[:8000], "by": user["email_id"]})
+            """), params={"c": target, "m": (note + ("\n\nAdded to this lead automatically." if auto else f"\n\nAdded to this lead by {who}."))[:8000],
+                          "by": by})
             session.exec(text(f"""
                 UPDATE {T_WEB} SET status = 'merged', client_id = :c, assigned_to = NULL, assigned_by = :b, assigned_at = NOW(), updated_at = NOW()
                 WHERE id = :i
-            """), params={"c": target, "b": user["email_id"], "i": row_id})
+            """), params={"c": target, "b": assigned_by, "i": row_id})
             session.commit()
             return {"message": "Added to the existing lead", "client_id": target}
 
-        email = (body.email or "").strip().lower()
+        email = (email or "").strip().lower()
         member = next((u for u in team_users(session) if (u["email_id"] or "").lower() == email and u["portal_access"]), None)
         if not member:
             raise HTTPException(status_code=400, detail="Pick someone on the CRM team")
@@ -398,7 +448,7 @@ def assign(row_id: int, body: AssignBody, session: Session = Depends(get_session
         if client_id and session.exec(text(f"SELECT 1 FROM {T_CLIENTS} WHERE id = :c"), params={"c": client_id}).first():
             session.exec(text(f"UPDATE {T_CLIENTS} SET owner_email = :o, handled_by = :h WHERE id = :c"),
                          params={"o": email, "h": handler, "c": client_id})
-            msg = f"Reassigned to {handler} by {who}."
+            msg = f"Reassigned to {handler} automatically." if auto else f"Reassigned to {handler} by {who}."
         else:
             name = row.get("name") or row.get("email") or row.get("mobile") or "Website visitor"
             remarks = f"Company: {row['company']}" if row.get("company") else None
@@ -411,15 +461,15 @@ def assign(row_id: int, body: AssignBody, session: Session = Depends(get_session
                 INSERT INTO {T_JOURNEY} (client_id, follow_up_status, message, created_by, entry_kind)
                 VALUES (:c, '', :m, :by, 'note')
             """), params={"c": client_id, "m": note[:8000], "by": "Website form"})
-            msg = f"Assigned to {handler} by {who}."
+            msg = f"Assigned to {handler} automatically (website form)." if auto else f"Assigned to {handler} by {who}."
         session.exec(text(f"""
             INSERT INTO {T_JOURNEY} (client_id, follow_up_status, message, created_by, entry_kind)
             VALUES (:c, '', :m, :by, 'note')
-        """), params={"c": client_id, "m": msg, "by": user["email_id"]})
+        """), params={"c": client_id, "m": msg, "by": by})
         session.exec(text(f"""
             UPDATE {T_WEB} SET status = 'assigned', client_id = :c, assigned_to = :o, assigned_by = :b, assigned_at = NOW(), updated_at = NOW()
             WHERE id = :i
-        """), params={"c": client_id, "o": email, "b": user["email_id"], "i": row_id})
+        """), params={"c": client_id, "o": email, "b": assigned_by, "i": row_id})
         session.commit()
     except HTTPException:
         session.rollback()
