@@ -77,6 +77,7 @@ export const retryPartnerTransfer = (rowId) => api.post(`/partner/transferred/${
 
 // ---- website leads (Zoho Forms submissions) ----
 export const getWebsiteLeadsSummary = () => api.get('/website-leads/summary');
+export const getWebsiteLeadsCounts = (formId) => api.get('/website-leads/counts', { params: { form_id: formId || undefined } });
 export const getWebsiteLeads = (params) => api.get('/website-leads', { params });
 export const getWebsiteLeadForms = () => api.get('/website-leads/forms');
 export const getWebsiteLead = (id) => api.get(`/website-leads/${id}`);

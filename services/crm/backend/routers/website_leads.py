@@ -114,6 +114,36 @@ def summary(session: Session = Depends(get_session), user: dict = Depends(get_cu
     return out
 
 
+@router.get("/counts")
+def counts(form_id: Optional[str] = None, session: Session = Depends(get_session), user: dict = Depends(get_current_user)):
+    """All-time totals for the tiles and tabs on the Website Leads page (what this person can see; optionally one
+    or more forms): how many came in, are waiting, went to RMs, and what became of those leads."""
+    _ready(session)
+    where, params = _scope(session, user)
+    if (form_id or "").strip():
+        where += " AND w.form_id = ANY(:forms)"
+        params["forms"] = [f.strip() for f in form_id.split(",") if f.strip()][:50]
+    # 'Today' / 'this month' by the database's clock: India time on the server (database.py), like received_at.
+    r = session.exec(text(f"""
+        SELECT COUNT(*),
+               COUNT(*) FILTER (WHERE w.status = 'new'),
+               COUNT(*) FILTER (WHERE w.status = 'assigned'),
+               COUNT(*) FILTER (WHERE w.status = 'merged'),
+               COUNT(*) FILTER (WHERE w.status = 'ignored'),
+               COUNT(*) FILTER (WHERE w.client_id IS NOT NULL AND COALESCE({STATUS}, '') = 'Subscribed'),
+               COUNT(*) FILTER (WHERE w.client_id IS NOT NULL AND COALESCE({STATUS}, '') = 'Not Interested'),
+               COUNT(*) FILTER (WHERE w.client_id IS NOT NULL AND COALESCE({STATUS}, '') = 'Transferred to AIF'),
+               COUNT(*) FILTER (WHERE w.received_at >= CURRENT_DATE),
+               COUNT(*) FILTER (WHERE w.received_at >= date_trunc('month', CURRENT_DATE))
+        FROM {T_WEB} w LEFT JOIN {T_CLIENTS} c ON c.id = w.client_id WHERE {where}
+    """), params=params).one()
+    total, new, assigned, merged, ignored, confirmed, not_int, aif, n_today, n_month = (int(x or 0) for x in r)
+    with_rm = assigned + merged
+    return {"total": total, "new": new, "assigned": assigned, "merged": merged, "ignored": ignored,
+            "with_rm": with_rm, "confirmed": confirmed, "not_interested": not_int, "transferred_aif": aif,
+            "in_progress": max(0, with_rm - confirmed - not_int - aif), "today": n_today, "this_month": n_month}
+
+
 def _filters(session, user, status, form_id, search, date_from, date_to):
     where, params = _scope(session, user)
     conds = [where]

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, ArrowRightLeft, CheckCircle2, Lock, MessageCircle, RotateCcw, Trash2, UserX, Users } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowRightLeft, CheckCircle2, Globe, Lock, MessageCircle, RotateCcw, Trash2, UserX, Users } from 'lucide-react';
 import { Skeleton } from './ui/skeleton';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { cn } from '../lib/utils';
@@ -153,6 +153,11 @@ export default function ProspectiveClientTable({
                                                     {c.name || '—'}
                                                 </button>
                                                 {isNew && <span className="rounded-full bg-indigo-50 px-1.5 py-px text-[10px] font-semibold text-indigo-600 ring-1 ring-inset ring-indigo-600/10 dark:bg-indigo-900/30 dark:text-indigo-300 dark:ring-indigo-500/20">New</span>}
+                                                {c.source === 'website' && (
+                                                    <span title="Came in through a website form (Website Leads)" className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-sky-50 px-1.5 py-px text-[10px] font-semibold text-sky-700 ring-1 ring-inset ring-sky-600/10 dark:bg-sky-900/30 dark:text-sky-300 dark:ring-sky-500/20">
+                                                        <Globe className="h-2.5 w-2.5" />Website
+                                                    </span>
+                                                )}
                                                 {wa && (
                                                     <a href={wa} target="_blank" rel="noopener noreferrer" title={`WhatsApp ${fmtPhone(c.contact)}`}
                                                         className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-slate-300 transition-colors hover:bg-emerald-50 hover:text-emerald-600 dark:text-slate-600 dark:hover:bg-emerald-900/20 dark:hover:text-emerald-400">

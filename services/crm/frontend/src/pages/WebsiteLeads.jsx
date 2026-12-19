@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { AlertTriangle, BarChart3, Clock, Download, Eye, Globe, Inbox, ListChecks, Mail, Phone, RefreshCw, RotateCcw, Search, Target, UserPlus, Users, XCircle } from 'lucide-react';
+import { AlertTriangle, BarChart3, Clock, Download, Eye, Globe, Hourglass, Inbox, ListChecks, Mail, Phone, RefreshCw, RotateCcw, Search, Target, UserPlus, Users, XCircle } from 'lucide-react';
 import ProspectiveJourneyModal from '../components/ProspectiveJourneyModal';
 import { EmptyState, SegmentedTabs, TABLE, fmtDateTime, fmtPhone } from '../components/LeadBadges';
 import { Button } from '../components/ui/button';
@@ -14,7 +14,7 @@ import useTitle from '../lib/useTitle';
 import { cn } from '../lib/utils';
 import {
     assignWebsiteLead, currentUser, exportWebsiteLeads, getTeamUsers, getWebsiteLead, getWebsiteLeadForms, getWebsiteLeads,
-    getWebsiteLeadsAnalytics, getWebsiteLeadsSummary, ignoreWebsiteLead, isAdmin as isAdminUser, restoreWebsiteLead,
+    getWebsiteLeadsAnalytics, getWebsiteLeadsCounts, getWebsiteLeadsSummary, ignoreWebsiteLead, isAdmin as isAdminUser, restoreWebsiteLead,
 } from '../services/api';
 
 const PAGE_SIZE = 20;
@@ -74,7 +74,8 @@ function Submissions({ isAdmin, user }) {
     const [page, setPage] = useState(1);
     const [totalPages, setTotalPages] = useState(0);
     const [loading, setLoading] = useState(true);
-    const [status, setStatus] = useState(isAdmin ? 'new' : 'all');
+    const [status, setStatus] = useState('all');   // everything: a lead given to an RM stays in view (new ones first)
+    const [counts, setCounts] = useState(null);
     const [form, setForm] = useState('');
     const [forms, setForms] = useState([]);
     const [search, setSearch] = useState('');
@@ -101,8 +102,11 @@ function Submissions({ isAdmin, user }) {
     useEffect(() => { setPage(1); load(1); }, [status, form, search, from, to]); // eslint-disable-line react-hooks/exhaustive-deps
     useEffect(() => { if (page > 1) load(page); }, [page]); // eslint-disable-line react-hooks/exhaustive-deps
     useEffect(() => { getWebsiteLeadForms().then((r) => setForms(r.data?.forms || [])).catch(() => {}); }, []);
+    const loadCounts = useCallback(() => { getWebsiteLeadsCounts(form).then((r) => setCounts(r.data)).catch(() => {}); }, [form]);
+    useEffect(() => { loadCounts(); }, [loadCounts]);
 
-    const refresh = () => { load(); window.dispatchEvent(new Event('crm:refresh')); };
+    const refresh = () => { load(); loadCounts(); window.dispatchEvent(new Event('crm:refresh')); };
+    const n = (k) => (counts ? ` (${counts[k]})` : '');
 
     const doExport = async () => {
         setExporting(true);
@@ -120,23 +124,26 @@ function Submissions({ isAdmin, user }) {
     };
 
     return (
+        <div className="space-y-4">
+        <CountTiles counts={counts} isAdmin={isAdmin} status={status} onPick={setStatus} />
         <div className="flex min-h-[55vh] flex-col rounded-2xl border border-slate-200 bg-white shadow-soft dark:border-slate-800 dark:bg-slate-900">
             <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 p-3 dark:border-slate-800">
-                <div className="relative min-w-[180px] flex-1 sm:max-w-xs">
+                <div className="relative min-w-[150px] flex-1 sm:max-w-[190px]">
                     <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                    <Input placeholder="Search name, e-mail, phone, answers…" value={search} onChange={(e) => setSearch(e.target.value)} className="h-9 pl-9" />
+                    <Input placeholder="Search…" title="Search name, e-mail, phone or any answer" value={search} onChange={(e) => setSearch(e.target.value)} className="h-9 pl-9" />
                 </div>
                 <SegmentedTabs value={status} onChange={setStatus} options={[
-                    ...(isAdmin ? [{ value: 'new', label: 'New' }] : []),
-                    { value: 'assigned', label: 'Assigned' }, { value: 'merged', label: 'Added to lead' },
-                    ...(isAdmin ? [{ value: 'ignored', label: 'Ignored' }] : []), { value: 'all', label: 'All' },
+                    { value: 'all', label: `All${n('total')}` },
+                    ...(isAdmin ? [{ value: 'new', label: `New${n('new')}` }] : []),
+                    { value: 'assigned', label: `Assigned${n('assigned')}` }, { value: 'merged', label: `Added to lead${n('merged')}` },
+                    ...(isAdmin ? [{ value: 'ignored', label: `Ignored${n('ignored')}` }] : []),
                 ]} />
-                <SingleSelect value={form} onValueChange={(v) => setForm(v === 'all' ? '' : v)} placeholder="All forms" className="h-9 w-44"
+                <SingleSelect value={form} onValueChange={(v) => setForm(v === 'all' ? '' : v)} placeholder="All forms" className="h-9 w-40"
                     popoverClassName="w-[260px]" options={forms.map((f) => ({ value: f.form_id, label: `${f.form_name} (${f.count})` }))} />
                 <div className="flex items-center gap-1 text-xs text-slate-500">
-                    <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="h-9 w-[140px]" title="Received from" />
+                    <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="h-9 w-[128px]" title="Received from" />
                     <span>to</span>
-                    <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="h-9 w-[140px]" title="Received until" />
+                    <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="h-9 w-[128px]" title="Received until" />
                 </div>
                 <span className="ml-auto text-xs text-muted-foreground">{total} submission{total === 1 ? '' : 's'}</span>
                 {isAdmin && (
@@ -195,7 +202,42 @@ function Submissions({ isAdmin, user }) {
 
             {openId && <SubmissionDialog id={openId} isAdmin={isAdmin} onClose={() => setOpenId(null)} onChanged={refresh}
                 onOpenLead={(c) => { setOpenId(null); setOpenClient(c); }} />}
-            {openClient && <ProspectiveJourneyModal client={openClient} currentUser={user} onClose={() => setOpenClient(null)} onChanged={() => load()} />}
+            {openClient && <ProspectiveJourneyModal client={openClient} currentUser={user} onClose={() => setOpenClient(null)} onChanged={() => { load(); loadCounts(); }} />}
+        </div>
+        </div>
+    );
+}
+
+// All-time totals above the list; a tile with a list filter behind it sets that filter when clicked.
+function CountTiles({ counts: c, isAdmin, status, onPick }) {
+    if (!c) return <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">{Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-[88px] rounded-xl" />)}</div>;
+    const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
+    const tiles = [
+        { key: 'all', Icon: Inbox, label: isAdmin ? 'All website leads' : 'Your website leads', value: c.total,
+            sub: `${c.this_month} this month · ${c.today} today` },
+        isAdmin && { key: 'new', Icon: Hourglass, label: 'Waiting for an RM', value: c.new, sub: c.new ? 'Assign them from the list below' : 'All handed out', warn: c.new > 0 },
+        { key: c.merged ? null : 'assigned', Icon: UserPlus, label: 'With RMs', value: c.with_rm, sub: `${c.assigned} assigned · ${c.merged} added to existing leads` },
+        { key: null, Icon: Clock, label: 'Being followed up', value: c.in_progress, sub: `${c.not_interested} not interested · ${c.transferred_aif} to AIF` },
+        { key: null, Icon: Target, label: 'Confirmed', value: c.confirmed, sub: `${pct(c.confirmed, c.with_rm)}% of the leads with RMs` },
+    ].filter(Boolean);
+    return (
+        <div className={cn('grid gap-3 sm:grid-cols-2', tiles.length === 5 ? 'lg:grid-cols-5' : 'lg:grid-cols-4')}>
+            {tiles.map((t) => {
+                const active = t.key && status === t.key;
+                const body = (
+                    <>
+                        <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400"><span>{t.label}</span><t.Icon className={cn('h-4 w-4', t.warn ? 'text-amber-500' : 'text-indigo-500')} /></div>
+                        <div className="mt-1 text-2xl font-semibold tabular-nums tracking-tight">{t.value}</div>
+                        <div className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400" title={t.sub}>{t.sub}</div>
+                    </>
+                );
+                const cls = cn('rounded-xl border bg-white p-4 text-left shadow-soft dark:bg-slate-900',
+                    active ? 'border-indigo-400 ring-2 ring-indigo-500/20 dark:border-indigo-500' : 'border-slate-200 dark:border-slate-800',
+                    t.warn && !active && 'border-amber-300 dark:border-amber-800');
+                return t.key
+                    ? <button key={t.label} type="button" onClick={() => onPick(t.key)} className={cn(cls, 'transition-colors hover:border-indigo-300')} title="Show these in the list">{body}</button>
+                    : <div key={t.label} className={cls}>{body}</div>;
+            })}
         </div>
     );
 }
