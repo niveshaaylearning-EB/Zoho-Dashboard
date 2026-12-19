@@ -11,6 +11,7 @@ Lead attributes added for the CRM:
     category_interest        equity baskets of interest, comma-separated (BASKETS below)
     lead_temperature         Hot / Warm / Cold
     professional_background  free text written by the RM (business / salaried, company, role ...)
+    referred_by              who referred the lead (a person, partner, client ...), free text; tracked in Analytics
     created_at               when the lead entered the CRM (backfilled from the last-contact date)
     source                   portal / upload / whatsapp
 
@@ -189,7 +190,7 @@ def ensure_prospect_tables(session: Session) -> None:
         for col, typ in (("action", "TEXT"), ("meeting_type", "TEXT"), ("owner_email", "TEXT"),
                          ("lead_type", "TEXT"), ("category_interest", "TEXT"), ("lead_temperature", "TEXT"),
                          ("professional_background", "TEXT"), ("source", "TEXT"), ("created_at", "TIMESTAMP"),
-                         ("expected_investment_date", "DATE")):
+                         ("expected_investment_date", "DATE"), ("referred_by", "TEXT")):
             session.exec(text(f"ALTER TABLE {T_CLIENTS} ADD COLUMN IF NOT EXISTS {col} {typ}"))
         # created_at: backfill existing rows from the last-contact date (or the first follow-up),
         # then make it default to NOW() for everything added from here on.
@@ -271,10 +272,19 @@ PENDING_FOLLOWUP_WHERE = (f"j.follow_up_date IS NOT NULL "
 
 
 def next_followup_expr(alias: str = "t") -> str:
-    """'YYYY-MM-DD HH:MM|Mode' (time blank for a date-only call-back) of the lead's pending follow-up:
-    the newest dated entry whose outcome has not been recorded yet."""
+    """'YYYY-MM-DD HH:MM|Mode|kind' (time blank for a date-only call-back) of the lead's pending follow-up:
+    the newest dated entry whose outcome has not been recorded yet. kind 'close' = a follow-up set when the
+    lead was confirmed or marked not interested (it stays live although the lead is closed)."""
     return (f"(SELECT j.follow_up_date::text || ' ' || COALESCE(j.time_slot, '') || '|' || COALESCE(j.meeting_mode, 'Call') "
+            f"|| '|' || COALESCE(j.entry_kind, '') "
             f"FROM {T_JOURNEY} j WHERE j.client_id = {alias}.id AND {PENDING_FOLLOWUP_WHERE} "
+            f"ORDER BY j.created_at DESC, j.id DESC LIMIT 1)")
+
+
+def pending_kind_expr(alias: str = "t") -> str:
+    """entry_kind of the lead's pending follow-up. A closed lead's follow-up counts (due today, overdue, the
+    daily plan) only when this is 'close': one asked for when the lead was closed, not a meeting left open."""
+    return (f"(SELECT j.entry_kind FROM {T_JOURNEY} j WHERE j.client_id = {alias}.id AND {PENDING_FOLLOWUP_WHERE} "
             f"ORDER BY j.created_at DESC, j.id DESC LIMIT 1)")
 
 
@@ -358,7 +368,7 @@ def clean_text(val) -> Optional[str]:
 
 
 CLIENT_COLS = ("id, name, contact, email, city, state, handled_by, remarks, owner_email, lead_type, "
-               "category_interest, lead_temperature, professional_background, created_at, source, expected_investment_date")
+               "category_interest, lead_temperature, professional_background, created_at, source, expected_investment_date, referred_by")
 
 
 def client_row(session: Session, client_id: int):

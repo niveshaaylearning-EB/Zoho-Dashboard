@@ -68,7 +68,7 @@ export const CLOSE_ACTIONS = {
     },
     not_interested: {
         title: 'Mark as not interested?', confirmText: 'Mark not interested', variant: 'destructive',
-        body: 'stays in the CRM, greyed out, and no reminders go out. You can revive it any time from the Not Interested page.',
+        body: 'stays in the CRM, greyed out, and no reminders go out (other than a follow-up date you set below). You can revive it any time from the Not Interested page.',
         done: (name) => `${name} marked not interested.`,
     },
     transfer_aif: {

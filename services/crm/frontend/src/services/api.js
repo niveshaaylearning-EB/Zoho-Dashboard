@@ -47,6 +47,7 @@ export const getProspectiveOptions = () => api.get('/prospects/options');
 export const getProspectiveStates = () => api.get('/prospects/states');
 export const getProspectiveCities = () => api.get('/prospects/cities');
 export const getProspectiveHandlers = () => api.get('/prospects/handlers');
+export const getProspectiveReferences = () => api.get('/prospects/references');
 export const uploadProspectiveClients = (formData) => api.post('/prospects/upload', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
 });
@@ -61,6 +62,8 @@ export const closeProspectiveClient = (id, decision, note, extra) => api.post(`/
 export const getAifEmails = () => api.get('/settings/aif-emails');
 export const saveAifEmails = (emails) => api.put('/settings/aif-emails', { emails });
 // Reopen a Not Interested lead (the client came back): adds a 'Revived' journey entry.
+// Tick off a follow-up set when the lead was confirmed / marked not interested (the lead stays closed).
+export const markFollowUpDone = (id, entryId, note) => api.post(`/prospects/${id}/journey/${entryId}/done`, { note: note || null });
 export const reviveProspectiveClient = (id, note) => closeProspectiveClient(id, 'revive', note);
 
 // ---- lead sharing (owner -> teammate, view only) ----

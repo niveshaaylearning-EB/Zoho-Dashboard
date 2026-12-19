@@ -11,7 +11,7 @@ from datetime import date, datetime
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlmodel import Session, text
 
 import handlers
@@ -20,7 +20,7 @@ from database import get_session
 from exports import Col, Sheet, build_workbook, describe_filters, mode_label, slot_12h, stamp, xlsx_response
 from prospect_db import (CATEGORIES, LEAD_TYPES, T_CLIENTS, T_JOURNEY, TEMPERATURES,
                          accessible_owner_emails, clean_text, ensure_prospect_tables, latest_status_expr, next_followup_expr,
-                         norm_category, norm_lead_type, norm_temperature, require_client_owner)
+                         norm_category, pending_kind_expr, norm_lead_type, norm_temperature, require_client_owner)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/prospects", tags=["prospects"], dependencies=[Depends(get_current_user)])
@@ -57,7 +57,7 @@ SORT_EXPR = {"next_meeting": "t.follow_up_reminder", "current_status": STATUS_EX
 
 def _serialize(row) -> dict:
     d = dict(row)
-    for k in ("city", "state", "email", "remarks", "professional_background"):
+    for k in ("city", "state", "email", "remarks", "professional_background", "referred_by"):
         if k in d:
             d[k] = clean_text(d[k])
     for k in ("last_contact_date_time", "follow_up_reminder", "created_at", "last_entry_at", "expected_investment_date", "confirmed_at"):
@@ -65,10 +65,12 @@ def _serialize(row) -> dict:
             d[k] = str(d[k])
     nm = d.pop("next_meeting", None)
     if nm and "|" in nm:
-        when, mode = nm.split("|", 1)
+        when, mode, kind = (nm.split("|") + ["", ""])[:3]
         d["next_meeting_at"], d["next_meeting_mode"] = when.strip(), mode     # 'YYYY-MM-DD' alone for a date-only call-back
+        # 'close': a follow-up asked for when the lead was confirmed / marked not interested (shown on a closed lead)
+        d["next_meeting_kind"] = kind or None
     else:
-        d["next_meeting_at"] = d["next_meeting_mode"] = None
+        d["next_meeting_at"] = d["next_meeting_mode"] = d["next_meeting_kind"] = None
     return d
 
 
@@ -80,16 +82,19 @@ def summary(session: Session = Depends(get_session), user: dict = Depends(get_cu
     scope, params = ("LOWER(COALESCE(t.owner_email, '')) = ANY(:acc_owners)", {"acc_owners": owners}) if owners is not None else ("1=1", {})
     row = session.exec(text(f"""
         WITH x AS (
-            SELECT t.id, t.lead_temperature, t.follow_up_reminder, COALESCE({STATUS_EXPR}, '') AS st
+            SELECT t.id, t.lead_temperature, t.follow_up_reminder, COALESCE({STATUS_EXPR}, '') AS st,
+                   -- a follow-up asked for when the lead was closed still counts as due / overdue
+                   (COALESCE({STATUS_EXPR}, '') NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF')
+                    OR (t.follow_up_reminder IS NOT NULL AND {pending_kind_expr('t')} = 'close')) AS live_fu
             FROM {T_CLIENTS} t WHERE {scope}
         )
         SELECT COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF')) AS open_leads,
                COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF') AND lead_temperature = 'Hot') AS hot,
                COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF') AND lead_temperature = 'Warm') AS warm,
                COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF') AND lead_temperature = 'Cold') AS cold,
-               COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF') AND follow_up_reminder = CURRENT_DATE) AS due_today,
-               COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF') AND follow_up_reminder BETWEEN CURRENT_DATE AND CURRENT_DATE + 6) AS due_week,
-               COUNT(*) FILTER (WHERE st NOT IN ('Subscribed', 'Not Interested', 'Transferred to AIF') AND follow_up_reminder < CURRENT_DATE) AS overdue,
+               COUNT(*) FILTER (WHERE live_fu AND follow_up_reminder = CURRENT_DATE) AS due_today,
+               COUNT(*) FILTER (WHERE live_fu AND follow_up_reminder BETWEEN CURRENT_DATE AND CURRENT_DATE + 6) AS due_week,
+               COUNT(*) FILTER (WHERE live_fu AND follow_up_reminder < CURRENT_DATE) AS overdue,
                COUNT(*) FILTER (WHERE st = 'Subscribed') AS confirmed,
                COUNT(*) FILTER (WHERE st = 'Not Interested') AS not_interested,
                COUNT(*) FILTER (WHERE st = 'Transferred to AIF') AS transferred_aif,
@@ -139,6 +144,7 @@ def list_prospects(
     include_closed: bool = True,
     sort_by: str = "name",
     sort_order: str = "asc",
+    referred_by: Optional[str] = None,         # comma-separated references (exact, any case)
 ):
     ensure_prospect_tables(session)
     where = ["1=1"]
@@ -149,7 +155,7 @@ def list_prospects(
         params["acc_owners"] = owners
     if search:
         where.append("(t.name ILIKE :search OR t.contact ILIKE :search OR t.email ILIKE :search OR t.remarks ILIKE :search "
-                     "OR t.professional_background ILIKE :search)")
+                     "OR t.professional_background ILIKE :search OR t.referred_by ILIKE :search)")
         params["search"] = f"%{search}%"
     if city:
         where.append("t.city ILIKE ANY(:cities)")
@@ -167,6 +173,9 @@ def list_prospects(
         # Leads interested in any of the chosen baskets (a lead may hold several).
         where.append("string_to_array(COALESCE(t.category_interest, ''), ', ') && CAST(:categories AS text[])")
         params["categories"] = [v.strip() for v in category.split(",") if v.strip()]
+    if referred_by:
+        where.append("LOWER(TRIM(COALESCE(t.referred_by, ''))) = ANY(:refs)")
+        params["refs"] = [v.strip().lower() for v in referred_by.split(",") if v.strip()]
     if temperature:
         where.append("t.lead_temperature = ANY(:temperatures)")
         params["temperatures"] = [v.strip() for v in temperature.split(",") if v.strip()]
@@ -197,7 +206,7 @@ def list_prospects(
         SELECT t.id, t.name, t.contact, t.email, t.city, t.state, t.handled_by, t.remarks,
                t.last_contact_date_time, t.profile, t.follow_up_reminder, t.action, t.meeting_type,
                t.owner_email, t.lead_type, t.category_interest, t.lead_temperature, t.professional_background,
-               t.created_at, t.source, t.expected_investment_date, {STATUS_EXPR} AS current_status, {NEXT_MEETING_EXPR} AS next_meeting,
+               t.created_at, t.source, t.expected_investment_date, t.referred_by, {STATUS_EXPR} AS current_status, {NEXT_MEETING_EXPR} AS next_meeting,
                {LAST_ENTRY_AT_EXPR} AS last_entry_at, {LAST_ENTRY_BY_EXPR} AS last_entry_by, {LAST_NOTE_EXPR} AS last_note,
                {CONFIRMED_AT_EXPR} AS confirmed_at, {CONFIRMED_BY_EXPR} AS confirmed_by
         FROM {T_CLIENTS} t
@@ -229,13 +238,14 @@ def export_prospects(
     include_closed: bool = True,
     sort_by: str = "name",
     sort_order: str = "asc",
+    referred_by: Optional[str] = None,
 ):
     """The list as an Excel file, with the same filters and order as on screen (admins only)."""
     if user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Only an admin can export the lead list")
     data = list_prospects(session, user, page=1, limit=10000, search=search, city=city, state=state, handler=handler,
                           status=status, lead_type=lead_type, category=category, temperature=temperature, due=due,
-                          include_closed=include_closed, sort_by=sort_by, sort_order=sort_order)
+                          include_closed=include_closed, sort_by=sort_by, sort_order=sort_order, referred_by=referred_by)
     rows = data["clients"]
     today = str(date.today())
 
@@ -256,7 +266,7 @@ def export_prospects(
         Col("Name", "name", 24), Col("Phone", "contact", 14, "phone"), Col("Email", "email", 26),
         Col("City", "city", 14), Col("State", "state", 14), Col("Handled by", "handled_by", 18),
         Col("Temperature", "lead_temperature", 12, "temp"), Col("Lead type", "lead_type", 13), Col("Baskets", "category_interest", 26),
-        Col("Status", "current_status", 15, "status"),
+        Col("Reference", "referred_by", 20), Col("Status", "current_status", 15, "status"),
         Col("Next follow-up", "next_meeting_at", 14, "date", get=nm_day, tone=nm_tone), Col("Time", "next_meeting_time", 9, get=nm_time),
         Col("Mode", "next_meeting_mode", 11, get=lambda r: mode_label(r.get("next_meeting_mode")) if r.get("next_meeting_at") else ""),
         Col("Expected investment", "expected_investment_date", 18, "date"),
@@ -268,7 +278,7 @@ def export_prospects(
         ("Leads", len(rows)),
         ("Filters", describe_filters([("Search", search), ("Status", STATUS_FILTER_LABEL.get(status, status)), ("Temperature", temperature),
                                       ("Lead type", lead_type), ("Baskets", category), ("Handled by", handler), ("State", state),
-                                      ("City", city), ("Follow-up", DUE_LABEL.get(due))])),
+                                      ("City", city), ("Reference", referred_by), ("Follow-up", DUE_LABEL.get(due))])),
         ("Sorted by", f"{sort_by} ({sort_order})"),
     ]
     label = {"Not Interested": "Not-interested", "Subscribed": "Confirmed", "Transferred to AIF": "Transferred-to-AIF"}.get(status, "Leads")
@@ -295,6 +305,20 @@ def get_cities(session: Session = Depends(get_session)):
 @router.get("/handlers")
 def get_handlers(session: Session = Depends(get_session)):
     return _distinct(session, "handled_by", upper=False)
+
+
+@router.get("/references")
+def get_references(session: Session = Depends(get_session), user: dict = Depends(get_current_user)):
+    """Who has referred leads, among the leads this person can see (for the Reference box and filter)."""
+    ensure_prospect_tables(session)
+    owners = accessible_owner_emails(session, user)
+    where, params = ("TRUE", {}) if owners is None else ("LOWER(COALESCE(owner_email, '')) = ANY(:acc_owners)", {"acc_owners": owners})
+    rows = session.exec(text(f"""
+        SELECT MIN(TRIM(referred_by)), COUNT(*) FROM {T_CLIENTS}
+        WHERE {where} AND NULLIF(TRIM(referred_by), '') IS NOT NULL
+        GROUP BY LOWER(TRIM(referred_by)) ORDER BY 1
+    """), params=params).all()
+    return [{"name": r[0], "count": int(r[1])} for r in rows if clean_text(r[0])]
 
 
 @router.get("/reminders")
@@ -376,10 +400,12 @@ COLUMN_MAP = {
     "lead_temperature": "lead_temperature",
     "professional background": "professional_background", "professional_background": "professional_background",
     "background": "professional_background", "profession": "professional_background", "occupation": "professional_background",
+    "reference": "referred_by", "referred by": "referred_by", "referred_by": "referred_by", "referral": "referred_by",
+    "referred": "referred_by", "ref": "referred_by", "reference by": "referred_by", "referrer": "referred_by",
 }
 REQUIRED = {"name": "Name", "contact": "Phone"}          # Email, City and State are optional
 OPTIONAL_COLS = ("email", "city", "state", "handled_by", "remarks", "last_contact_date_time", "profile", "action",
-                 "meeting_type", "lead_type", "category_interest", "lead_temperature", "professional_background")
+                 "meeting_type", "lead_type", "category_interest", "lead_temperature", "professional_background", "referred_by")
 
 
 def _read_rows(content: bytes, filename: str) -> List[dict]:
@@ -493,10 +519,10 @@ async def upload_prospects(file: UploadFile = File(...), session: Session = Depe
                 INSERT INTO {T_CLIENTS}
                 (name, contact, email, city, state, handled_by, remarks, last_contact_date_time, profile, follow_up_reminder,
                  action, meeting_type, owner_email, lead_type, category_interest, lead_temperature, professional_background,
-                 source, created_at)
+                 referred_by, source, created_at)
                 VALUES (:name, :contact, :email, :city, :state, :handled_by, :remarks, :lc, :profile, NULL,
                         :action, :meeting_type, :owner, :lead_type, :category, :temperature, :background,
-                        'upload', COALESCE(:lc, NOW()))
+                        :referred_by, 'upload', COALESCE(:lc, NOW()))
             """), params={
                 "name": name_val, "contact": contact_val, "email": email_val or None, "city": _cell(row, "city") or None,
                 "state": _cell(row, "state") or None,
@@ -506,6 +532,7 @@ async def upload_prospects(file: UploadFile = File(...), session: Session = Depe
                 "lead_type": norm_lead_type(_cell(row, "lead_type")), "category": norm_category(_cell(row, "category_interest")),
                 "temperature": norm_temperature(_cell(row, "lead_temperature")),
                 "background": _cell(row, "professional_background") or None,
+                "referred_by": (_cell(row, "referred_by") or "")[:MAX_REFERENCE] or None,
             })
             inserted += 1
         session.commit()
@@ -520,6 +547,9 @@ async def upload_prospects(file: UploadFile = File(...), session: Session = Depe
 
 
 # ----------------------------------------------------------------------------- add / edit
+MAX_REFERENCE = 200
+
+
 class ProspectCreate(BaseModel):
     name: str
     contact: Optional[str] = None
@@ -537,6 +567,7 @@ class ProspectCreate(BaseModel):
     category_interest: Optional[str] = None
     lead_temperature: Optional[str] = None
     professional_background: Optional[str] = None
+    referred_by: Optional[str] = Field(default=None, max_length=MAX_REFERENCE)   # who referred the lead
 
 
 class ProspectUpdate(BaseModel):
@@ -556,6 +587,7 @@ class ProspectUpdate(BaseModel):
     category_interest: Optional[str] = None
     lead_temperature: Optional[str] = None
     professional_background: Optional[str] = None
+    referred_by: Optional[str] = Field(default=None, max_length=MAX_REFERENCE)
     expected_investment_date: Optional[str] = None   # YYYY-MM-DD, or '' to clear
 
 
@@ -591,9 +623,9 @@ def create_prospect(data: ProspectCreate, session: Session = Depends(get_session
             INSERT INTO {T_CLIENTS}
             (name, contact, email, city, state, handled_by, remarks, last_contact_date_time, profile, follow_up_reminder,
              action, meeting_type, owner_email, lead_type, category_interest, lead_temperature, professional_background,
-             source, created_at)
+             referred_by, source, created_at)
             VALUES (:name, :contact, :email, :city, :state, :handled_by, :remarks, :lc, :profile, :fu,
-                    :action, :meeting_type, :owner, :lead_type, :category, :temperature, :background, 'portal', NOW())
+                    :action, :meeting_type, :owner, :lead_type, :category, :temperature, :background, :referred_by, 'portal', NOW())
             RETURNING id
         """), params={
             "owner": (user.get("email_id") or "").strip().lower(), "name": name_val, "contact": _clean(data.contact),
@@ -601,7 +633,7 @@ def create_prospect(data: ProspectCreate, session: Session = Depends(get_session
             "handled_by": _handler_for(session, user, data.handled_by), "remarks": _clean(data.remarks), "lc": lc,
             "profile": _clean(data.profile), "fu": fu.date() if fu else None, "action": _clean(data.action),
             "meeting_type": _clean(data.meeting_type), "lead_type": lead_type, "category": category,
-            "temperature": temperature, "background": _clean(data.professional_background),
+            "temperature": temperature, "background": _clean(data.professional_background), "referred_by": _clean(data.referred_by),
         }).one()[0]
         session.commit()
         return {"message": "Prospective lead added successfully", "id": new_id}

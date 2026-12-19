@@ -71,12 +71,13 @@ def ensure_plan_table(session: Session) -> None:
 
 # ----------------------------------------------------------------------------- what each RM has on
 def _pending(session: Session, today: date) -> list:
-    """Every open lead's pending follow-up dated today or earlier, with the lead's details."""
+    """Every open lead's pending follow-up dated today or earlier, with the lead's details; also a closed
+    lead's follow-up when it was asked for at closing (Confirm / Not interested with a follow-up date)."""
     rows = session.exec(text(f"""
         SELECT * FROM (
             SELECT DISTINCT ON (j.client_id)
                    j.id AS journey_id, j.client_id, j.follow_up_date, j.time_slot, j.meeting_mode, j.meeting_city,
-                   j.meeting_state, j.meeting_venue, j.meeting_link, j.message AS booking_note,
+                   j.meeting_state, j.meeting_venue, j.meeting_link, j.message AS booking_note, j.entry_kind AS pending_kind,
                    c.name, c.contact, c.handled_by, c.owner_email, c.lead_type, c.lead_temperature, c.category_interest,
                    c.professional_background, c.expected_investment_date,
                    {latest_status_expr('c')} AS status,
@@ -88,7 +89,7 @@ def _pending(session: Session, today: date) -> list:
         WHERE follow_up_date <= :today
         ORDER BY follow_up_date, time_slot NULLS LAST, name
     """), params={"today": today}).mappings().all()
-    return [dict(r) for r in rows if (r.get("status") or "") not in TERMINAL_STATUSES]
+    return [dict(r) for r in rows if (r.get("status") or "") not in TERMINAL_STATUSES or r.get("pending_kind") == "close"]
 
 
 def _investments(session: Session, today: date) -> list:

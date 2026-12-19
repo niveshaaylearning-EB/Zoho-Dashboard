@@ -8,6 +8,8 @@ import ProspectiveJourneyModal from '../components/ProspectiveJourneyModal';
 import LeadBoard from '../components/LeadBoard';
 import ConfirmModal from '../components/ConfirmModal';
 import AifRecipients from '../components/AifRecipients';
+import CloseDetails from '../components/CloseDetails';
+import ReferenceInput from '../components/ReferenceInput';
 import ReminderNumbersDialog from '../components/ReminderNumbersDialog';
 import WhatsAppIntakeDialog from '../components/WhatsAppIntakeDialog';
 import BasketPicker from '../components/BasketPicker';
@@ -21,7 +23,7 @@ import { Pagination } from '../components/ui/pagination';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { useToast } from '../components/ui/toast';
-import { SegmentedTabs, TEMP, TempLabel } from '../components/LeadBadges';
+import { SegmentedTabs, TEMP, TempLabel, fmtDate } from '../components/LeadBadges';
 import {
     CATEGORY_OPTIONS, CLOSE_ACTIONS, FOLLOW_UP_STATUS_OPTIONS, aifEmailNote, LEAD_TYPE_OPTIONS, TEMPERATURE_OPTIONS, statusLabel,
 } from '../lib/prospectiveOptions';
@@ -30,7 +32,7 @@ import useTitle from '../lib/useTitle';
 import { cn } from '../lib/utils';
 import {
     closeProspectiveClient, createProspectiveClient, currentUser, deleteProspectiveClient, deleteProspectiveClientsBulk, displayName, downloadDailyPlan,
-    exportProspects, getTeamUsers, getProspectiveAccess, getProspectiveCities, getProspectiveClients, getProspectiveHandlers,
+    exportProspects, getTeamUsers, getProspectiveAccess, getProspectiveCities, getProspectiveClients, getProspectiveHandlers, getProspectiveReferences,
     getProspectiveStates, getProspectiveSummary, grantProspectiveAccess, isAdmin as isAdminUser,
     revokeProspectiveAccess, updateProspectiveClient, uploadProspectiveClients,
 } from '../services/api';
@@ -39,10 +41,10 @@ const PAGE_SIZES = [15, 30, 50];
 const DUE_LABEL = { today: 'Due today', week: 'Due this week', overdue: 'Overdue' };
 const BOARD_LIMIT = 400;
 const SESSION_KEY = 'prospect_portal_filters';
-const EMPTY_FILTERS = { city: [], state: [], handler: [], search: '', status: '', lead_type: [], category: [], temperature: [], due: '' };
+const EMPTY_FILTERS = { city: [], state: [], handler: [], search: '', status: '', lead_type: [], category: [], temperature: [], due: '', referred_by: [] };
 const EMPTY_FORM = {
     name: '', contact: '', email: '', state: '', city: '', handled_by: '', last_contact_date_time: '', remarks: '',
-    lead_type: '', category_interest: '', lead_temperature: '', professional_background: '',
+    lead_type: '', category_interest: '', lead_temperature: '', professional_background: '', referred_by: '',
 };
 const REQUIRED = ['name', 'contact'];
 const STATUS_FILTER_OPTIONS = [
@@ -130,6 +132,7 @@ export default function Prospects() {
     const [states, setStates] = useState([]);
     const [cities, setCities] = useState([]);
     const [handlers, setHandlers] = useState([]);
+    const [references, setReferences] = useState([]);
     const [selectedIds, setSelectedIds] = useState([]);
     const [journeyClient, setJourneyClient] = useState(null);
 
@@ -152,6 +155,7 @@ export default function Prospects() {
     const [deleting, setDeleting] = useState(false);
     const [closing, setClosing] = useState(null);   // { client, decision }
     const [aifPick, setAifPick] = useState(null);   // Transfer to AIF: { emails, save, ready }
+    const [closeExtra, setCloseExtra] = useState(null);   // Confirm / Not interested: { note, followUp, ready }
     const [closeBusy, setCloseBusy] = useState(false);
 
     // Share access
@@ -203,8 +207,8 @@ export default function Prospects() {
 
     const fetchOptions = useCallback(async () => {
         try {
-            const [s, c, h] = await Promise.all([getProspectiveStates(), getProspectiveCities(), getProspectiveHandlers()]);
-            setStates(s.data || []); setCities(c.data || []); setHandlers(h.data || []);
+            const [s, c, h, r] = await Promise.all([getProspectiveStates(), getProspectiveCities(), getProspectiveHandlers(), getProspectiveReferences()]);
+            setStates(s.data || []); setCities(c.data || []); setHandlers(h.data || []); setReferences((r.data || []).map((x) => x.name));
         } catch { /* filters just stay empty */ }
     }, []);
     const fetchSummary = useCallback(async () => { try { setSummary((await getProspectiveSummary()).data); } catch { /* strip stays blank */ } }, []);
@@ -233,7 +237,7 @@ export default function Prospects() {
     listChips('temperature', 'Temperature'); listChips('lead_type', 'Type'); listChips('category', 'Basket');
     if (filters.status) chips.push({ id: 'status', group: 'Status', label: STATUS_FILTER_OPTIONS.find((o) => o.value === filters.status)?.label || filters.status, remove: () => setF({ status: '' }) });
     if (filters.due) chips.push({ id: 'due', group: 'Follow-up', label: DUE_LABEL[filters.due] || filters.due, remove: () => setF({ due: '' }) });
-    listChips('handler', 'Handled by'); listChips('state', 'State'); listChips('city', 'City');
+    listChips('handler', 'Handled by'); listChips('state', 'State'); listChips('city', 'City'); listChips('referred_by', 'Reference');
 
     const doExport = async () => {
         setExporting(true);
@@ -295,11 +299,15 @@ export default function Prospects() {
         if (!closing) return;
         setCloseBusy(true);
         try {
-            const aif = closing.decision === 'transfer_aif' && aifPick ? { aif_emails: aifPick.emails, save_aif_emails: aifPick.save } : undefined;
-            const res = await closeProspectiveClient(closing.client.id, closing.decision, closing.decision === 'transfer_aif' ? aifPick?.reason : null, aif);
-            const parts = [CLOSE_ACTIONS[closing.decision].done(closing.client.name), aifEmailNote(res.data)].filter(Boolean);
+            const withDetails = closing.decision === 'confirm' || closing.decision === 'not_interested';
+            const extra = closing.decision === 'transfer_aif' && aifPick ? { aif_emails: aifPick.emails, save_aif_emails: aifPick.save }
+                : withDetails && closeExtra?.followUp ? { follow_up_date: closeExtra.followUp } : undefined;
+            const note = closing.decision === 'transfer_aif' ? aifPick?.reason : withDetails ? closeExtra?.note : null;
+            const res = await closeProspectiveClient(closing.client.id, closing.decision, note, extra);
+            const parts = [CLOSE_ACTIONS[closing.decision].done(closing.client.name), aifEmailNote(res.data),
+                res.data?.follow_up_date ? `Follow-up set for ${fmtDate(res.data.follow_up_date)}.` : ''].filter(Boolean);
             toast.success(parts.join(' '), 8000);
-            setClosing(null); refreshAll();
+            setClosing(null); setCloseExtra(null); refreshAll();
         } catch (e) { toast.error(e?.response?.data?.detail || e.message); }
         finally { setCloseBusy(false); }
     };
@@ -322,7 +330,7 @@ export default function Prospects() {
     const grant = async () => { if (!grantee) return; setShareBusy(true); setShareError(''); try { await grantProspectiveAccess(grantee); setGrantee(''); await loadGrants(); } catch (e) { setShareError(e?.response?.data?.detail || 'Failed to grant access.'); } finally { setShareBusy(false); } };
     const revoke = async (email) => { setShareBusy(true); setShareError(''); try { await revokeProspectiveAccess(email); await loadGrants(); } catch (e) { setShareError(e?.response?.data?.detail || 'Failed to revoke access.'); } finally { setShareBusy(false); } };
 
-    const activeFilterCount = ['city', 'state', 'handler', 'lead_type', 'category', 'temperature'].reduce((n, k) => n + (filters[k]?.length ? 1 : 0), 0) + (filters.status ? 1 : 0) + (filters.due ? 1 : 0);
+    const activeFilterCount = ['city', 'state', 'handler', 'lead_type', 'category', 'temperature', 'referred_by'].reduce((n, k) => n + (filters[k]?.length ? 1 : 0), 0) + (filters.status ? 1 : 0) + (filters.due ? 1 : 0);
     const tempActive = (t) => filters.temperature.length === 1 && filters.temperature[0] === t;
 
     return (
@@ -415,7 +423,7 @@ export default function Prospects() {
                 )}
 
                 {showFilters && (
-                    <div className="grid gap-2 border-b border-slate-200 bg-muted/30 p-3 animate-in fade-in slide-in-from-top-1 dark:border-slate-800 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+                    <div className="grid gap-2 border-b border-slate-200 bg-muted/30 p-3 animate-in fade-in slide-in-from-top-1 dark:border-slate-800 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8">
                         <MultiSelect options={TEMPERATURE_OPTIONS.map((t) => ({ label: t, value: t }))} selected={filters.temperature} onChange={(v) => setF({ temperature: v })} placeholder="Temperature" className="h-9" />
                         <MultiSelect options={LEAD_TYPE_OPTIONS.map((t) => ({ label: t, value: t }))} selected={filters.lead_type} onChange={(v) => setF({ lead_type: v })} placeholder="Lead type" className="h-9" />
                         <MultiSelect options={CATEGORY_OPTIONS.map((t) => ({ label: t, value: t }))} selected={filters.category} onChange={(v) => setF({ category: v })} placeholder="Baskets" className="h-9" />
@@ -423,6 +431,7 @@ export default function Prospects() {
                         <MultiSelect options={handlers.map((h) => ({ label: h, value: h }))} selected={filters.handler} onChange={(v) => setF({ handler: v })} placeholder="Handled by" className="h-9" />
                         <MultiSelect options={states.map((s) => ({ label: s, value: s }))} selected={filters.state} onChange={(v) => setF({ state: v })} placeholder="State" className="h-9" />
                         <MultiSelect options={cities.map((c) => ({ label: c, value: c }))} selected={filters.city} onChange={(v) => setF({ city: v })} placeholder="City" className="h-9" />
+                        <MultiSelect options={references.map((c) => ({ label: c, value: c }))} selected={filters.referred_by} onChange={(v) => setF({ referred_by: v })} placeholder="Reference" className="h-9" />
                     </div>
                 )}
 
@@ -467,6 +476,7 @@ export default function Prospects() {
                                 </Field>
                                 <Field label="State" optional><LocationSelect value={form.state} onChange={(v) => setForm((p) => ({ ...p, state: v, city: citiesOf(v).includes(p.city) ? p.city : '' }))} options={INDIA_STATES} placeholder="Select state" /></Field>
                                 <Field label="City" optional><LocationSelect value={form.city} onChange={(v) => setForm((p) => ({ ...p, city: v, state: p.state || stateOfCity(v) }))} options={form.state ? citiesOf(form.state) : ALL_CITIES} placeholder="Select city" /></Field>
+                                <Field label="Reference" optional className="sm:col-span-2"><ReferenceInput value={form.referred_by} onChange={(v) => setForm((p) => ({ ...p, referred_by: v }))} /></Field>
                             </div>
                         </Section>
                         <Section title="Profile">
@@ -548,13 +558,17 @@ export default function Prospects() {
                 title={toDelete === 'bulk' ? 'Delete selected leads' : 'Delete lead'}
                 description={toDelete === 'bulk' ? <>Delete <b>{selectedIds.length}</b> selected leads and their journeys? This is permanent.</> : <>Delete <b>"{toDelete?.name}"</b> and its journey? This is permanent.</>} />
 
-            <ConfirmModal isOpen={!!closing} onClose={() => setClosing(null)} onConfirm={confirmClose} loading={closeBusy}
+            <ConfirmModal isOpen={!!closing} onClose={() => { setClosing(null); setCloseExtra(null); }} onConfirm={confirmClose} loading={closeBusy}
                 variant={CLOSE_ACTIONS[closing?.decision]?.variant || 'default'}
                 confirmText={CLOSE_ACTIONS[closing?.decision]?.confirmText}
                 title={CLOSE_ACTIONS[closing?.decision]?.title}
-                confirmDisabled={closing?.decision === 'transfer_aif' && !aifPick?.ready}
+                confirmDisabled={(closing?.decision === 'transfer_aif' && !aifPick?.ready)
+                    || ((closing?.decision === 'confirm' || closing?.decision === 'not_interested') && closeExtra && !closeExtra.ready)}
                 description={<><b>{closing?.client?.name}</b> {CLOSE_ACTIONS[closing?.decision]?.body}
-                    {closing?.decision === 'transfer_aif' && <AifRecipients onChange={setAifPick} />}</>} />
+                    {closing?.decision === 'transfer_aif' && <AifRecipients onChange={setAifPick} />}
+                    {(closing?.decision === 'confirm' || closing?.decision === 'not_interested') && (
+                        <CloseDetails key={`${closing.client?.id}-${closing.decision}`} decision={closing.decision} onChange={setCloseExtra} />
+                    )}</>} />
         </div>
     );
 }

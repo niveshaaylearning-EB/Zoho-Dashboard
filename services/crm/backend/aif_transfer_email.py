@@ -35,6 +35,7 @@ def details(client: dict) -> list:
         ("Temperature", _v(client.get("lead_temperature"))),
         ("Baskets", _v(client.get("category_interest"))),
         ("Background", _v(client.get("professional_background"))),
+        ("Reference", _v(client.get("referred_by"))),
         ("Handled by", _v(client.get("handled_by"))),
     ]
 

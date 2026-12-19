@@ -180,7 +180,8 @@ export default function ProspectiveClientTable({
                                 </td>
                                 <td className={cn(TABLE.td, 'whitespace-nowrap text-slate-600 dark:text-slate-300')}>{c.handled_by || DASH}</td>
                                 <td className={cn(TABLE.td, 'whitespace-nowrap')}>
-                                    {closed || confirmed ? DASH : (
+                                    {closed || confirmed ? (c.next_meeting_kind === 'close' && c.next_meeting_at
+                                        ? <NextMeeting at={c.next_meeting_at} mode={c.next_meeting_mode} /> : DASH) : (
                                         <div className="flex flex-col gap-0.5">
                                             <NextMeeting at={c.next_meeting_at} mode={c.next_meeting_mode} />
                                             <ExpectedInvestment value={c.expected_investment_date} />

@@ -100,6 +100,13 @@ class CloseBody(BaseModel):
     # Transfer to AIF only: who gets the e-mail this time (default: the saved list), and (admin) save it as the list.
     aif_emails: Optional[List[str]] = Field(default=None, max_length=50)
     save_aif_emails: bool = False
+    # Confirm / Not interested only: an optional date to follow up again (YYYY-MM-DD, today or later). It is
+    # kept on the closing entry and shows as the lead's next follow-up, in Due / Overdue and the daily plan.
+    follow_up_date: Optional[str] = Field(default=None, max_length=10)
+
+
+class FollowUpDoneBody(BaseModel):
+    note: Optional[str] = Field(default=None, max_length=2000)
 
 
 @router.get("/journey/slots")
@@ -183,7 +190,8 @@ def get_journey(client_id: int, session: Session = Depends(get_session), user: d
 
 KIND_LABEL = {"meeting": "Meeting booked", "call": "Call logged", "outcome": "Meeting outcome", "note": "Note",
               "close": "Lead closed", "revive": "Lead revived"}
-SOURCE_LABEL = {"portal": "Added in the CRM", "upload": "Excel / CSV upload", "whatsapp": "WhatsApp"}
+SOURCE_LABEL = {"portal": "Added in the CRM", "upload": "Excel / CSV upload", "whatsapp": "WhatsApp", "partner": "From AIF team",
+                "website": "Website forms"}
 
 
 @router.get("/{client_id}/export")
@@ -197,7 +205,8 @@ def export_lead(client_id: int, session: Session = Depends(get_session), user: d
         ("City", clean_text(c.get("city"))), ("State", clean_text(c.get("state"))), ("Handled by", c.get("handled_by")),
         ("Temperature", c.get("lead_temperature")), ("Lead type", c.get("lead_type")), ("Category", c.get("category_interest")),
         ("Status", STATUS_LABEL.get(status, status) or "No follow-up yet"), ("Expected investment", as_date(c.get("expected_investment_date"))),
-        ("Professional background", c.get("professional_background")), ("Notes", clean_text(c.get("remarks"))),
+        ("Professional background", c.get("professional_background")), ("Reference", clean_text(c.get("referred_by"))),
+        ("Notes", clean_text(c.get("remarks"))),
         ("Added on", as_datetime(c.get("created_at"))), ("Source", SOURCE_LABEL.get(c.get("source"), c.get("source") or "")),
     ])])
     journey = Sheet("Journey", entries, [
@@ -292,8 +301,17 @@ def _add_entry(session: Session, user: dict, client: dict, body: JourneyEntryCre
             expected = _parse_date(body.expected_investment_date) if body.expected_investment_date.strip() else None
             if expected and expected < date.today():
                 raise HTTPException(status_code=400, detail="The expected investment date must be today or later")
-    elif kind == "close" and status_val not in TERMINAL_STATUSES:
-        raise HTTPException(status_code=400, detail="A closing entry needs the status Subscribed, Not Interested or Transferred to AIF")
+    elif kind == "close":
+        if status_val not in TERMINAL_STATUSES:
+            raise HTTPException(status_code=400, detail="A closing entry needs the status Subscribed, Not Interested or Transferred to AIF")
+        if (body.follow_up_date or "").strip():
+            # Confirm / Not interested with a date to follow up again: date only, nothing sent to the prospect.
+            if status_val not in ("Subscribed", "Not Interested"):
+                raise HTTPException(status_code=400, detail="A follow-up date can only be set when confirming or marking not interested")
+            d = _parse_date(body.follow_up_date)
+            if d < date.today():
+                raise HTTPException(status_code=400, detail="The follow-up date must be today or a future date")
+            mode = "Call"
     try:
         new_id = session.exec(text(f"""
             INSERT INTO {T_JOURNEY} (client_id, follow_up_status, message, follow_up_date, time_slot, created_by,
@@ -386,7 +404,7 @@ def _email_aif_team(session: Session, client: dict, user: dict, who: str, reason
         WHERE client_id = :c AND id <> :skip ORDER BY created_at DESC, id DESC LIMIT 10
     """), params={"c": client["id"], "skip": skip_entry or 0}).all()
     lead = dict(client)
-    for k in ("city", "state", "email", "professional_background"):
+    for k in ("city", "state", "email", "professional_background", "referred_by"):
         lead[k] = clean_text(lead.get(k))
     subject, plain, html = aif_transfer_email.build(lead, who, user["email_id"], reason,
                                                      [tuple(r) for r in rows])
@@ -436,6 +454,9 @@ def close_lead(client_id: int, body: CloseBody, session: Session = Depends(get_s
     else:
         raise HTTPException(status_code=400, detail="decision must be 'confirm', 'not_interested', 'transfer_aif' or 'revive'")
     note = (body.note or "").strip() or default_note
+    follow_up = (body.follow_up_date or "").strip() or None
+    if follow_up and status_val not in ("Subscribed", "Not Interested"):
+        raise HTTPException(status_code=400, detail="A follow-up date can only be set when confirming or marking not interested")
     aif_to = None
     if status_val == TRANSFERRED_AIF and body.aif_emails is not None:
         # Checked before anything is recorded, so a typo does not leave a half-done transfer.
@@ -445,8 +466,10 @@ def close_lead(client_id: int, body: CloseBody, session: Session = Depends(get_s
             raise HTTPException(status_code=400, detail=str(e))
         if body.save_aif_emails and user.get("role") != "admin":
             raise HTTPException(status_code=403, detail="Only an admin can save the e-mail list")
-    result = _add_entry(session, user, dict(client), JourneyEntryCreate(follow_up_status=status_val, message=note))
+    result = _add_entry(session, user, dict(client),
+                        JourneyEntryCreate(follow_up_status=status_val, message=note, follow_up_date=follow_up))
     result["status"] = status_val
+    result["follow_up_date"] = follow_up
     if status_val == TRANSFERRED_AIF:
         to = aif_to if aif_to is not None else aif_team_emails()
         result["aif_email"] = _email_aif_team(session, dict(client), user, who, (body.note or "").strip(), to,
@@ -464,6 +487,47 @@ def close_lead(client_id: int, body: CloseBody, session: Session = Depends(get_s
         row_id = partner.record_transfer(engine, session, dict(client), note, who, user["email_id"])
         result["aif_link"] = "queued" if row_id and partner.connected() else "waiting" if row_id else "failed"
     return result
+
+
+@router.post("/{client_id}/journey/{entry_id}/done")
+def follow_up_done(client_id: int, entry_id: int, body: FollowUpDoneBody, session: Session = Depends(get_session),
+                   user: dict = Depends(get_current_user)):
+    """Tick off a follow-up that was asked for when the lead was confirmed / marked not interested: a note
+    that answers it (outcome_for), so it leaves Due / Overdue and the daily plan. The lead's status stays."""
+    ensure_prospect_tables(session)
+    client = client_row(session, client_id)
+    if not client:
+        raise HTTPException(status_code=404, detail="Prospective lead not found")
+    require_client_owner(session, user, dict(client))
+    row = session.exec(text(f"""
+        SELECT id, follow_up_date, follow_up_status, entry_kind FROM {T_JOURNEY} WHERE id = :i AND client_id = :c
+    """), params={"i": entry_id, "c": client_id}).mappings().first()
+    if not row or not row["follow_up_date"]:
+        raise HTTPException(status_code=404, detail="That follow-up was not found on this lead")
+    if _kind_of(dict(row)) != "close":
+        raise HTTPException(status_code=400, detail="Only a follow-up set when the lead was closed is marked done here")
+    who = handlers.name_for_user(user["email_id"], user.get("name"))
+    message = (body.note or "").strip() or f"Follow-up done by {who}."
+    try:
+        new = session.exec(text(f"""
+            INSERT INTO {T_JOURNEY} (client_id, follow_up_status, message, created_by, entry_kind, outcome_for)
+            SELECT :c, '', :msg, :by, 'note', :ofor
+            WHERE NOT EXISTS (SELECT 1 FROM {T_JOURNEY} o WHERE o.outcome_for = :ofor)
+            RETURNING id
+        """), params={"c": client_id, "msg": message, "by": user["email_id"], "ofor": entry_id}).first()
+        if not new:
+            session.rollback()
+            raise HTTPException(status_code=409, detail="This follow-up is already marked done")
+        session.exec(text(f"UPDATE {T_CLIENTS} SET last_contact_date_time = NOW() WHERE id = :c"), params={"c": client_id})
+        sync_follow_up_reminder(session, client_id)
+        session.commit()
+    except HTTPException:
+        raise
+    except Exception:
+        session.rollback()
+        logger.exception("Failed to mark follow-up %s done", entry_id)
+        raise HTTPException(status_code=500, detail="Failed to mark the follow-up done")
+    return {"id": new[0], "entry_kind": "note", "outcome_for": entry_id}
 
 
 @router.delete("/journey/{entry_id}")

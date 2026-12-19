@@ -147,6 +147,168 @@ function Tracking({ t, series, months }) {
     );
 }
 
+const pctText = (v) => `${v}%`;
+const fmtDay = (d) => (d ? new Date(`${d.slice(0, 10)}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
+const SectionHead = ({ title, children }) => (
+    <div className="pt-2">
+        <h3 className="text-lg font-semibold tracking-tight">{title}</h3>
+        {children && <p className="text-sm text-slate-500">{children}</p>}
+    </div>
+);
+const Stat = ({ label, value, sub, tone }) => (
+    <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-soft dark:border-slate-800 dark:bg-slate-900">
+        <div className="text-xs text-slate-500 dark:text-slate-400">{label}</div>
+        <div className={cn('mt-0.5 text-xl font-semibold tabular-nums', tone === 'amber' && 'text-amber-600', tone === 'red' && 'text-red-600')}>{value}</div>
+        {sub && <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">{sub}</div>}
+    </div>
+);
+
+// Leads per group with how they turned out; the bar shows the conversion rate.
+const ConvTable = ({ rows, first, empty = 'No data yet.' }) => (
+    <table className="w-full text-sm">
+        <thead><tr className="text-left text-[11px] uppercase tracking-wider text-muted-foreground">
+            <th className="py-1.5">{first}</th><th className="py-1.5 text-right">Leads</th><th className="py-1.5 text-right">Confirmed</th><th className="w-28 py-1.5 pl-3">Conversion</th>
+        </tr></thead>
+        <tbody>
+            {rows.map((r) => (
+                <tr key={r.label} className="border-t border-slate-100 dark:border-slate-800">
+                    <td className="max-w-[160px] truncate py-1.5" title={r.label}>{r.label === 'Subscribed' ? 'Confirmed' : r.label}</td>
+                    <td className="py-1.5 text-right font-medium tabular-nums">{r.leads}</td>
+                    <td className="py-1.5 text-right tabular-nums">{r.confirmed}</td>
+                    <td className="py-1.5 pl-3">
+                        <div className="flex items-center gap-1.5">
+                            <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"><div className="h-full rounded-full bg-emerald-600" style={{ width: `${Math.min(100, r.conversion_pct)}%` }} /></div>
+                            <span className="w-10 text-right text-[11px] tabular-nums text-muted-foreground">{pctText(r.conversion_pct)}</span>
+                        </div>
+                    </td>
+                </tr>
+            ))}
+            {rows.length === 0 && <tr><td colSpan={4} className="py-3 text-center text-xs text-muted-foreground">{empty}</td></tr>}
+        </tbody>
+    </table>
+);
+
+const ACTIVITY_SERIES = [['calls', 'Calls', '#014CAE'], ['meetings', 'Meetings booked', '#AC4D3B'], ['outcomes', 'Meeting outcomes', '#456233'], ['notes', 'Notes', '#C9BA92']];
+const OUTCOME_SERIES = [['conversions', 'Confirmed', '#456233'], ['not_interested', 'Not interested', '#AC4D3B'], ['transferred_aif', 'To AIF', '#014CAE']];
+
+// Everything else the lead data tells: references, outcomes, which segments convert, places, the team's activity, pipeline health.
+function Insights({ ins, series, months }) {
+    const ref = ins.references, act = ins.activity, hl = ins.health;
+    const tick = months > 12 ? 3 : 1;
+    return (
+        <>
+            <SectionHead title="References">Leads that came through someone, and how each reference's leads are doing (all time).</SectionHead>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <Stat label="Leads with a reference" value={ref.leads_with_reference} sub={`${ref.share_pct}% of all leads`} />
+                <Stat label="People referring" value={ref.referrers} />
+                <Stat label="Confirmed from references" value={ref.confirmed} sub={`${ref.conversion_pct}% conversion`} />
+                <Stat label="Conversion without a reference" value={pctText(ref.no_reference_conversion_pct)} sub="for comparison" />
+            </div>
+            <Panel title="Leads by reference">
+                <div className="overflow-x-auto">
+                    <table className="w-full min-w-[720px] text-sm">
+                        <thead><tr className="text-left text-[11px] uppercase tracking-wider text-muted-foreground">
+                            <th className="py-1.5">Reference</th><th className="py-1.5 text-right">Leads</th><th className="py-1.5 text-right">Last {months} months</th>
+                            <th className="py-1.5 text-right">Open</th><th className="py-1.5 text-right">Confirmed</th><th className="py-1.5 text-right">Not interested</th>
+                            <th className="py-1.5 text-right">To AIF</th><th className="py-1.5 text-right">Conversion</th><th className="py-1.5 text-right">Last referred</th>
+                        </tr></thead>
+                        <tbody>
+                            {ref.rows.map((r) => (
+                                <tr key={r.label} className="border-t border-slate-100 dark:border-slate-800">
+                                    <td className="py-1.5 font-medium">{r.label}</td><td className="py-1.5 text-right font-medium tabular-nums">{r.leads}</td>
+                                    <td className="py-1.5 text-right tabular-nums">{r.in_period}</td><td className="py-1.5 text-right tabular-nums">{r.open}</td>
+                                    <td className="py-1.5 text-right tabular-nums">{r.confirmed}</td><td className="py-1.5 text-right tabular-nums">{r.not_interested}</td>
+                                    <td className="py-1.5 text-right tabular-nums">{r.transferred_aif}</td><td className="py-1.5 text-right text-muted-foreground">{pctText(r.conversion_pct)}</td>
+                                    <td className="py-1.5 text-right text-muted-foreground">{fmtDay(r.last_at)}</td>
+                                </tr>
+                            ))}
+                            {ref.rows.length === 0 && <tr><td colSpan={9} className="py-3 text-center text-xs text-muted-foreground">No lead has a reference yet. Fill in "Reference" when adding or editing a lead.</td></tr>}
+                        </tbody>
+                    </table>
+                </div>
+            </Panel>
+
+            <SectionHead title="Outcomes and activity">What happened to leads each month, and the follow-up work behind it (last {months} months).</SectionHead>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                <Stat label="Calls logged" value={act.calls} />
+                <Stat label="Meetings booked" value={act.meetings} />
+                <Stat label="Meeting outcomes" value={act.outcomes} />
+                <Stat label="Notes" value={act.notes} />
+                <Stat label="Leads worked on" value={act.leads_touched} />
+            </div>
+            <div className="grid gap-3 lg:grid-cols-2">
+                {[['Outcomes per month', OUTCOME_SERIES], ['Follow-up activity per month', ACTIVITY_SERIES]].map(([title, defs]) => (
+                    <Panel key={title} title={title}>
+                        <div className="h-56">
+                            <ResponsiveContainer width="100%" height="100%">
+                                <BarChart data={series} margin={{ top: 5, right: 5, left: -20, bottom: 0 }}>
+                                    <CartesianGrid strokeDasharray="3 3" stroke="#E2D5B2" vertical={false} />
+                                    <XAxis dataKey="label" tick={{ fontSize: 9 }} interval={tick} />
+                                    <YAxis tick={{ fontSize: 10 }} allowDecimals={false} width={36} />
+                                    <Tooltip formatter={(v, n) => [v, (defs.find((d) => d[0] === n) || [])[1] || n]} />
+                                    <Legend formatter={(v) => (defs.find((d) => d[0] === v) || [])[1] || v} wrapperStyle={{ fontSize: 11 }} />
+                                    {defs.map(([key, , color]) => <Bar key={key} dataKey={key} stackId="a" fill={color} />)}
+                                </BarChart>
+                            </ResponsiveContainer>
+                        </div>
+                    </Panel>
+                ))}
+            </div>
+            <div className="grid gap-3 lg:grid-cols-3">
+                <Panel title="How meetings were held"><Bars items={act.meeting_modes} /></Panel>
+                <Panel title="Results of calls and meetings"><Bars items={act.results.map((r) => ({ ...r, label: r.label === 'Subscribed' ? 'Confirmed' : r.label }))} /></Panel>
+                <Panel title="Who is doing the follow-ups" className="lg:row-span-1">
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-sm">
+                            <thead><tr className="text-left text-[11px] uppercase tracking-wider text-muted-foreground">
+                                <th className="py-1.5">Person</th><th className="py-1.5 text-right" title="Calls">Calls</th><th className="py-1.5 text-right" title="Meetings booked">Meet.</th>
+                                <th className="py-1.5 text-right" title="Leads worked on">Leads</th><th className="py-1.5 text-right">Conf.</th>
+                            </tr></thead>
+                            <tbody>
+                                {act.people.map((r) => (
+                                    <tr key={r.label} className="border-t border-slate-100 dark:border-slate-800" title={`${r.entries} entries · ${r.outcomes} outcomes · ${r.notes} notes${r.last_at ? ` · last ${r.last_at}` : ''}`}>
+                                        <td className="max-w-[120px] truncate py-1.5">{r.label}</td><td className="py-1.5 text-right tabular-nums">{r.calls}</td>
+                                        <td className="py-1.5 text-right tabular-nums">{r.meetings}</td><td className="py-1.5 text-right tabular-nums">{r.leads}</td>
+                                        <td className="py-1.5 text-right tabular-nums">{r.confirmed}</td>
+                                    </tr>
+                                ))}
+                                {act.people.length === 0 && <tr><td colSpan={5} className="py-3 text-center text-xs text-muted-foreground">No follow-ups in this period.</td></tr>}
+                            </tbody>
+                        </table>
+                    </div>
+                </Panel>
+            </div>
+
+            <SectionHead title="Which leads convert">Leads and confirmations by temperature, type and basket (all time).</SectionHead>
+            <div className="grid gap-3 lg:grid-cols-3">
+                <Panel title="By temperature"><ConvTable rows={ins.segments.temperature} first="Temperature" /></Panel>
+                <Panel title="By lead type"><ConvTable rows={ins.segments.lead_type} first="Lead type" /></Panel>
+                <Panel title="By basket"><ConvTable rows={ins.segments.basket} first="Basket" /></Panel>
+            </div>
+
+            <SectionHead title="Where leads are">The states and cities with the most leads (all time).</SectionHead>
+            <div className="grid gap-3 lg:grid-cols-2">
+                <Panel title="By state"><ConvTable rows={ins.places.state} first="State" /></Panel>
+                <Panel title="By city"><ConvTable rows={ins.places.city} first="City" /></Panel>
+            </div>
+
+            <SectionHead title="Open pipeline health">Every lead still open, whenever it was added: how old it is, whether it is being followed up, and when money is expected.</SectionHead>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                <Stat label="Open leads" value={hl.open} sub={hl.avg_age_days !== null ? `${hl.avg_age_days} days old on average` : undefined} />
+                <Stat label="Never followed up" value={hl.never_followed_up} tone={hl.never_followed_up ? 'amber' : undefined} sub="no entry in the journey yet" />
+                <Stat label="Untouched for 30+ days" value={hl.untouched_30_days} tone={hl.untouched_30_days ? 'amber' : undefined} sub="no follow-up in a month" />
+                <Stat label="Follow-up overdue" value={hl.overdue_followups} tone={hl.overdue_followups ? 'red' : undefined} sub="reminder date has passed" />
+                <Stat label="Investment expected this month" value={(hl.expected.find((x) => x.label === 'This month') || {}).count || 0}
+                    sub={`${(hl.expected.find((x) => x.label === 'Next 3 months') || {}).count || 0} in the next 3 months`} />
+            </div>
+            <div className="grid gap-3 lg:grid-cols-2">
+                <Panel title="Age of open leads"><Bars items={hl.age} /></Panel>
+                <Panel title="Expected investment date (open leads)"><Bars items={hl.expected} colorFor={(l) => (l === 'Date passed' ? '#C0574A' : l === 'Not set' ? '#C9BA92' : '#456233')} /></Panel>
+            </div>
+        </>
+    );
+}
+
 export default function Analytics() {
     useTitle('Analytics');
     const toast = useToast();
@@ -176,7 +338,7 @@ export default function Analytics() {
             <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
                 <div>
                     <h2 className="text-2xl font-bold tracking-tight">Analytics</h2>
-                    <p className="mt-0.5 text-sm text-slate-500">How the pipeline is growing and how fast leads turn into clients.</p>
+                    <p className="mt-0.5 text-sm text-slate-500">How the pipeline is growing, where leads come from, who refers them, and how fast they turn into clients.</p>
                 </div>
                 <div className="flex items-center gap-2">
                     <SegmentedTabs value={months} onChange={setMonths} options={[6, 12, 24].map((m) => ({ value: m, label: `${m} months` }))} />
@@ -274,6 +436,7 @@ export default function Analytics() {
                     </div>
 
                     {data.tracking && <Tracking t={data.tracking} series={data.series} months={months} />}
+                    {data.insights && <Insights ins={data.insights} series={data.series} months={months} />}
                     <p className="text-[11px] text-muted-foreground">As of {data.as_of}. Growth compares new leads by the date they were added; conversion time runs from that date to the first Confirmed follow-up. Admins see every lead, others their own and shared leads.</p>
                 </>
             )}
