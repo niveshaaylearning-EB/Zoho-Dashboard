@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import Session, text
 
 import handlers
+import website_leads as W
 from auth_utils import get_current_user, require_admin
 from database import get_session
 from exports import Col, Sheet, build_workbook, describe_filters, mode_label, slot_12h, stamp, xlsx_response
@@ -202,13 +203,17 @@ def list_prospects(
     offset = (max(1, int(page)) - 1) * limit
 
     total = int(session.exec(text(f"SELECT COUNT(*) FROM {T_CLIENTS} t WHERE {where_str}"), params=params).one()[0])
+    # A website lead: the form it came in through (the submission that made the lead; else the first one added).
+    W.ensure_table(session)
+    website_form = (f"CASE WHEN t.source = 'website' THEN (SELECT w.form_name FROM {W.T_WEB} w WHERE w.client_id = t.id "
+                    f"ORDER BY (w.status = 'assigned') DESC, w.received_at, w.id LIMIT 1) END") if W.table_ready else "NULL"
     rows = session.exec(text(f"""
         SELECT t.id, t.name, t.contact, t.email, t.city, t.state, t.handled_by, t.remarks,
                t.last_contact_date_time, t.profile, t.follow_up_reminder, t.action, t.meeting_type,
                t.owner_email, t.lead_type, t.category_interest, t.lead_temperature, t.professional_background,
                t.created_at, t.source, t.expected_investment_date, t.referred_by, {STATUS_EXPR} AS current_status, {NEXT_MEETING_EXPR} AS next_meeting,
                {LAST_ENTRY_AT_EXPR} AS last_entry_at, {LAST_ENTRY_BY_EXPR} AS last_entry_by, {LAST_NOTE_EXPR} AS last_note,
-               {CONFIRMED_AT_EXPR} AS confirmed_at, {CONFIRMED_BY_EXPR} AS confirmed_by
+               {CONFIRMED_AT_EXPR} AS confirmed_at, {CONFIRMED_BY_EXPR} AS confirmed_by, {website_form} AS website_form
         FROM {T_CLIENTS} t
         WHERE {where_str}
         ORDER BY {STATUS_RANK}, {sort_key} {order} NULLS LAST, t.id

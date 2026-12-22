@@ -154,8 +154,9 @@ export default function ProspectiveClientTable({
                                                 </button>
                                                 {isNew && <span className="rounded-full bg-indigo-50 px-1.5 py-px text-[10px] font-semibold text-indigo-600 ring-1 ring-inset ring-indigo-600/10 dark:bg-indigo-900/30 dark:text-indigo-300 dark:ring-indigo-500/20">New</span>}
                                                 {c.source === 'website' && (
-                                                    <span title="Came in through a website form (Website Leads)" className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-sky-50 px-1.5 py-px text-[10px] font-semibold text-sky-700 ring-1 ring-inset ring-sky-600/10 dark:bg-sky-900/30 dark:text-sky-300 dark:ring-sky-500/20">
-                                                        <Globe className="h-2.5 w-2.5" />Website
+                                                    <span title={c.website_form ? `Came in through the website form "${c.website_form}" (Website Leads)` : 'Came in through a website form (Website Leads)'}
+                                                        className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-sky-50 px-1.5 py-px text-[10px] font-semibold text-sky-700 ring-1 ring-inset ring-sky-600/10 dark:bg-sky-900/30 dark:text-sky-300 dark:ring-sky-500/20">
+                                                        <Globe className="h-2.5 w-2.5" />Website{c.website_form ? <span className="font-medium">&nbsp;·&nbsp;{c.website_form}</span> : null}
                                                     </span>
                                                 )}
                                                 {wa && (

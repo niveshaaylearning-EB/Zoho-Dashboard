@@ -9,7 +9,8 @@ export const SUBSCRIBER_STATUS_FILTERS = ["ACTIVE", "UNSUB", "REQUESTED", "ALL"]
 export type SubscriberStatusFilter = (typeof SUBSCRIBER_STATUS_FILTERS)[number];
 
 /**
- * Builds an .xlsx workbook of subscribers for the given basket(s), filtered by status:
+ * Builds an .xlsx workbook of subscribers for the given basket(s), filtered by one or more statuses
+ * (a person is included when any of their basket rows matches any of the picked statuses):
  * ACTIVE (SUBSCRIBED / GRACE PERIOD / SUBSCRIBED_USER_CANCELLED — see ACTIVE_CYCLE_STATUSES,
  * matching who actually gets pushed to Zoho), UNSUB (raw status "UNSUBSCRIBED" only), REQUESTED
  * (raw status "REQUESTED_ACCESS" only — asked for access but never subscribed), or ALL
@@ -21,16 +22,18 @@ export type SubscriberStatusFilter = (typeof SUBSCRIBER_STATUS_FILTERS)[number];
  */
 export async function buildSubscriberExportWorkbook(
   portfolioCodes: PortfolioCode[],
-  statusFilter: SubscriberStatusFilter,
+  statusFilters: SubscriberStatusFilter[],
 ): Promise<Buffer> {
-  const everyClient = statusFilter === "ALL" && portfolioCodes.length === 0;
+  // ALL already holds every status, so it wins over anything picked with it.
+  const all = statusFilters.includes("ALL");
+  const everyClient = all && portfolioCodes.length === 0;
   const conditions = everyClient ? [] : [inArray(clientPortfolios.portfolioCode, portfolioCodes)];
-  if (statusFilter === "ACTIVE") {
-    conditions.push(inArray(clientPortfolios.subscriptionStatus, [...ACTIVE_CYCLE_STATUSES]));
-  } else if (statusFilter === "UNSUB") {
-    conditions.push(eq(clientPortfolios.subscriptionStatus, "UNSUBSCRIBED"));
-  } else if (statusFilter === "REQUESTED") {
-    conditions.push(eq(clientPortfolios.subscriptionStatus, "REQUESTED_ACCESS"));
+  if (!all) {
+    const statuses = new Set<string>();
+    if (statusFilters.includes("ACTIVE")) ACTIVE_CYCLE_STATUSES.forEach((s) => statuses.add(s));
+    if (statusFilters.includes("UNSUB")) statuses.add("UNSUBSCRIBED");
+    if (statusFilters.includes("REQUESTED")) statuses.add("REQUESTED_ACCESS");
+    conditions.push(inArray(clientPortfolios.subscriptionStatus, [...statuses]));
   }
 
   const rows = await db

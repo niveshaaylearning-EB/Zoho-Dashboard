@@ -23,18 +23,21 @@ const STATUS_FILTERS = [
   { value: "ALL", fileName: "all clients", label: "All clients", hint: "Every status ever recorded, from the start till date — the complete history. Leave all baskets unticked to get every client on file, including closed baskets." },
 ] as const;
 
-// e.g. "green active 02112026.xlsx" — basket(s), status, then today's date (DDMMYYYY, India
-// time), as asked for by the user. Several baskets are joined with "-" in the page's order;
-// every basket selected becomes "all baskets"; no basket (only allowed with All clients — every
-// client on file) leaves the basket part out: "all clients 05112026.xlsx".
-function exportFileName(selected: Set<string>, statusFilter: string): string {
+type StatusValue = (typeof STATUS_FILTERS)[number]["value"];
+
+// e.g. "green active 02112026.xlsx" — basket(s), status(es), then today's date (DDMMYYYY, India
+// time), as asked for by the user. Several baskets are joined with "-" in the page's order, and so
+// are several statuses ("green active-unsubscribed 02112026.xlsx"); every basket selected becomes
+// "all baskets"; no basket (only allowed with All clients — every client on file) leaves the basket
+// part out: "all clients 05112026.xlsx".
+function exportFileName(selected: Set<string>, statuses: Set<StatusValue>): string {
   const baskets =
     selected.size === 0
       ? ""
       : selected.size === PORTFOLIOS.length
         ? "all baskets"
         : PORTFOLIOS.filter((p) => selected.has(p.code)).map((p) => p.fileName).join("-");
-  const status = STATUS_FILTERS.find((f) => f.value === statusFilter)?.fileName ?? statusFilter.toLowerCase();
+  const status = STATUS_FILTERS.filter((f) => statuses.has(f.value)).map((f) => f.fileName).join("-");
   const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric" })
     .formatToParts(new Date());
   const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
@@ -43,7 +46,7 @@ function exportFileName(selected: Set<string>, statusFilter: string): string {
 
 export default function SubscriberExportPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [statusFilter, setStatusFilter] = useState<(typeof STATUS_FILTERS)[number]["value"]>("ACTIVE");
+  const [statuses, setStatuses] = useState<Set<StatusValue>>(new Set<StatusValue>(["ACTIVE"]));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -56,12 +59,31 @@ export default function SubscriberExportPage() {
     });
   }
 
+  // Any mix of Active / Unsubscribed / Requested access; All clients already holds every status, so
+  // ticking it clears the others and ticking another clears it.
+  function toggleStatus(value: StatusValue) {
+    setStatuses((prev) => {
+      const next = new Set(prev);
+      if (next.has(value)) next.delete(value);
+      else if (value === "ALL") return new Set<StatusValue>(["ALL"]);
+      else {
+        next.delete("ALL");
+        next.add(value);
+      }
+      return next;
+    });
+  }
+
   function toggleAll() {
     setSelected((prev) => (prev.size === PORTFOLIOS.length ? new Set() : new Set(PORTFOLIOS.map((p) => p.code))));
   }
 
   async function handleExport() {
-    if (selected.size === 0 && statusFilter !== "ALL") {
+    if (statuses.size === 0) {
+      setError("Pick at least one status.");
+      return;
+    }
+    if (selected.size === 0 && !statuses.has("ALL")) {
       setError("Pick at least one basket first — or choose All clients to export everyone.");
       return;
     }
@@ -70,12 +92,12 @@ export default function SubscriberExportPage() {
     try {
       const blob = await api.postBlob("/api/subscriber-export", {
         portfolioCodes: [...selected],
-        statusFilter,
+        statusFilters: STATUS_FILTERS.filter((f) => statuses.has(f.value)).map((f) => f.value),
       });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = exportFileName(selected, statusFilter);
+      a.download = exportFileName(selected, statuses);
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -111,10 +133,9 @@ export default function SubscriberExportPage() {
             {STATUS_FILTERS.map((f) => (
               <label key={f.value} className="flex items-start gap-2.5 rounded-md px-2 py-1.5 hover:bg-ink-50">
                 <input
-                  type="radio"
-                  name="statusFilter"
-                  checked={statusFilter === f.value}
-                  onChange={() => setStatusFilter(f.value)}
+                  type="checkbox"
+                  checked={statuses.has(f.value)}
+                  onChange={() => toggleStatus(f.value)}
                   className="mt-0.5 h-3.5 w-3.5"
                 />
                 <span>
