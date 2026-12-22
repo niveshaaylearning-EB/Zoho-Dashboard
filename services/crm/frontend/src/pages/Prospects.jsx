@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import {
     AlarmClock, BellPlus, CalendarCheck, Check, CheckCircle2, Download, FileText, Filter, LayoutGrid, List, MessageCircle, MoreHorizontal, Plus, Search,
     Trash2, Upload, Users, X,
@@ -29,11 +29,13 @@ import {
 } from '../lib/prospectiveOptions';
 import { ALL_CITIES, INDIA_STATES, citiesOf, stateOfCity } from '../lib/indiaLocations';
 import useTitle from '../lib/useTitle';
+import { CountUp } from '../lib/motion';
+import LeadInsights from '../components/LeadInsights';
 import { cn } from '../lib/utils';
 import {
     closeProspectiveClient, createProspectiveClient, currentUser, deleteProspectiveClient, deleteProspectiveClientsBulk, displayName, downloadDailyPlan,
     exportProspects, getTeamUsers, getProspectiveAccess, getProspectiveCities, getProspectiveClients, getProspectiveHandlers, getProspectiveReferences,
-    getProspectiveStates, getProspectiveSummary, grantProspectiveAccess, isAdmin as isAdminUser,
+    getProspectiveInsights, getProspectiveStates, prefetch, getProspectiveSummary, grantProspectiveAccess, isAdmin as isAdminUser,
     revokeProspectiveAccess, updateProspectiveClient, uploadProspectiveClients,
 } from '../services/api';
 
@@ -53,7 +55,58 @@ const STATUS_FILTER_OPTIONS = [
     { value: '__none__', label: 'No follow-up yet' },
 ];
 
+// The list request for these filters (the same for the page and for the start-up prefetch below).
+const listParams = (filters, sortConfig, extra = {}) => {
+    const params = { sort_by: sortConfig.key, sort_order: sortConfig.direction, ...extra };
+    Object.entries(filters).forEach(([k, v]) => {
+        if (Array.isArray(v)) { if (v.length) params[k] = v.join(','); }
+        else if (v) params[k] = v;
+    });
+    return params;
+};
+
+// Called by main.jsx before the sign-in check returns: the Leads page's first requests (exactly what the
+// page is about to ask for, from the same saved filters) go out at once, so the list is not waiting on
+// a second round trip. The page picks them up through the shared reads in services/api.js.
+export function prefetchLeadsPage() {
+    const saved = readSaved();
+    const filters = { ...EMPTY_FILTERS, ...(saved.filters || {}) };
+    const sortConfig = saved.sortConfig || { key: 'created_at', direction: 'desc' };
+    const pageSize = PAGE_SIZES.includes(saved.pageSize) ? saved.pageSize : PAGE_SIZES[0];
+    const list = (saved.view || 'list') === 'board'
+        ? listParams(filters, sortConfig, { page: 1, limit: BOARD_LIMIT, include_closed: false })
+        : listParams(filters, sortConfig, { page: 1, limit: pageSize });
+    prefetch('/prospects', list);
+    prefetch('/prospects/summary', undefined, 2);
+    ['/prospects/insights', '/prospects/states', '/prospects/cities', '/prospects/handlers', '/prospects/references']
+        .forEach((url) => prefetch(url));
+}
+
 const readSaved = () => { try { return JSON.parse(sessionStorage.getItem(SESSION_KEY) || '{}'); } catch { return {}; } };
+
+// The search box keeps its own text, so a keystroke redraws only the box (not the list, tiles and charts);
+// the list is searched once typing pauses for 300 ms.
+const SearchBox = memo(forwardRef(function SearchBox({ initial, onSearch }, ref) {
+    const [text, setText] = useState(initial);
+    const inputRef = useRef(null);
+    useImperativeHandle(ref, () => inputRef.current, []);
+    useEffect(() => { const t = setTimeout(() => onSearch(text), 300); return () => clearTimeout(t); }, [text, onSearch]);
+    return (
+        <>
+            <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+            <Input ref={inputRef} placeholder="Search name, phone, e-mail, background, notes…" value={text} onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Escape') { setText(''); e.currentTarget.blur(); } }} className="h-9 pl-9 pr-9" />
+            {text ? (
+                <button type="button" onClick={() => { setText(''); inputRef.current?.focus(); }} aria-label="Clear search"
+                    className="absolute right-2 top-2 rounded-md p-0.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800">
+                    <X className="h-4 w-4" />
+                </button>
+            ) : (
+                <kbd className="pointer-events-none absolute right-2.5 top-2 hidden rounded border border-slate-200 bg-white px-1.5 text-[10px] font-medium leading-4 text-slate-400 sm:block dark:border-slate-700 dark:bg-slate-900">/</kbd>
+            )}
+        </>
+    );
+}));
 
 // Segmented picker for a short list of options (temperature, type, category).
 const Segmented = ({ options, value, onChange, render }) => (
@@ -100,7 +153,7 @@ const Stat = (props) => {
                     : 'border-slate-200 hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700')}>
             <span className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg', STAT_TONE[tone] || STAT_TONE.indigo)}><Icon className="h-4 w-4" /></span>
             <span className="min-w-0">
-                <span className="block text-lg font-semibold leading-tight tabular-nums tracking-tight text-slate-900 dark:text-slate-100">{value ?? '–'}</span>
+                <span className="block text-lg font-semibold leading-tight tabular-nums tracking-tight text-slate-900 dark:text-slate-100"><CountUp value={value} /></span>
                 <span className="block truncate text-[11px] text-slate-500 dark:text-slate-400">{label}</span>
             </span>
         </button>
@@ -123,12 +176,12 @@ export default function Prospects() {
     const [loading, setLoading] = useState(true);
     const [exporting, setExporting] = useState(false);
     const [filters, setFilters] = useState({ ...EMPTY_FILTERS, ...(saved.filters || {}) });
-    const [searchText, setSearchText] = useState(saved.filters?.search || '');
     const searchRef = useRef(null);
     const [sortConfig, setSortConfig] = useState(saved.sortConfig || { key: 'created_at', direction: 'desc' });
     const [showFilters, setShowFilters] = useState(saved.showFilters ?? false);
     const [view, setView] = useState(saved.view || 'list');
     const [summary, setSummary] = useState(null);
+    const [insights, setInsights] = useState(null);
     const [states, setStates] = useState([]);
     const [cities, setCities] = useState([]);
     const [handlers, setHandlers] = useState([]);
@@ -168,11 +221,8 @@ export default function Prospects() {
 
     useEffect(() => { sessionStorage.setItem(SESSION_KEY, JSON.stringify({ filters, sortConfig, showFilters, view, pageSize })); }, [filters, sortConfig, showFilters, view, pageSize]);
 
-    // Search waits until typing pauses; "/" anywhere on the page jumps to the box.
-    useEffect(() => {
-        const t = setTimeout(() => { if (searchText !== filters.search) setFilters((p) => ({ ...p, search: searchText })); }, 300);
-        return () => clearTimeout(t);
-    }, [searchText]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Search waits until typing pauses (SearchBox); "/" anywhere on the page jumps to the box.
+    const onSearch = useCallback((v) => setFilters((p) => (p.search === v ? p : { ...p, search: v })), []);
     useEffect(() => {
         const onKey = (e) => {
             const el = document.activeElement;
@@ -184,14 +234,7 @@ export default function Prospects() {
         return () => window.removeEventListener('keydown', onKey);
     }, []);
 
-    const buildParams = useCallback((extra = {}) => {
-        const params = { sort_by: sortConfig.key, sort_order: sortConfig.direction, ...extra };
-        Object.entries(filters).forEach(([k, v]) => {
-            if (Array.isArray(v)) { if (v.length) params[k] = v.join(','); }
-            else if (v) params[k] = v;
-        });
-        return params;
-    }, [filters, sortConfig]);
+    const buildParams = useCallback((extra = {}) => listParams(filters, sortConfig, extra), [filters, sortConfig]);
 
     const fetchClients = useCallback(async (pageOverride = null) => {
         setLoading(true);
@@ -211,7 +254,11 @@ export default function Prospects() {
             setStates(s.data || []); setCities(c.data || []); setHandlers(h.data || []); setReferences((r.data || []).map((x) => x.name));
         } catch { /* filters just stay empty */ }
     }, []);
-    const fetchSummary = useCallback(async () => { try { setSummary((await getProspectiveSummary()).data); } catch { /* strip stays blank */ } }, []);
+    const fetchSummary = useCallback(async () => {
+        // The charts load beside the strip; if they fail the strip and the list carry on as before.
+        getProspectiveInsights().then((r) => setInsights(r.data)).catch(() => {});
+        try { setSummary((await getProspectiveSummary()).data); } catch { /* strip stays blank */ }
+    }, []);
 
     useEffect(() => { setPage(1); fetchClients(1); }, [filters, sortConfig, view, pageSize]); // eslint-disable-line react-hooks/exhaustive-deps
     useEffect(() => { if (page > 1) fetchClients(page); }, [page]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -332,6 +379,18 @@ export default function Prospects() {
 
     const activeFilterCount = ['city', 'state', 'handler', 'lead_type', 'category', 'temperature', 'referred_by'].reduce((n, k) => n + (filters[k]?.length ? 1 : 0), 0) + (filters.status ? 1 : 0) + (filters.due ? 1 : 0);
     const tempActive = (t) => filters.temperature.length === 1 && filters.temperature[0] === t;
+    // The charts get the same quick filters through callbacks that never change identity (they read the
+    // latest ones from a ref), so the memoised charts are not redrawn on every keystroke or list reload.
+    const chartActions = useRef({});
+    useLayoutEffect(() => {
+        chartActions.current = {
+            temp: quickTemp, due: quickDue,
+            status: (s) => (s === '__open__' ? quickOpen() : setF({ status: filters.status === s ? '' : s, temperature: [], due: '' })),
+        };
+    });
+    const onChartTemp = useCallback((t) => chartActions.current.temp(t), []);
+    const onChartDue = useCallback((d) => chartActions.current.due(d), []);
+    const onChartStatus = useCallback((s) => chartActions.current.status(s), []);
 
     return (
         <div className="space-y-4">
@@ -362,21 +421,15 @@ export default function Prospects() {
                 <Stat label={`Confirmed in ${new Date().toLocaleDateString('en-IN', { month: 'short' })}`} value={summary?.confirmed_this_month} icon={CheckCircle2} tone="emerald" active={filters.status === 'Subscribed'} onClick={() => setF({ status: filters.status === 'Subscribed' ? '' : 'Subscribed', temperature: [], due: '' })} />
             </div>
 
+            <LeadInsights summary={summary} insights={insights} onTemp={onChartTemp} onDue={onChartDue} onStatus={onChartStatus}
+                activeTemp={filters.temperature.length === 1 ? filters.temperature[0] : null} activeDue={filters.due || null}
+                activeStatus={filters.status === '__open__' && (filters.temperature.length || filters.due) ? null : filters.status || null} />
+
             <div className="flex min-h-[60vh] flex-col rounded-2xl border border-slate-200 bg-white shadow-soft dark:border-slate-800 dark:bg-slate-900">
                 {/* Toolbar: search, filters, the rest behind "More" */}
                 <div className="flex flex-col gap-2 border-b border-slate-200 p-3 dark:border-slate-800 sm:flex-row sm:items-center">
                     <div className="relative flex-1 sm:max-w-sm">
-                        <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                        <Input ref={searchRef} placeholder="Search name, phone, e-mail, background, notes…" value={searchText} onChange={(e) => setSearchText(e.target.value)}
-                            onKeyDown={(e) => { if (e.key === 'Escape') { setSearchText(''); e.currentTarget.blur(); } }} className="h-9 pl-9 pr-9" />
-                        {searchText ? (
-                            <button type="button" onClick={() => { setSearchText(''); searchRef.current?.focus(); }} aria-label="Clear search"
-                                className="absolute right-2 top-2 rounded-md p-0.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800">
-                                <X className="h-4 w-4" />
-                            </button>
-                        ) : (
-                            <kbd className="pointer-events-none absolute right-2.5 top-2 hidden rounded border border-slate-200 bg-white px-1.5 text-[10px] font-medium leading-4 text-slate-400 sm:block dark:border-slate-700 dark:bg-slate-900">/</kbd>
-                        )}
+                        <SearchBox ref={searchRef} initial={saved.filters?.search || ''} onSearch={onSearch} />
                     </div>
                     <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
                         <Button variant="outline" size="sm" onClick={() => setShowFilters((v) => !v)} className={cn('h-9', activeFilterCount && 'border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-700 dark:bg-indigo-900/20 dark:text-indigo-300')}>

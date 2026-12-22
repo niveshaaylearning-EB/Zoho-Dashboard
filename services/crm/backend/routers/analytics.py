@@ -22,6 +22,7 @@ from sqlmodel import Session, text
 
 import handlers
 import partner
+import subscriber_check
 import website_leads
 from auth_utils import get_current_user
 from database import get_session
@@ -170,9 +171,17 @@ def summary(session: Session = Depends(get_session), user: dict = Depends(get_cu
         logger.exception("Lead insights for analytics failed")
         insights = None
 
+    try:
+        subscriber = subscriber_check.summary(session, user)
+    except Exception:
+        session.rollback()
+        logger.exception("Subscriber check summary for analytics failed")
+        subscriber = None
+
     return {
         "as_of": str(today),
         "months": months,
+        "subscriber_check": subscriber,
         "series": series,
         "tracking": tracking,
         "insights": insights,
@@ -440,7 +449,14 @@ def export_analytics(session: Session = Depends(get_session), user: dict = Depen
         ("Time to convert", [("Conversions", conv["count"]), ("Average", days(conv["avg_days"])), ("Median", days(conv["median_days"])),
                              ("Fastest", days(conv["fastest_days"])), ("Slowest", days(conv["slowest_days"]))]),
         ("Next 7 days", [("Meetings booked", up["meetings"]), ("In person", up["in_person"])]),
-    ])
+    ] + ([("Confirmed vs really subscribed", [
+        ("Confirmed", data["subscriber_check"]["confirmed"]), ("Really subscribed", data["subscriber_check"]["subscribed"]),
+        ("In the file but not subscribed", data["subscriber_check"]["not_active"]),
+        ("Not in the subscriber file", data["subscriber_check"]["not_found"]), ("Not checked yet", data["subscriber_check"]["unchecked"]),
+        ("Verified", f'{data["subscriber_check"]["verified_pct"]}%'),
+        ("Last checked", (data["subscriber_check"]["last_run_at"] or "—")[:16]),
+        ("Subscriber file updated", (data["subscriber_check"]["file_updated_at"] or "—")[:16]),
+    ])] if data.get("subscriber_check") else []))
     monthly = Sheet("Monthly", data["series"], [
         Col("Month", "label", 12), Col("New leads", "leads", 11, "int"), Col("Previous month", "leads_prev_month", 15, "int"),
         Col("Same month last year", "leads_last_year", 20, "int"), Col("Month on month", "mom_growth_pct", 15, "pct"),
@@ -466,6 +482,13 @@ def export_analytics(session: Session = Depends(get_session), user: dict = Depen
         Col("Transferred to AIF", "transferred_aif", 17, "int"), Col("Conversion", "conversion_pct", 12, "pct"),
     ])
     parts = [summary_sheet, monthly, breakdowns, rms, sources]
+    sub = data.get("subscriber_check")
+    if sub and sub.get("confirmed"):
+        parts.append(Sheet("Confirmed vs subscribed", sub["by_rm"], [
+            Col("Handled by", "label", 24), Col("Confirmed", "confirmed", 11, "int"), Col("Really subscribed", "subscribed", 17, "int"),
+            Col("In file, not subscribed", "not_active", 21, "int"), Col("Not in subscriber file", "not_found", 21, "int"),
+            Col("Not checked yet", "unchecked", 15, "int"), Col("Verified", "verified_pct", 10, "pct"),
+        ]))
     ins = data.get("insights")
     if ins:
         def outcome_cols(first):

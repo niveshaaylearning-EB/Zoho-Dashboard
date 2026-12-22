@@ -230,6 +230,9 @@ def ensure_prospect_tables(session: Session) -> None:
         session.exec(text(f"CREATE INDEX IF NOT EXISTS idx_pcj_outcome_for ON {T_JOURNEY} (outcome_for)"))
         session.exec(text(f"CREATE INDEX IF NOT EXISTS idx_pcj_date_slot ON {T_JOURNEY} (follow_up_date, time_slot)"))
         session.exec(text(f"CREATE INDEX IF NOT EXISTS idx_pcj_mode ON {T_JOURNEY} (meeting_mode)"))
+        # "The lead's latest entry / status" (latest_status_expr and friends) runs for every lead on every
+        # list, tile and chart: this lets each one be a single index lookup instead of a sort.
+        session.exec(text(f"CREATE INDEX IF NOT EXISTS idx_pcj_client_latest ON {T_JOURNEY} (client_id, created_at DESC, id DESC)"))
 
         session.exec(text(f"""
             CREATE TABLE IF NOT EXISTS {T_ACCESS} (

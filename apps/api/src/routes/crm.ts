@@ -137,6 +137,38 @@ crmRouter.use((req: Request, res: Response, next) => {
   next();
 });
 
+// The build writes name.br / name.gz beside each script and style (services/crm/frontend/vite.config.js):
+// sent instead of the plain file to a browser that accepts them, ~4x smaller. The path stays inside assets/.
+const CRM_ASSETS = path.join(CRM_DIST, "assets");
+const PRECOMPRESSED_TYPES: Record<string, string> = {
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+};
+crmRouter.use("/assets", (req: Request, res: Response, next) => {
+  const type = PRECOMPRESSED_TYPES[path.extname(req.path)];
+  if (!type) return next();
+  let name: string;
+  try {
+    name = decodeURIComponent(req.path).replace(/^\/+/, "");
+  } catch {
+    return next();
+  }
+  if (!/^[A-Za-z0-9._-]+$/.test(name)) return next();   // a plain file name: no folders, no ..
+  const accepted = String(req.headers["accept-encoding"] || "").toLowerCase();
+  res.setHeader("Vary", "Accept-Encoding");
+  for (const [encoding, ext] of [["br", ".br"], ["gzip", ".gz"]] as const) {
+    if (!accepted.split(",").some((part) => part.trim().split(";")[0] === encoding && !/;\s*q=0(\.0*)?\s*$/.test(part.trim()))) continue;
+    const file = path.join(CRM_ASSETS, name + ext);
+    if (!fs.existsSync(file)) continue;
+    res.setHeader("Content-Type", type);
+    res.setHeader("Content-Encoding", encoding);
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    return res.sendFile(file);
+  }
+  next();
+});
+
 // Fingerprinted files (assets/*) never change; everything else is checked on every load.
 crmRouter.use(
   express.static(CRM_DIST, {

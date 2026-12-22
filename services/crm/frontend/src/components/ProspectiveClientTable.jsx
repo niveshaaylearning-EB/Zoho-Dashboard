@@ -4,7 +4,7 @@ import { Skeleton } from './ui/skeleton';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { cn } from '../lib/utils';
 import {
-    Avatar, CategoryChip, EmptyState, ExpectedInvestment, NextMeeting, StatusBadge, TABLE, TempBadge, TempLabel, TypeChip, dayDiff, fmtDate,
+    Avatar, CategoryChip, EmptyState, ExpectedInvestment, NextMeeting, StatusBadge, SubscriberCheckBadge, TABLE, TempBadge, TempLabel, TypeChip, dayDiff, fmtDate,
     fmtPhone, place, relativeDay,
 } from './LeadBadges';
 import { TEMPERATURE_OPTIONS } from '../lib/prospectiveOptions';
@@ -192,6 +192,7 @@ export default function ProspectiveClientTable({
                                 <td className={cn(TABLE.td, 'min-w-0')}>
                                     <div className="flex flex-col items-start gap-0.5">
                                         <StatusBadge value={c.current_status} />
+                                        {confirmed && <SubscriberCheckBadge c={c} />}
                                         {note && <span className="max-w-[190px] truncate text-[11px] text-slate-400 dark:text-slate-500" title={note}>{note}</span>}
                                     </div>
                                 </td>

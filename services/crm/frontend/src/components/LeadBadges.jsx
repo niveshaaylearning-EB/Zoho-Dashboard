@@ -1,5 +1,5 @@
 import React from 'react';
-import { Flame, Inbox, IndianRupee, MapPin, Phone, Snowflake, Sun, Video } from 'lucide-react';
+import { BadgeCheck, CircleDashed, FileSearch, Flame, Inbox, IndianRupee, MapPin, Phone, Snowflake, Sun, TriangleAlert, Video } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { BASKET_COLOR, LEAD_TYPE_STYLES, STATUS_TONE, splitBaskets, statusLabel } from '../lib/prospectiveOptions';
 
@@ -105,6 +105,52 @@ export const StatusBadge = ({ value, className }) => {
         <span className={cn('inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-white px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ring-slate-200 dark:bg-slate-900 dark:ring-slate-700',
             value === 'Not Interested' ? 'text-slate-400 dark:text-slate-500' : 'text-slate-700 dark:text-slate-200', className)}>
             <span className={cn('h-1.5 w-1.5 rounded-full', TONE_DOT[STATUS_TONE[value]] || TONE_DOT.slate)} />{statusLabel(value)}
+        </span>
+    );
+};
+
+// ---------------------------------------------------------------- subscriber check
+// Did a confirmed lead really subscribe? Looked up in the subscriber file uploaded in Communication, by mobile
+// number and e-mail (backend subscriber_check.py). Each state has its own icon and words, not just a colour.
+export const SUB_CHECK = {
+    subscribed: {
+        label: 'Subscribed', long: 'Really subscribed', Icon: BadgeCheck,
+        cls: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20 dark:bg-emerald-900/20 dark:text-emerald-300 dark:ring-emerald-500/30',
+        hint: 'Found in the subscriber file with an active basket.',
+    },
+    not_active: {
+        label: 'In file, not subscribed', long: 'In the file, not subscribed', Icon: TriangleAlert,
+        cls: 'bg-amber-50 text-amber-800 ring-amber-600/25 dark:bg-amber-900/20 dark:text-amber-300 dark:ring-amber-500/30',
+        hint: 'Found in the subscriber file, but only as requested access / unsubscribed, or with no basket in the latest file.',
+    },
+    not_found: {
+        label: 'Not in subscriber file', long: 'Not in the subscriber file', Icon: FileSearch,
+        cls: 'bg-rose-50 text-rose-700 ring-rose-600/20 dark:bg-rose-900/20 dark:text-rose-300 dark:ring-rose-500/30',
+        hint: 'No subscriber with this mobile number or e-mail in the latest file.',
+    },
+    unchecked: {
+        label: 'Not checked yet', long: 'Not checked yet', Icon: CircleDashed,
+        cls: 'bg-slate-50 text-slate-500 ring-slate-500/15 dark:bg-slate-800 dark:text-slate-400 dark:ring-slate-600/30',
+        hint: 'Checked against the subscriber file daily and after each upload.',
+    },
+};
+
+export const subCheckTitle = (c) => {
+    const v = SUB_CHECK[c?.sub_verdict] ? c.sub_verdict : 'unchecked';
+    const lines = [`${SUB_CHECK[v].long}. ${SUB_CHECK[v].hint}`];
+    if (c?.sub_matched_by) lines.push(`Matched by ${c.sub_matched_by.replace('+', ' and ')}${c.sub_name_agrees === true ? ', and the first name matches' : c.sub_name_agrees === false ? ' (the first name in the file is different)' : ''}.`);
+    if (c?.sub_baskets) lines.push(`In the file: ${c.sub_baskets}.`);
+    if (c?.sub_first_verified_at && v === 'subscribed') lines.push(`First seen subscribed ${fmtDateTime(c.sub_first_verified_at)}.`);
+    if (c?.sub_checked_at) lines.push(`Last checked ${fmtDateTime(c.sub_checked_at)}.`);
+    return lines.join('\n');
+};
+
+export const SubscriberCheckBadge = ({ c, className }) => {
+    const v = SUB_CHECK[c?.sub_verdict] ? c.sub_verdict : 'unchecked';
+    const { Icon, label, cls } = SUB_CHECK[v];
+    return (
+        <span title={subCheckTitle(c)} className={cn('inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset', cls, className)}>
+            <Icon className="h-3 w-3 shrink-0" />{label}
         </span>
     );
 };

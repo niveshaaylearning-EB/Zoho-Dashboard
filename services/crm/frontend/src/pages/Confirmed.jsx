@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { BadgeCheck, Download, Search } from 'lucide-react';
+import { BadgeCheck, Download, RefreshCw, Search } from 'lucide-react';
 import ProspectiveJourneyModal from '../components/ProspectiveJourneyModal';
 import { rowClickOpens } from '../components/ProspectiveClientTable';
-import { CategoryChip, EmptyState, TABLE, TempBadge, TypeChip, fmtDate, fmtDateTime, fmtPhone, place } from '../components/LeadBadges';
+import { CategoryChip, EmptyState, SUB_CHECK, SubscriberCheckBadge, TABLE, TempBadge, TypeChip, fmtDate, fmtDateTime, fmtPhone, place } from '../components/LeadBadges';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { MultiSelect } from '../components/ui/multi-select';
@@ -11,9 +11,78 @@ import { Skeleton } from '../components/ui/skeleton';
 import { useToast } from '../components/ui/toast';
 import useTitle from '../lib/useTitle';
 import { cn } from '../lib/utils';
-import { currentUser, exportProspects, getProspectiveClients, getProspectiveHandlers, isAdmin as isAdminUser } from '../services/api';
+import { CountUp, useMounted } from '../lib/motion';
+import {
+    currentUser, exportProspects, getProspectiveClients, getProspectiveHandlers, getSubscriberCheckSummary, isAdmin as isAdminUser, runSubscriberCheck,
+} from '../services/api';
 
 const PAGE_SIZE = 20;
+const CHECK_ORDER = ['subscribed', 'not_active', 'not_found', 'unchecked'];
+// Bar colours for the four results (the badges carry an icon and words as well).
+const CHECK_BAR = { subscribed: 'bg-emerald-500', not_active: 'bg-amber-400', not_found: 'bg-rose-500', unchecked: 'bg-slate-300 dark:bg-slate-600' };
+
+// Confirmed vs really subscribed: one bar of the four results, and the results as filters for the list.
+function SubscriberCheckStrip({ sum, verified, onPick, isAdmin, onRun, running }) {
+    const mounted = useMounted();
+    if (!sum) return <Skeleton className="h-28 rounded-2xl" />;
+    const total = sum.confirmed || 0;
+    return (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-soft dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                    <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">Did they really subscribe?</h3>
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                        {sum.available
+                            ? <>Each confirmed lead is looked up in the subscriber file uploaded in Communication, by mobile number and e-mail: daily, after every new upload, and right after Confirm.
+                                {sum.file_updated_at && <> File updated {fmtDateTime(sum.file_updated_at)}.</>}{sum.last_run_at && <> Last checked {fmtDateTime(sum.last_run_at)}.</>}</>
+                            : 'The subscriber file has not been uploaded in Communication yet, so confirmed leads cannot be checked.'}
+                    </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-3">
+                    <div className="text-right">
+                        <div className="text-2xl font-semibold leading-none tracking-tight text-emerald-700 dark:text-emerald-300"><CountUp value={sum.verified_pct} />%</div>
+                        <div className="mt-1 text-[11px] text-slate-500">really subscribed</div>
+                    </div>
+                    {isAdmin && (
+                        <Button variant="outline" size="sm" onClick={onRun} disabled={running || !sum.available} className="h-9" title="Check every confirmed lead against the subscriber file now">
+                            <RefreshCw className={cn('mr-1 h-4 w-4', running && 'animate-spin')} />{running ? 'Checking…' : 'Check now'}
+                        </Button>
+                    )}
+                </div>
+            </div>
+            {total > 0 && (
+                <div className="mt-3 flex h-2.5 w-full gap-[2px] overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800" role="img"
+                    aria-label={CHECK_ORDER.map((k) => `${SUB_CHECK[k].label} ${sum[k]}`).join(', ')}>
+                    {CHECK_ORDER.filter((k) => sum[k] > 0).map((k, i) => (
+                        <span key={k} className={cn('h-full transition-[width] duration-700 ease-out motion-reduce:transition-none', CHECK_BAR[k])}
+                            style={{ width: mounted ? `${(sum[k] / total) * 100}%` : '0%', transitionDelay: `${i * 80}ms` }} title={`${SUB_CHECK[k].label}: ${sum[k]}`} />
+                    ))}
+                </div>
+            )}
+            <div className="stagger mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+                {[{ key: '', label: 'All confirmed', value: total, Icon: BadgeCheck, cls: 'text-slate-600 dark:text-slate-300' },
+                  ...CHECK_ORDER.map((k) => ({ key: k, label: SUB_CHECK[k].label, value: sum[k], Icon: SUB_CHECK[k].Icon, bar: CHECK_BAR[k] }))].map((t) => {
+                    const active = verified === t.key;
+                    return (
+                        <button key={t.key || 'all'} type="button" onClick={() => onPick(t.key)}
+                            title={t.key ? (active ? 'Click to show all confirmed leads' : `${SUB_CHECK[t.key].hint} Click to list them.`) : 'Show all confirmed leads'}
+                            className={cn('flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors',
+                                active ? 'border-indigo-300 bg-indigo-50/60 ring-1 ring-indigo-200 dark:border-indigo-700 dark:bg-indigo-900/20 dark:ring-indigo-800'
+                                    : 'border-slate-200 hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700')}>
+                            <span className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-50 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                <t.Icon className="h-4 w-4" />{t.bar && <span className={cn('absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-white dark:ring-slate-900', t.bar)} />}
+                            </span>
+                            <span className="min-w-0">
+                                <span className="block text-lg font-semibold leading-tight tracking-tight text-slate-900 dark:text-slate-100"><CountUp value={t.value} /></span>
+                                <span className="block truncate text-[11px] text-slate-500 dark:text-slate-400">{t.label}</span>
+                            </span>
+                        </button>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
 
 // Leads confirmed for onboarding (the Confirm button on Leads or inside a lead). They stay in the
 // CRM — nothing is sent to the AIF dashboard — and are listed here, newest confirmation first.
@@ -32,13 +101,17 @@ export default function Confirmed() {
     const [handler, setHandler] = useState([]);
     const [handlers, setHandlers] = useState([]);
     const [openClient, setOpenClient] = useState(null);
+    const [verified, setVerified] = useState('');
+    const [checkSum, setCheckSum] = useState(null);
+    const [running, setRunning] = useState(false);
 
     const baseParams = useCallback(() => {
         const params = { status: 'Subscribed', sort_by: 'confirmed_at', sort_order: 'desc' };
         if (search) params.search = search;
         if (handler.length) params.handler = handler.join(',');
+        if (verified) params.verified = verified;
         return params;
-    }, [search, handler]);
+    }, [search, handler, verified]);
 
     const load = useCallback(async (p = page) => {
         setLoading(true);
@@ -49,7 +122,19 @@ export default function Confirmed() {
         finally { setLoading(false); }
     }, [page, baseParams]);
 
-    useEffect(() => { setPage(1); load(1); }, [search, handler]); // eslint-disable-line react-hooks/exhaustive-deps
+    useEffect(() => { setPage(1); load(1); }, [search, handler, verified]); // eslint-disable-line react-hooks/exhaustive-deps
+    const loadCheck = useCallback(() => { getSubscriberCheckSummary().then((r) => setCheckSum(r.data)).catch(() => setCheckSum(null)); }, []);
+    useEffect(() => { loadCheck(); }, [loadCheck]);
+    const runCheck = async () => {
+        setRunning(true);
+        try {
+            const r = (await runSubscriberCheck()).data;
+            setCheckSum(r.summary);
+            toast.success(`Checked ${r.result?.checked ?? 0} confirmed lead${r.result?.checked === 1 ? '' : 's'}: ${r.summary.subscribed} really subscribed.`);
+            load();
+        } catch (e) { toast.error(e?.response?.data?.detail || 'Could not run the check.'); }
+        finally { setRunning(false); }
+    };
     useEffect(() => { if (page > 1) load(page); }, [page]); // eslint-disable-line react-hooks/exhaustive-deps
     useEffect(() => { getProspectiveHandlers().then((r) => setHandlers(r.data || [])).catch(() => {}); }, []);
 
@@ -67,6 +152,8 @@ export default function Confirmed() {
                 <p className="mt-0.5 text-sm text-slate-500">Leads confirmed for onboarding with the Confirm button. They stay here in the CRM with their whole history; open one to see its journey.</p>
             </div>
 
+            <SubscriberCheckStrip sum={checkSum} verified={verified} onPick={(k) => setVerified((v) => (v === k ? '' : k))} isAdmin={isAdmin} onRun={runCheck} running={running} />
+
             <div className="flex min-h-[55vh] flex-col rounded-2xl border border-slate-200 bg-white shadow-soft dark:border-slate-800 dark:bg-slate-900">
                 <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 p-3 dark:border-slate-800">
                     <div className="relative min-w-[240px] flex-1 sm:max-w-sm">
@@ -82,16 +169,16 @@ export default function Confirmed() {
                     )}
                 </div>
                 <div className={TABLE.wrap}>
-                    <table className="w-full min-w-[760px] text-left text-[13px]">
-                        <colgroup><col /><col className="w-[160px]" /><col className="w-[200px]" /><col className="w-[150px]" /><col className="w-[300px]" /></colgroup>
+                    <table className="w-full min-w-[920px] text-left text-[13px]">
+                        <colgroup><col /><col className="w-[160px]" /><col className="w-[200px]" /><col className="w-[190px]" /><col className="w-[150px]" /><col className="w-[260px]" /></colgroup>
                         <thead className={TABLE.head}>
-                            <tr>{['Lead', 'Handled by', 'Confirmed on', 'Expected investment', 'Note'].map((h) => <th key={h} className={TABLE.th}>{h}</th>)}</tr>
+                            <tr>{['Lead', 'Handled by', 'Confirmed on', 'Subscriber check', 'Expected investment', 'Note'].map((h) => <th key={h} className={TABLE.th}>{h}</th>)}</tr>
                         </thead>
                         <tbody>
                             {loading && rows.length === 0 ? Array.from({ length: 6 }).map((_, i) => (
-                                <tr key={i} className={TABLE.row}>{Array.from({ length: 5 }).map((__, j) => <td key={j} className={TABLE.td}><Skeleton className="h-3.5 w-full" /></td>)}</tr>
+                                <tr key={i} className={TABLE.row}>{Array.from({ length: 6 }).map((__, j) => <td key={j} className={TABLE.td}><Skeleton className="h-3.5 w-full" /></td>)}</tr>
                             )) : rows.length === 0 ? (
-                                <tr><td colSpan={5}><EmptyState Icon={BadgeCheck} title="No confirmed leads yet">Press Confirm on a lead (on Leads, or inside the lead) once they subscribe; it is listed here.</EmptyState></td></tr>
+                                <tr><td colSpan={6}><EmptyState Icon={BadgeCheck} title={verified ? 'No confirmed leads here' : 'No confirmed leads yet'}>Press Confirm on a lead (on Leads, or inside the lead) once they subscribe; it is listed here.</EmptyState></td></tr>
                             ) : rows.map((c) => (
                                 <tr key={c.id} onClick={(e) => { if (rowClickOpens(e)) setOpenClient(c); }} className={cn('group cursor-pointer', TABLE.row)}>
                                     <td className={TABLE.td}>
@@ -107,6 +194,10 @@ export default function Confirmed() {
                                         <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300"><BadgeCheck className="h-3.5 w-3.5" />{fmtDateTime(c.confirmed_at)}</span>
                                         {c.confirmed_by && <div className="text-[11px] text-slate-400">by {c.confirmed_by}</div>}
                                     </td>
+                                    <td className={TABLE.td}>
+                                        <SubscriberCheckBadge c={c} />
+                                        {c.sub_baskets && <div className="mt-0.5 max-w-[180px] truncate text-[11px] text-slate-400" title={c.sub_baskets}>{c.sub_baskets}</div>}
+                                    </td>
                                     <td className={cn(TABLE.td, 'whitespace-nowrap text-slate-600 dark:text-slate-300')}>{c.expected_investment_date ? fmtDate(c.expected_investment_date) : '—'}</td>
                                     <td className={cn(TABLE.td, 'max-w-[300px] truncate text-slate-500 dark:text-slate-400')} title={c.last_note || ''}>{c.last_note || '—'}</td>
                                 </tr>
@@ -118,7 +209,7 @@ export default function Confirmed() {
                     onPageChange={(p) => { if (p >= 1 && p <= totalPages) { if (p === 1) load(1); setPage(p); } }} />
             </div>
 
-            {openClient && <ProspectiveJourneyModal client={openClient} currentUser={user} onClose={() => setOpenClient(null)} onChanged={() => load()} />}
+            {openClient && <ProspectiveJourneyModal client={openClient} currentUser={user} onClose={() => setOpenClient(null)} onChanged={() => { load(); loadCheck(); }} />}
         </div>
     );
 }

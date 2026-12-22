@@ -28,11 +28,13 @@ import lead_intake  # noqa: E402
 import partner  # noqa: E402
 import website_leads  # noqa: E402
 import reminders  # noqa: E402
+import subscriber_check  # noqa: E402
 from routers import analytics, auth, journey, meetings, prospects, webhooks  # noqa: E402
 from routers import partner as partner_router  # noqa: E402
 from routers import website_leads as website_leads_router  # noqa: E402
 from routers import crm_settings as crm_settings_router  # noqa: E402
 from routers import reminders as reminders_router  # noqa: E402
+from routers import subscriber_check as subscriber_check_router  # noqa: E402
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -59,6 +61,7 @@ def startup() -> None:
             partner.ensure_table(session)
             website_leads.ensure_table(session)
             crm_settings.ensure_table(session)
+            subscriber_check.ensure_tables(session)
             fixed = handlers.normalize_existing(session)
             if fixed:
                 logger.info("Handled By: %s lead(s) moved to the canonical handler name", fixed)
@@ -68,6 +71,7 @@ def startup() -> None:
     reminders.start_scheduler(engine)
     lead_intake.start_poller(engine)
     partner.start_retry_loop(engine)          # transfers to the AIF CRM that did not get through yet
+    subscriber_check.start(engine)            # confirmed leads vs the subscriber file: daily and after each upload
 
 
 @app.get("/health")
@@ -86,4 +90,5 @@ app.include_router(webhooks.webhook_router)  # /api/webhooks/evolution (token)
 app.include_router(partner_router.router)   # /api/partner/* (From AIF page; /leads + /ping with X-Partner-Key)
 app.include_router(website_leads_router.router)  # /api/website-leads/* (Website Leads page; /intake via the Zoho Forms webhook)
 app.include_router(crm_settings_router.router)  # /api/settings/* (who the Transfer to AIF e-mail goes to)
+app.include_router(subscriber_check_router.router)  # /api/subscriber-check/* (confirmed vs really subscribed)
 app.include_router(hub_bridge.router)        # /api/internal/team (the Niveshaay dashboard only)

@@ -5,7 +5,8 @@ import { ArrowDownRight, ArrowUpRight, CalendarCheck, Clock, Download, Flame, Mi
 import { Button } from '../components/ui/button';
 import { Skeleton } from '../components/ui/skeleton';
 import { useToast } from '../components/ui/toast';
-import { SegmentedTabs } from '../components/LeadBadges';
+import { SUB_CHECK, SegmentedTabs, fmtDateTime } from '../components/LeadBadges';
+import { CountUp, useMounted } from '../lib/motion';
 import useTitle from '../lib/useTitle';
 import { BASKET_COLOR } from '../lib/prospectiveOptions';
 import { cn } from '../lib/utils';
@@ -67,6 +68,75 @@ const Bars = ({ items, colorFor }) => {
         </div>
     );
 };
+
+const CHECK_ORDER = ['subscribed', 'not_active', 'not_found', 'unchecked'];
+const CHECK_BAR = { subscribed: 'bg-emerald-500', not_active: 'bg-amber-400', not_found: 'bg-rose-500', unchecked: 'bg-slate-300 dark:bg-slate-600' };
+
+// Confirmed in the CRM vs really in the subscriber file (backend subscriber_check.py), overall and per RM.
+function SubscriberCheck({ s }) {
+    const mounted = useMounted();
+    const total = s.confirmed || 0;
+    return (
+        <Panel title="Confirmed vs really subscribed">
+            <p className="-mt-2 mb-3 text-xs text-slate-500 dark:text-slate-400">
+                {s.available
+                    ? <>Confirmed leads looked up in the subscriber file uploaded in Communication, by mobile number and e-mail.{s.file_updated_at && <> File updated {fmtDateTime(s.file_updated_at)}.</>}{s.last_run_at && <> Last checked {fmtDateTime(s.last_run_at)}.</>}</>
+                    : 'The subscriber file has not been uploaded in Communication yet.'}
+            </p>
+            {total === 0 ? <p className="text-xs text-muted-foreground">No confirmed leads yet.</p> : (
+                <div className="grid gap-4 lg:grid-cols-5">
+                    <div className="space-y-3 lg:col-span-2">
+                        <div className="flex items-end gap-6">
+                            <div><div className="text-3xl font-semibold tracking-tight text-slate-900 dark:text-slate-100"><CountUp value={s.subscribed} /><span className="text-lg text-slate-400"> / <CountUp value={total} /></span></div>
+                                <div className="text-xs text-slate-500">confirmed leads really subscribed</div></div>
+                            <div><div className="text-3xl font-semibold tracking-tight text-emerald-700 dark:text-emerald-300"><CountUp value={s.verified_pct} />%</div><div className="text-xs text-slate-500">verified</div></div>
+                        </div>
+                        <div className="flex h-3 w-full gap-[2px] overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800" role="img"
+                            aria-label={CHECK_ORDER.map((k) => `${SUB_CHECK[k].label} ${s[k]}`).join(', ')}>
+                            {CHECK_ORDER.filter((k) => s[k] > 0).map((k, i) => (
+                                <span key={k} className={cn('h-full transition-[width] duration-700 ease-out motion-reduce:transition-none', CHECK_BAR[k])}
+                                    style={{ width: mounted ? `${(s[k] / total) * 100}%` : '0%', transitionDelay: `${i * 80}ms` }} title={`${SUB_CHECK[k].label}: ${s[k]}`} />
+                            ))}
+                        </div>
+                        <ul className="space-y-1 text-sm">
+                            {CHECK_ORDER.map((k) => {
+                                const Icon = SUB_CHECK[k].Icon;
+                                return (
+                                    <li key={k} className="flex items-center gap-2" title={SUB_CHECK[k].hint}>
+                                        <span className={cn('h-2.5 w-2.5 rounded-[2px]', CHECK_BAR[k])} /><Icon className="h-3.5 w-3.5 text-slate-400" />
+                                        <span className="text-slate-600 dark:text-slate-300">{SUB_CHECK[k].long}</span>
+                                        <b className="ml-auto tabular-nums">{s[k]}</b><span className="w-10 text-right text-xs tabular-nums text-slate-400">{total ? Math.round((s[k] / total) * 100) : 0}%</span>
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                    </div>
+                    <div className="overflow-x-auto lg:col-span-3">
+                        <table className="w-full min-w-[520px] text-sm">
+                            <thead><tr className="text-left text-[11px] uppercase tracking-wider text-muted-foreground">
+                                <th className="py-1.5">Handled by</th><th className="py-1.5 text-right">Confirmed</th><th className="py-1.5 text-right">Subscribed</th>
+                                <th className="py-1.5 text-right">In file, not subscribed</th><th className="py-1.5 text-right">Not in file</th><th className="py-1.5 text-right">Not checked</th><th className="py-1.5 text-right">Verified</th>
+                            </tr></thead>
+                            <tbody>
+                                {s.by_rm.map((r) => (
+                                    <tr key={r.label} className="border-t border-slate-100 dark:border-slate-800">
+                                        <td className="py-1.5">{r.label}</td><td className="py-1.5 text-right font-medium tabular-nums">{r.confirmed}</td>
+                                        <td className="py-1.5 text-right tabular-nums">{r.subscribed}</td><td className="py-1.5 text-right tabular-nums">{r.not_active}</td>
+                                        <td className="py-1.5 text-right tabular-nums">{r.not_found}</td><td className="py-1.5 text-right tabular-nums">{r.unchecked}</td>
+                                        <td className="py-1.5 text-right">
+                                            <span className="inline-flex items-center gap-2"><span className="hidden h-1.5 w-16 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800 sm:inline-block"><span className="block h-full rounded-full bg-emerald-500" style={{ width: `${r.verified_pct}%` }} /></span>
+                                                <span className="w-12 tabular-nums text-muted-foreground">{r.verified_pct}%</span></span>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            )}
+        </Panel>
+    );
+}
 
 const SOURCE_LABEL = { portal: 'Added in the CRM', upload: 'Excel / CSV upload', whatsapp: 'WhatsApp', partner: 'From AIF team', website: 'Website forms' };
 
@@ -364,6 +434,8 @@ export default function Analytics() {
                         <Tile icon={CalendarCheck} label="Same month last year" value={h.same_month_last_year} sub={<span className="inline-flex items-center gap-1.5">this month vs a year ago <Growth pct={h.yoy_growth_pct} /></span>} tone="sky" />
                         <Tile icon={Users} label="Next 7 days" value={data.upcoming_7_days.meetings} sub={`meetings booked · ${data.upcoming_7_days.in_person} in person`} tone="emerald" />
                     </div>
+
+                    {data.subscriber_check && <SubscriberCheck s={data.subscriber_check} />}
 
                     {/* Charts */}
                     <div className="grid gap-3 lg:grid-cols-3">

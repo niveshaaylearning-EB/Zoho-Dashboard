@@ -41,6 +41,9 @@ export function startCrmEngine() {
       ALLOWED_ORIGINS: "",
       DATABASE_URL: env.DATABASE_URL,
       DATABASE_CA_FILE: env.DATABASE_CA_FILE,
+      // Where this API keeps the subscriber file uploaded in Communication (clients / client_portfolios):
+      // the CRM reads it, read-only, to check that confirmed leads really subscribed.
+      HUB_SCHEMA: env.DATABASE_SCHEMA,
       // The database server is shared (80 connections in all): 4 kept open, 4 more at a peak.
       DATABASE_POOL_SIZE: "4",
     },

@@ -15,7 +15,7 @@ import CloseDetails from './CloseDetails';
 import ReferenceInput from './ReferenceInput';
 import BasketPicker from './BasketPicker';
 import {
-    Avatar, CategoryChip, ExpectedInvestment, ModeChip, NextMeeting, SegmentedTabs, StatusBadge, TEMP_DOT, TempBadge, TempLabel, TypeChip,
+    Avatar, CategoryChip, ExpectedInvestment, ModeChip, NextMeeting, SegmentedTabs, StatusBadge, SubscriberCheckBadge, TEMP_DOT, TempBadge, TempLabel, TypeChip,
     dayDiff, fmtDate, fmtDateTime, fmtDay, fmtPhone, fmtSlot, relativeDay, place, cleanText,
 } from './LeadBadges';
 import { cn } from '../lib/utils';
@@ -364,6 +364,7 @@ export default function ProspectiveJourneyModal({ client, currentUser, onClose, 
                                     <h2 className="truncate font-heading text-xl font-bold text-slate-900 dark:text-slate-100">{c.name}</h2>
                                     <TempBadge value={c.lead_temperature} placeholder="" /><TypeChip value={c.lead_type} /><CategoryChip value={c.category_interest} long />
                                     <StatusBadge value={status} />
+                                    {status === 'Subscribed' && <SubscriberCheckBadge c={c} />}
                                 </div>
                                 <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                                     {c.contact && <span className="inline-flex items-center gap-1"><Phone className="h-3 w-3" />{fmtPhone(c.contact)}</span>}

@@ -29,6 +29,7 @@ import handlers
 import messages
 import partner
 import reminders
+import subscriber_check
 import whatsapp_utils
 from auth_utils import get_current_user
 from database import engine, get_session
@@ -184,7 +185,8 @@ def get_journey(client_id: int, session: Session = Depends(get_session), user: d
         FROM {T_JOURNEY} j WHERE j.client_id = :c
         ORDER BY j.created_at DESC, j.id DESC
     """), params={"c": client_id}).mappings().all()
-    return {"client": {**_serialize_client(client), "current_status": _current_status(session, client_id)},
+    current = _current_status(session, client_id)
+    return {"client": {**_serialize_client(client), "current_status": current, **subscriber_check.for_lead(session, client_id, current)},
             "entries": [_serialize_entry(r) for r in rows]}
 
 
@@ -470,6 +472,9 @@ def close_lead(client_id: int, body: CloseBody, session: Session = Depends(get_s
                         JourneyEntryCreate(follow_up_status=status_val, message=note, follow_up_date=follow_up))
     result["status"] = status_val
     result["follow_up_date"] = follow_up
+    if status_val == "Subscribed":
+        # Is the lead in the subscriber file yet? Checked now, again daily and after each new file.
+        result["subscriber_check"] = subscriber_check.check_lead_quietly(session, client_id)
     if status_val == TRANSFERRED_AIF:
         to = aif_to if aif_to is not None else aif_team_emails()
         result["aif_email"] = _email_aif_team(session, dict(client), user, who, (body.note or "").strip(), to,

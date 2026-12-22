@@ -17,6 +17,41 @@ api.interceptors.response.use(
     }
 );
 
+// Shared reads: two screens asking for the same thing at the same moment get one request, and a read
+// fired early at start-up (prefetch, below) is handed to the first screen that asks within 10 seconds.
+// Anything asked for later is always fetched fresh.
+const shared = new Map();   // key -> { p, settled, left: prefetched reads not yet picked up, at }
+const keyOf = (url, params) => url + '?' + Object.entries(params || {})
+    .filter(([, v]) => v !== undefined && v !== null && v !== '')
+    .map(([k, v]) => `${k}=${String(v)}`).sort().join('&');
+const sharedGet = (url, params) => {
+    const k = keyOf(url, params);
+    const hit = shared.get(k);
+    if (hit && (!hit.settled || (hit.left > 0 && Date.now() - hit.at < 10000))) {
+        hit.left -= 1;
+        if (hit.settled && hit.left <= 0) shared.delete(k);
+        return hit.p;
+    }
+    const entry = { p: api.get(url, { params }), settled: false, left: 0, at: Date.now() };
+    shared.set(k, entry);
+    const done = () => { entry.settled = true; entry.at = Date.now(); if (entry.left <= 0 && shared.get(k) === entry) shared.delete(k); };
+    entry.p.then(done, done);
+    return entry.p;
+};
+// Start a read now, for the screen that is about to ask for it (main.jsx: the Leads page's data goes out
+// together with the sign-in check instead of after it). Only reads every CRM user may make.
+// `readers`: how many screens will pick this read up (the tile counts feed both the Leads page and the
+// badges in the top bar).
+export const prefetch = (url, params, readers = 1) => {
+    const k = keyOf(url, params);
+    if (shared.has(k)) return;
+    const entry = { p: api.get(url, { params }), settled: false, left: readers, at: Date.now() };
+    entry.p.catch(() => {});
+    shared.set(k, entry);
+    const done = () => { entry.settled = true; entry.at = Date.now(); };
+    entry.p.then(done, done);
+};
+
 // Who is signed in: loaded once before the screens render (main.jsx).
 let me = null;
 export const loadMe = () => api.get('/auth/me').then((r) => { me = r.data; return me; });
@@ -41,13 +76,14 @@ export const getMe = () => api.get('/auth/me');
 export const getTeamUsers = () => api.get('/auth/users');
 
 // ---- prospective leads ----
-export const getProspectiveClients = (params) => api.get('/prospects', { params });
-export const getProspectiveSummary = () => api.get('/prospects/summary');
+export const getProspectiveClients = (params) => sharedGet('/prospects', params);
+export const getProspectiveSummary = () => sharedGet('/prospects/summary');
+export const getProspectiveInsights = (params) => sharedGet('/prospects/insights', params);
 export const getProspectiveOptions = () => api.get('/prospects/options');
-export const getProspectiveStates = () => api.get('/prospects/states');
-export const getProspectiveCities = () => api.get('/prospects/cities');
-export const getProspectiveHandlers = () => api.get('/prospects/handlers');
-export const getProspectiveReferences = () => api.get('/prospects/references');
+export const getProspectiveStates = () => sharedGet('/prospects/states');
+export const getProspectiveCities = () => sharedGet('/prospects/cities');
+export const getProspectiveHandlers = () => sharedGet('/prospects/handlers');
+export const getProspectiveReferences = () => sharedGet('/prospects/references');
 export const uploadProspectiveClients = (formData) => api.post('/prospects/upload', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
 });
@@ -112,6 +148,10 @@ export const getMeetingLocations = () => api.get('/meetings/locations');
 
 // ---- analytics ----
 export const getAnalyticsSummary = (months = 12) => api.get('/analytics/summary', { params: { months } });
+
+// ---- did confirmed leads really subscribe? (checked against the subscriber file uploaded in Communication) ----
+export const getSubscriberCheckSummary = () => api.get('/subscriber-check/summary');
+export const runSubscriberCheck = () => api.post('/subscriber-check/run');
 
 // ---- WhatsApp lead intake (RMs text leads in from their phone) ----
 export const getIntakeStatus = () => api.get('/intake/status');

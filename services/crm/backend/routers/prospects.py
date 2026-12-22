@@ -7,7 +7,7 @@ list, flagged, so the team can still see them; the status filter narrows to one 
 import csv
 import io
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import Session, text
 
 import handlers
+import subscriber_check as SC
 import website_leads as W
 from auth_utils import get_current_user, require_admin
 from database import get_session
@@ -61,7 +62,11 @@ def _serialize(row) -> dict:
     for k in ("city", "state", "email", "remarks", "professional_background", "referred_by"):
         if k in d:
             d[k] = clean_text(d[k])
-    for k in ("last_contact_date_time", "follow_up_reminder", "created_at", "last_entry_at", "expected_investment_date", "confirmed_at"):
+    if "sub_verdict" in d and d.get("current_status") != "Subscribed":
+        for k in ("sub_verdict", "sub_matched_by", "sub_name_agrees", "sub_baskets", "sub_checked_at", "sub_first_verified_at"):
+            d[k] = None
+    for k in ("last_contact_date_time", "follow_up_reminder", "created_at", "last_entry_at", "expected_investment_date", "confirmed_at",
+              "sub_checked_at", "sub_first_verified_at"):
         if d.get(k):
             d[k] = str(d[k])
     nm = d.pop("next_meeting", None)
@@ -121,6 +126,75 @@ def summary(session: Session = Depends(get_session), user: dict = Depends(get_cu
             "meetings_today": int(meetings_today[0] or 0), "in_person_today": int(meetings_today[1] or 0)}
 
 
+INSIGHT_SOURCE_LABEL = {"portal": "Added in the CRM", "upload": "Excel / CSV upload", "whatsapp": "WhatsApp",
+                        "partner": "From AIF team", "website": "Website forms"}
+
+
+@router.get("/insights")
+def insights(weeks: int = 12, session: Session = Depends(get_session), user: dict = Depends(get_current_user)):
+    """The charts above the Leads list, within the caller's visibility (the same leads the summary counts):
+    leads added and confirmed per week, where open leads stand, where leads come from, the follow-ups of
+    the next seven days and how many confirmed leads are really in the subscriber file. Read-only, and one
+    round trip to the database: every lead's status is worked out once and every chart is counted from that."""
+    ensure_prospect_tables(session)
+    SC.ensure_tables(session)
+    weeks = max(4, min(int(weeks or 12), 26))
+    owners = accessible_owner_emails(session, user)
+    scope, params = ("LOWER(COALESCE(t.owner_email, '')) = ANY(:acc_owners)", {"acc_owners": owners}) if owners is not None else ("1=1", {})
+    closed = "('Subscribed', 'Not Interested', 'Transferred to AIF')"
+    row = session.exec(text(f"""
+        WITH x AS MATERIALIZED (
+            SELECT t.id, t.created_at, COALESCE(NULLIF(TRIM(t.source), ''), 'portal') AS src, t.follow_up_reminder AS d,
+                   COALESCE({STATUS_EXPR}, '') AS st,
+                   CASE WHEN t.follow_up_reminder IS NOT NULL THEN {pending_kind_expr('t')} END AS pk
+            FROM {T_CLIENTS} t WHERE {scope}
+        ), y AS MATERIALIZED (
+            -- open: not closed. live: its follow-up counts (an open lead's, or one asked for on closing),
+            -- the same rule as the summary's Follow-ups today / Overdue.
+            SELECT x.*, st NOT IN {closed} AS open, (st NOT IN {closed} OR (d IS NOT NULL AND pk = 'close')) AS live FROM x
+        ), w AS (
+            -- Weeks start on Monday; a lead counts as confirmed in the week of its first 'Subscribed' entry.
+            SELECT generate_series(date_trunc('week', CURRENT_DATE) - INTERVAL '1 week' * (:weeks - 1),
+                                   date_trunc('week', CURRENT_DATE), INTERVAL '1 week')::date AS wk
+        ), conf AS (
+            SELECT date_trunc('week', MIN(j.created_at))::date AS wk
+            FROM {T_JOURNEY} j JOIN y ON y.id = j.client_id
+            WHERE j.follow_up_status = 'Subscribed' GROUP BY j.client_id
+        )
+        SELECT
+            CURRENT_DATE,
+            (SELECT json_agg(json_build_array(w.wk::text,
+                    (SELECT COUNT(*) FROM y WHERE date_trunc('week', y.created_at)::date = w.wk),
+                    (SELECT COUNT(*) FROM conf WHERE conf.wk = w.wk)) ORDER BY w.wk) FROM w),
+            (SELECT json_agg(json_build_array(s.st, s.n) ORDER BY s.n DESC, s.st NULLS FIRST)
+               FROM (SELECT NULLIF(st, '') AS st, COUNT(*) AS n FROM y WHERE open GROUP BY 1) s),
+            (SELECT json_agg(json_build_array(s.src, s.n, s.o) ORDER BY s.n DESC, s.src)
+               FROM (SELECT src, COUNT(*) AS n, COUNT(*) FILTER (WHERE open) AS o FROM y GROUP BY src) s),
+            (SELECT json_agg(json_build_array(f.d::text, f.n))
+               FROM (SELECT d, COUNT(*) AS n FROM y WHERE live AND d BETWEEN CURRENT_DATE AND CURRENT_DATE + 6 GROUP BY d) f),
+            (SELECT COUNT(*) FROM y WHERE live AND d < CURRENT_DATE),
+            (SELECT COUNT(*) FILTER (WHERE k.verdict = 'subscribed') FROM y JOIN {SC.T_CHECK} k ON k.client_id = y.id WHERE y.st = 'Subscribed'),
+            (SELECT COUNT(k.client_id) FROM y JOIN {SC.T_CHECK} k ON k.client_id = y.id WHERE y.st = 'Subscribed')
+    """), params={**params, "weeks": weeks}).one()
+    today, week_rows, stage_rows, source_rows, fu_rows, overdue, conf_sub, conf_checked = row
+    by_day = {d: int(n) for d, n in (fu_rows or [])}
+    upcoming = []
+    for i in range(7):
+        day = str(today + timedelta(days=i))
+        upcoming.append({"date": day, "count": by_day.get(day, 0)})
+    return {
+        "today": str(today),
+        "weeks": [{"week": wk, "added": int(a), "confirmed": int(c)} for wk, a, c in (week_rows or [])],
+        "stages": [{"status": st, "count": int(n)} for st, n in (stage_rows or [])],
+        "sources": [{"source": src, "label": INSIGHT_SOURCE_LABEL.get(src, src), "leads": int(n), "open": int(o)}
+                    for src, n, o in (source_rows or [])],
+        "upcoming": upcoming,
+        "overdue": int(overdue or 0),
+        "confirmed_subscribed": int(conf_sub or 0),
+        "confirmed_checked": int(conf_checked or 0),
+    }
+
+
 @router.get("/options")
 def options():
     """The fixed option lists (mirrored in the frontend; here for integrations and the upload help)."""
@@ -146,8 +220,10 @@ def list_prospects(
     sort_by: str = "name",
     sort_order: str = "asc",
     referred_by: Optional[str] = None,         # comma-separated references (exact, any case)
+    verified: Optional[str] = None,            # confirmed leads by subscriber check: subscribed,not_active,not_found,unchecked
 ):
     ensure_prospect_tables(session)
+    SC.ensure_tables(session)
     where = ["1=1"]
     params: dict = {}
     owners = accessible_owner_emails(session, user)
@@ -174,6 +250,11 @@ def list_prospects(
         # Leads interested in any of the chosen baskets (a lead may hold several).
         where.append("string_to_array(COALESCE(t.category_interest, ''), ', ') && CAST(:categories AS text[])")
         params["categories"] = [v.strip() for v in category.split(",") if v.strip()]
+    if verified:
+        picked = [v.strip() for v in verified.split(",") if v.strip() in (*SC.VERDICTS, "unchecked")]
+        if picked:
+            where.append(f"COALESCE((SELECT k.verdict FROM {SC.T_CHECK} k WHERE k.client_id = t.id), 'unchecked') = ANY(:verified)")
+            params["verified"] = picked
     if referred_by:
         where.append("LOWER(TRIM(COALESCE(t.referred_by, ''))) = ANY(:refs)")
         params["refs"] = [v.strip().lower() for v in referred_by.split(",") if v.strip()]
@@ -213,8 +294,10 @@ def list_prospects(
                t.owner_email, t.lead_type, t.category_interest, t.lead_temperature, t.professional_background,
                t.created_at, t.source, t.expected_investment_date, t.referred_by, {STATUS_EXPR} AS current_status, {NEXT_MEETING_EXPR} AS next_meeting,
                {LAST_ENTRY_AT_EXPR} AS last_entry_at, {LAST_ENTRY_BY_EXPR} AS last_entry_by, {LAST_NOTE_EXPR} AS last_note,
-               {CONFIRMED_AT_EXPR} AS confirmed_at, {CONFIRMED_BY_EXPR} AS confirmed_by, {website_form} AS website_form
-        FROM {T_CLIENTS} t
+               {CONFIRMED_AT_EXPR} AS confirmed_at, {CONFIRMED_BY_EXPR} AS confirmed_by, {website_form} AS website_form,
+               k.verdict AS sub_verdict, k.matched_by AS sub_matched_by, k.name_agrees AS sub_name_agrees, k.baskets AS sub_baskets,
+               k.checked_at AS sub_checked_at, k.first_verified_at AS sub_first_verified_at
+        FROM {T_CLIENTS} t LEFT JOIN {SC.T_CHECK} k ON k.client_id = t.id
         WHERE {where_str}
         ORDER BY {STATUS_RANK}, {sort_key} {order} NULLS LAST, t.id
         LIMIT :limit OFFSET :offset
@@ -223,6 +306,8 @@ def list_prospects(
             "clients": [_serialize(r) for r in rows]}
 
 
+VERDICT_LABEL = {"subscribed": "Subscribed", "not_active": "In file, not subscribed", "not_found": "Not in subscriber file",
+                 "unchecked": "Not checked yet"}
 STATUS_FILTER_LABEL = {"__open__": "Open leads", "__none__": "No follow-up yet", "Subscribed": "Confirmed"}
 DUE_LABEL = {"today": "Due today", "week": "Due this week", "overdue": "Overdue"}
 
@@ -244,13 +329,15 @@ def export_prospects(
     sort_by: str = "name",
     sort_order: str = "asc",
     referred_by: Optional[str] = None,
+    verified: Optional[str] = None,
 ):
     """The list as an Excel file, with the same filters and order as on screen (admins only)."""
     if user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Only an admin can export the lead list")
     data = list_prospects(session, user, page=1, limit=10000, search=search, city=city, state=state, handler=handler,
                           status=status, lead_type=lead_type, category=category, temperature=temperature, due=due,
-                          include_closed=include_closed, sort_by=sort_by, sort_order=sort_order, referred_by=referred_by)
+                          include_closed=include_closed, sort_by=sort_by, sort_order=sort_order, referred_by=referred_by,
+                          verified=verified)
     rows = data["clients"]
     today = str(date.today())
 
@@ -277,7 +364,12 @@ def export_prospects(
         Col("Expected investment", "expected_investment_date", 18, "date"),
         Col("Last note", "last_note", 44, "wrap"), Col("Background", "professional_background", 36, "wrap"),
         Col("Notes", "remarks", 36, "wrap"), Col("Added on", "created_at", 12, "date"),
-    ])
+    ] + ([
+        # The Confirmed list: did they really subscribe (subscriber_check.py)?
+        Col("Subscriber check", "sub_verdict", 22, get=lambda r: VERDICT_LABEL.get(r.get("sub_verdict") or "unchecked")),
+        Col("Matched by", "sub_matched_by", 13, get=lambda r: (r.get("sub_matched_by") or "").replace("+", " + ")),
+        Col("In the subscriber file", "sub_baskets", 40, "wrap"), Col("Checked on", "sub_checked_at", 16, "datetime"),
+    ] if status == "Subscribed" else []))
     info = [
         ("Exported on", datetime.now()), ("Exported by", handlers.name_for_user(user["email_id"], user.get("name"))),
         ("Leads", len(rows)),
