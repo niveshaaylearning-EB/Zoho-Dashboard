@@ -117,6 +117,7 @@ export const SECTIONS = [
   { key: "EMAIL_TRACKER", label: "Email tracker", description: "Client emails to research.smallcase@: reply times, pending replies, query types and the weekly review." },
   { key: "DISTRIBUTOR", label: "Distributor", description: "MF/PMS/AIF distributor prospects: discovery, verification, scoring, pipeline and outreach." },
   { key: "CRM", label: "CRM", description: "Prospective AIF clients: leads, follow-up calls and meetings, the journey of each lead, and conversion analytics." },
+  { key: "BUSINESS_ANALYSIS", label: "Business analysis", description: "Equity subscription business from the subscriber export: subscribers, revenue, retention, renewals, products, pricing, investors, distribution and geography." },
   { key: "EXPO", label: "Expo", description: "Finance, fintech, wealth and distributor events across India: discovered, verified, scored and tracked through to follow-up." },
 ] as const;
 export type SectionKey = (typeof SECTIONS)[number]["key"];

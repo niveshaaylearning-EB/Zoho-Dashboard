@@ -13,7 +13,7 @@ packages/shared   Enums, zod schemas, shared TS types (job status machine, permi
 packages/db       Drizzle ORM schema, migrations, seed script
 apps/api          Node.js + TypeScript Express REST API
 apps/web          Next.js + TypeScript + Tailwind frontend (Communication Control Center)
-services/*        Section engines run by apps/api on 127.0.0.1: email-tracker, distributor, crm, jobs
+services/*        Section engines run by apps/api on 127.0.0.1: email-tracker, distributor, crm, business, jobs
 ```
 
 ## Where the data lives
@@ -29,9 +29,12 @@ engine together with that engine's own schema, so every section stays separate i
 | `hub_email_tracker` | Email tracker, including its mailbox sign-in (encrypted) |
 | `hub_jobs` | Jobs |
 | `dash_data` | CRM |
+| `nia_analyser` | Business analysis (shared with the standalone Equity Business Dashboard app) |
 
-Other company apps use the same database (`caskwood_capital`, `nia_analyser`, `public`): every
-connection is pinned to its own schema, never falls back to `public`, and never touches those.
+Other company apps use the same database (`caskwood_capital`, `public`): every connection is pinned
+to its own schema, never falls back to `public`, and never touches those. `nia_analyser` belongs to the
+standalone Equity Business Dashboard (Analyser) app; the Business analysis section reads and writes the
+same tables, so both show the same data.
 Connections to a database that isn't on this machine are encrypted and check the server's certificate
 against `certs/aws-rds-global-bundle.pem` (Amazon's public list; override with `DATABASE_CA_FILE`).
 The server allows 80 connections for all its apps, so pools are small (`DATABASE_POOL_SIZE`, default
@@ -43,6 +46,12 @@ its mail and WhatsApp settings are in `services/crm/backend/.env` (template: `.e
 One-time setup: `python -m venv .venv` + `pip install -r requirements.txt` in `services/crm/backend`,
 and `npm ci && npm run build` in `services/crm/frontend` (rebuild after changing its screens). See
 `services/crm/README.md`.
+
+The **Business analysis** section (`services/business`, the equity subscription analytics of the
+Equity Business Dashboard): no setting needed (`BUSINESS_SECRET` is made at each start when empty;
+`BUSINESS_ENABLED=false` turns it off). One-time setup: `python -m venv .venv` + `pip install -r
+requirements.txt` in `services/business/backend`, and `npm ci && npm run build` in
+`services/business/frontend` (rebuild after changing its screens).
 
 **Jobs** (`services/jobs`, a Next.js job-search app) is **private to jay.chaudhari@niveshaay.com
 only** — not a section, not grantable on Access requests, refused (404) to everyone else including

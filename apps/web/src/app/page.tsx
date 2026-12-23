@@ -23,6 +23,7 @@ const SECTION_HREF: Record<string, string> = {
   EMAIL_TRACKER: "/email-tracker",
   DISTRIBUTOR: "/distributor",
   CRM: "/crm",
+  BUSINESS_ANALYSIS: "/business-analysis",
   EXPO: "/expo",
   JOBS: "/jobs",
 };

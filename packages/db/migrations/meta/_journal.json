@@ -134,6 +134,13 @@
       "when": 1795521952518,
       "tag": "0018_phone_verified",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798023465233,
+      "tag": "0019_suppression_list",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,7 @@
 # The whole Niveshaay app as ONE service on ONE address (Easypanel builds this file by default):
 #   - the API (127.0.0.1:4000, plus 4001 for the public email-content links Zoho fetches), which starts
-#     and supervises the Email tracker, Distributor, CRM and Jobs engines on 127.0.0.1 inside the container;
+#     and supervises the Email tracker, Distributor, CRM, Business analysis and Jobs engines on 127.0.0.1
+#     inside the container;
 #   - the website (Next.js, 127.0.0.1:3001);
 #   - a small router on port 80 that sends each request to the right one (docker/start-all.mjs).
 # docker/start-all.mjs runs them all and stops the container if any stops, so it restarts cleanly.
@@ -85,6 +86,16 @@ COPY services/crm services/crm
 RUN python3 -m venv services/crm/backend/.venv \
  && services/crm/backend/.venv/bin/pip install --no-cache-dir -r services/crm/backend/requirements.txt \
  && cd services/crm/frontend \
+ && npm ci --no-audit --no-fund \
+ && npm run build \
+ && rm -rf node_modules
+
+# ---- Business analysis engine: Python server + its screens (a static build the API serves at
+# /business-app). Its data is the shared database's nia_analyser schema (the Analyser's tables).
+COPY services/business services/business
+RUN python3 -m venv services/business/backend/.venv \
+ && services/business/backend/.venv/bin/pip install --no-cache-dir -r services/business/backend/requirements.txt \
+ && cd services/business/frontend \
  && npm ci --no-audit --no-fund \
  && npm run build \
  && rm -rf node_modules

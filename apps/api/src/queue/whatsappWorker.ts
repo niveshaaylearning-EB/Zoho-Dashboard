@@ -4,6 +4,7 @@ import { db, whatsappSendBatches, communicationJobs } from "@crm/db";
 import { getRedisConnection } from "./connection.js";
 import { WHATSAPP_QUEUE_NAME, whatsappQueueLimiter, type WhatsAppBatchJobData } from "./whatsappQueue.js";
 import { whatsappAdapter } from "../integrations/whatsapp/whatsappAdapter.js";
+import { withoutWhatsAppOptOuts } from "../services/suppressionZoho.js";
 
 async function processBatch(job: Job<WhatsAppBatchJobData>): Promise<void> {
   const [batch] = await db.select().from(whatsappSendBatches).where(eq(whatsappSendBatches.id, job.data.batchId));
@@ -14,12 +15,18 @@ async function processBatch(job: Job<WhatsAppBatchJobData>): Promise<void> {
     .set({ status: "PROCESSING" })
     .where(eq(whatsappSendBatches.id, batch.id));
 
-  const result = await whatsappAdapter.send({
-    journeyKey: batch.journeyKey,
-    triggerKey: batch.triggerKey,
-    listKey: batch.listKey,
-    leadEmails: batch.leadEmails as string[],
-  });
+  // Suppression List, checked again just before sending: a batch can wait in the queue for a
+  // while, and anyone added to the list since then gets nothing either.
+  const { allowed, suppressed } = await withoutWhatsAppOptOuts(batch.leadEmails as string[]);
+  if (suppressed.length) console.log(`[whatsapp] batch ${batch.id}: ${suppressed.length} left out (Suppression List)`);
+  const result = allowed.length
+    ? await whatsappAdapter.send({
+        journeyKey: batch.journeyKey,
+        triggerKey: batch.triggerKey,
+        listKey: batch.listKey,
+        leadEmails: allowed,
+      })
+    : { triggeredLeads: [], alreadyTriggered: [], ignoredLeads: [] };
 
   await db
     .update(whatsappSendBatches)

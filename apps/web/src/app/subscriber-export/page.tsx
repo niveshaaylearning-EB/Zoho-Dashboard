@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { api, ApiError } from "@/lib/apiClient";
 import { NavBar } from "@/components/NavBar";
@@ -114,6 +115,14 @@ export default function SubscriberExportPage() {
       <NavBar />
       <main className="page-shell max-w-2xl">
         <PageHeader title="Export Subscribers" description="Download an Excel file of subscribers for one or more baskets." />
+
+        <p className="-mt-5 mb-8 text-[13px] text-ink-500">
+          Clients on the{" "}
+          <Link href="/suppression-list" className="font-medium text-ink-800 underline underline-offset-2">
+            Suppression List
+          </Link>{" "}
+          are applied to every download: left out entirely, or without their email or mobile, as they asked.
+        </p>
 
         {error && <Banner>{error}</Banner>}
 

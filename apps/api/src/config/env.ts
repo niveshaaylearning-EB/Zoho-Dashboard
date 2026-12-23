@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -123,6 +124,16 @@ const envSchema = z.object({
     .transform((v) => v === "true"),
   CRM_API_PORT: z.coerce.number().default(8200),
   CRM_SECRET: z.string().default(""),
+  // Business analysis section engine (lib/businessEngine.ts, routes/business.ts): its FastAPI server,
+  // local only. Its screens are a static build served by this API. BUSINESS_SECRET is what the engine
+  // requires on every request; left empty, a random one is made at each start (this API starts the
+  // engine itself, so nothing else needs to know it). Its own settings arrive as BUSINESS_ENV_*.
+  BUSINESS_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  BUSINESS_API_PORT: z.coerce.number().default(8400),
+  BUSINESS_SECRET: z.string().default(""),
   // Jobs engine (lib/jobsEngine.ts, routes/jobs.ts): a Next.js app on 127.0.0.1, private to
   // JOBS_OWNER_EMAIL (config/jobsOwner.ts) — who may open it is NOT a setting. JOBS_SECRET (32+
   // characters) is what the engine requires on every request. Its own settings (API keys) arrive as
@@ -169,3 +180,7 @@ if (!parsed.success) {
 }
 
 export const env = parsed.data;
+
+// No BUSINESS_SECRET set: one random secret for this run, shared by the engine (lib/businessEngine.ts)
+// and the proxy (routes/business.ts) — both read env.BUSINESS_SECRET, so no extra server setting.
+if (!env.BUSINESS_SECRET) env.BUSINESS_SECRET = randomBytes(32).toString("hex");

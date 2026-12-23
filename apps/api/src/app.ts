@@ -11,10 +11,12 @@ import { templatesRouter } from "./routes/templates.js";
 import { audienceFileRouter } from "./routes/audienceFile.js";
 import { testRecipientsRouter } from "./routes/testRecipients.js";
 import { subscriberExportRouter } from "./routes/subscriberExport.js";
+import { suppressionListRouter } from "./routes/suppressionList.js";
 import { emailTrackerRouter } from "./routes/emailTracker.js";
 import { internalRouter } from "./routes/internal.js";
 import { distributorRouter } from "./routes/distributor.js";
 import { crmRouter } from "./routes/crm.js";
+import { businessRouter } from "./routes/business.js";
 import { partnerRouter } from "./routes/partner.js";
 import { zohoFormsRouter } from "./routes/zohoForms.js";
 import { framedSignIn, jobsRouter, requireJobsOwner } from "./routes/jobs.js";
@@ -40,6 +42,9 @@ export function createApp() {
   app.use("/distributor-app", requireAuth, requireSection("DISTRIBUTOR"), distributorRouter);
   // CRM section: the same — login + section check, then its engine (and its static screens).
   app.use("/crm-app", requireAuth, requireSection("CRM"), crmRouter);
+  // Business analysis section: the same — login + section check, then its engine (and its static
+  // screens). Before the JSON body parser too: an upload is the whole dataset, streamed untouched.
+  app.use("/business-app", requireAuth, requireSection("BUSINESS_ANALYSIS"), businessRouter);
   // The AIF link: the AIF team's CRM hands leads to our CRM section here. No sign-in; the shared key,
   // a size cap and rate limits instead, and only two exact paths (routes/partner.ts).
   app.use("/api/partner", partnerRouter);
@@ -70,6 +75,7 @@ export function createApp() {
   app.use("/api/audience-file", ...communication, audienceFileRouter);
   app.use("/api/test-recipients", ...communication, testRecipientsRouter);
   app.use("/api/subscriber-export", ...communication, subscriberExportRouter);
+  app.use("/api/suppression-list", ...communication, suppressionListRouter);
 
   // Email tracker section: login + section check here, then forwarded to its engine.
   app.use("/api/email-tracker", requireAuth, requireSection("EMAIL_TRACKER"), emailTrackerRouter);

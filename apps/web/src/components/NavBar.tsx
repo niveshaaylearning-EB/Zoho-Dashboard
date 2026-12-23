@@ -14,6 +14,7 @@ const NAV_ITEMS = [
   { href: "/audience", label: "Audience" },
   { href: "/update-clients", label: "Update Clients" },
   { href: "/subscriber-export", label: "Export Subscribers" },
+  { href: "/suppression-list", label: "Suppression List" },
   { href: "/test-recipients", label: "Test Recipients" },
   { href: "/content", label: "Content" },
   { href: "/communications", label: "History" },
@@ -30,6 +31,7 @@ function sectionOf(pathname: string): string | null {
   if (pathname === "/distributor" || pathname.startsWith("/distributor/")) return "DISTRIBUTOR";
   if (pathname === "/expo" || pathname.startsWith("/expo/")) return "EXPO";
   if (pathname === "/crm" || pathname.startsWith("/crm/")) return "CRM";
+  if (pathname === "/business-analysis" || pathname.startsWith("/business-analysis/")) return "BUSINESS_ANALYSIS";
   // Not a grantable section: only the Jobs owner (user.jobs) may be here.
   if (pathname === "/jobs" || pathname.startsWith("/jobs/")) return "JOBS";
   return "COMMUNICATION";

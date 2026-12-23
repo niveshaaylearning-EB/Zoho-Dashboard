@@ -51,6 +51,8 @@ services/jobs/node_modules/
 services/jobs/.next/
 services/jobs/next-env.d.ts
 services/jobs/*.tsbuildinfo
+# Business analysis engine: its Python env (its data is in the shared database, schema nia_analyser)
+services/business/backend/.venv/
 services/**/__pycache__/
 services/**/.pytest_cache/
 

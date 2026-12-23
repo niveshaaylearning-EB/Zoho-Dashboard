@@ -43,6 +43,8 @@ import { whatsappAdapter } from "../integrations/whatsapp/whatsappAdapter.js";
 import { enqueueWhatsAppBatch } from "../queue/whatsappQueue.js";
 import { env } from "../config/env.js";
 import { CANONICAL_ZOHO_LISTS, TEST_RECIPIENTS_ZOHO_LIST_KEY } from "../config/canonicalZohoLists.js";
+import { loadContactBlocker } from "../services/suppressionService.js";
+import { clearEmailOptOutsFromList, planBasketWhatsApp } from "../services/suppressionZoho.js";
 
 // Read from env (see config/env.ts) rather than hardcoded in source — the actual value is
 // never committed to git. Still deliberately not configurable via any in-app UI/API; gates only
@@ -484,7 +486,16 @@ communicationsRouter.post(
     const body = resolveRecipientsSchema.parse(req.body ?? {});
     const selection = (body.clientSelection ?? job.clientSelection) as ClientSelection;
 
-    const eligible = await resolveEligibleClients(job.portfolioCode, selection);
+    const resolved = await resolveEligibleClients(job.portfolioCode, selection);
+    // Suppression List: anyone opted out of every channel this job uses gets nothing — leave them out.
+    const jobChannels = job.channels as string[];
+    const blocker = await loadContactBlocker();
+    const eligible = resolved.filter(({ client }) => {
+      const noEmail = !jobChannels.includes("EMAIL") || blocker.blocksEmail(client.email, client.phone);
+      const noWhatsApp = !jobChannels.includes("WHATSAPP") || blocker.blocksWhatsApp(client.email, client.phone);
+      return !(noEmail && noWhatsApp);
+    });
+    const suppressedCount = resolved.length - eligible.length;
 
     await db.delete(communicationRecipients).where(eq(communicationRecipients.jobId, job.id));
     if (eligible.length > 0) {
@@ -512,9 +523,9 @@ communicationsRouter.post(
       action: "RESOLVE_RECIPIENTS",
       entityType: "communication_job",
       entityId: job.id,
-      details: { count: eligible.length },
+      details: { count: eligible.length, suppressed: suppressedCount },
     });
-    res.json({ recipientCount: eligible.length });
+    res.json({ recipientCount: eligible.length, suppressedCount });
   }),
 );
 
@@ -624,6 +635,22 @@ communicationsRouter.post(
       renderedWhatsappContent: rendered.renderedWhatsappContent,
       recipients: recipientChecks,
     });
+    {
+      const blocker = await loadContactBlocker();
+      const channels = rendered.channels as string[];
+      const noEmail = channels.includes("EMAIL") ? recipientChecks.filter((r) => blocker.blocksEmail(r.email, r.phone)).length : 0;
+      const noWhatsApp = channels.includes("WHATSAPP") ? recipientChecks.filter((r) => blocker.blocksWhatsApp(r.email, r.phone)).length : 0;
+      const parts = [
+        noEmail ? `${noEmail} won't get the email` : "",
+        noWhatsApp ? `${noWhatsApp} won't get the WhatsApp` : "",
+      ].filter(Boolean);
+      if (parts.length) {
+        deterministic.warnings.push({
+          code: "SUPPRESSION_LIST",
+          message: `Suppression List: ${parts.join(" and ")} — they asked not to be contacted that way.`,
+        });
+      }
+    }
 
     // Claude's supplementary check (Section 14) — advisory only, never gates the state machine.
     let ai: ValidationResult | null = null;
@@ -709,6 +736,11 @@ communicationsRouter.post(
     const results: Record<string, unknown> = {};
 
     if (channels.includes("EMAIL")) {
+      // Suppression List: a campaign goes to the whole list, so anyone opted out of email is taken
+      // off it first. If that can't be done, nothing is created or scheduled (this throws).
+      const cleared = await clearEmailOptOutsFromList(basketListKey);
+      if (cleared.removed) results.suppression = { unsubscribedFromList: cleared.removed };
+
       // Idempotency (spec Section 13): reuse an existing campaign key for this job/channel
       // rather than blindly creating a second Zoho campaign after a retry.
       const [existing] = await db
@@ -826,14 +858,25 @@ communicationsRouter.post(
         throw new HttpError(400, `No canonical Zoho list configured for portfolio ${job.portfolioCode}`);
       }
       const leads = await getLeads(basketListKey);
-      const leadEmails = leads.map((l) => l.email).filter(Boolean);
-      if (leadEmails.length === 0) {
+      if (leads.filter((l) => l.email).length === 0) {
         throw new HttpError(400, "No leads found on this basket's Zoho list — nothing to send to");
+      }
+      // Suppression List: no WhatsApp to anyone opted out of it; opted out of email only, they're
+      // reached through the "WhatsApp only" list (they're no longer on the basket list).
+      const plan = await planBasketWhatsApp(job.portfolioCode as PortfolioCode, leads);
+      const leadEmails = plan.basketEmails;
+      if (leadEmails.length === 0 && plan.whatsAppOnlyEmails.length === 0) {
+        throw new HttpError(400, "Everyone on this basket's Zoho list is on the Suppression List for WhatsApp — nothing to send to");
       }
 
       const batchSize = env.WHATSAPP_BATCH_SIZE;
-      const chunks: string[][] = [];
-      for (let i = 0; i < leadEmails.length; i += batchSize) chunks.push(leadEmails.slice(i, i + batchSize));
+      const chunks: { listKey: string; emails: string[] }[] = [];
+      for (let i = 0; i < leadEmails.length; i += batchSize) chunks.push({ listKey: basketListKey, emails: leadEmails.slice(i, i + batchSize) });
+      if (plan.whatsAppOnlyListKey) {
+        for (let i = 0; i < plan.whatsAppOnlyEmails.length; i += batchSize) {
+          chunks.push({ listKey: plan.whatsAppOnlyListKey, emails: plan.whatsAppOnlyEmails.slice(i, i + batchSize) });
+        }
+      }
 
       const batchRows = await db
         .insert(whatsappSendBatches)
@@ -843,8 +886,8 @@ communicationsRouter.post(
             batchIndex: index,
             journeyKey: whatsappTemplate.whatsappJourneyKey!,
             triggerKey: whatsappTemplate.whatsappTriggerKey!,
-            listKey: basketListKey,
-            leadEmails: chunk,
+            listKey: chunk.listKey,
+            leadEmails: chunk.emails,
           })),
         )
         .returning();
@@ -858,7 +901,11 @@ communicationsRouter.post(
         .set({ status: "QUEUED" })
         .where(and(eq(zohoCampaigns.jobId, job.id), eq(zohoCampaigns.channel, "WHATSAPP")));
 
-      results.whatsapp = { batches: batchRows.length, totalLeads: leadEmails.length };
+      results.whatsapp = {
+        batches: batchRows.length,
+        totalLeads: leadEmails.length + plan.whatsAppOnlyEmails.length,
+        ...(plan.suppressed ? { suppressed: plan.suppressed } : {}),
+      };
     }
 
     // WhatsApp-only jobs: completion is now worker-driven (async), even in mock mode —
@@ -908,6 +955,11 @@ communicationsRouter.post(
 
     await renderAndPersist(job);
     const channels = job.channels as string[];
+    // Suppression List: applies to test sends too.
+    const blocker = await loadContactBlocker();
+    const emailTargets = selected.filter((r) => !blocker.blocksEmail(r.email, r.phone));
+    const whatsAppTargets = selected.filter((r) => !blocker.blocksWhatsApp(r.email, r.phone));
+    const heldBack = (n: number) => (n ? `${n} selected ${n === 1 ? "person is" : "people are"} on the Suppression List and ${n === 1 ? "was" : "were"} left out` : undefined);
     // Each channel is attempted and reported independently — a WhatsApp failure (e.g. an
     // inactive Zoho Journey) must never hide that the email half already succeeded, or vice
     // versa. This endpoint always returns 200; per-channel ok/error/note is in the body.
@@ -915,7 +967,10 @@ communicationsRouter.post(
 
     if (channels.includes("EMAIL")) {
       try {
-        if (selected.length > 10) {
+        if (emailTargets.length === 0) {
+          throw new Error("Everyone selected is on the Suppression List for email — nothing was sent.");
+        }
+        if (emailTargets.length > 10) {
           throw new Error("Can't test-send email to more than 10 people at once — select fewer test recipients.");
         }
         // A Zoho email campaign always sends to an entire list, never to individually-picked
@@ -923,7 +978,7 @@ communicationsRouter.post(
         // shared Test Recipients list actually emailed everyone on it) — so each test-send
         // gets its own throwaway list containing only the people actually selected.
         const testCampaignName = buildCampaignName(job, `test_${Date.now()}`);
-        const scopedListKey = await createListWithLeads(testCampaignName, selected.map((r) => r.email));
+        const scopedListKey = await createListWithLeads(testCampaignName, emailTargets.map((r) => r.email));
         const { date, time } = nowInTimezone(job.timezone, 10);
         const created = await createCampaign({
           campaignName: testCampaignName,
@@ -936,10 +991,14 @@ communicationsRouter.post(
         // Surfacing the real scheduled time here rather than just "sent" so no one goes looking
         // for an email that Zoho hasn't actually delivered yet.
         const scheduledFor = (scheduled.raw as { scheduled_date_string?: string } | undefined)?.scheduled_date_string;
+        const emailNotes = [
+          scheduledFor ? `Scheduled for ${scheduledFor} (${job.timezone}) — not instant` : "",
+          heldBack(selected.length - emailTargets.length) ?? "",
+        ].filter(Boolean);
         results.email = {
           ok: true,
-          data: { campaignKey: created.campaignKey, scheduled, sentTo: selected.map((r) => r.email) },
-          note: scheduledFor ? `Scheduled for ${scheduledFor} (${job.timezone}) — not instant` : undefined,
+          data: { campaignKey: created.campaignKey, scheduled, sentTo: emailTargets.map((r) => r.email) },
+          note: emailNotes.length ? emailNotes.join(". ") : undefined,
         };
       } catch (err) {
         results.email = { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -955,11 +1014,14 @@ communicationsRouter.post(
               "build one (Open Trigger -> Send WhatsApp action, published) and set whatsappJourneyKey/whatsappTriggerKey.",
           );
         }
+        if (whatsAppTargets.length === 0) {
+          throw new Error("Everyone selected is on the Suppression List for WhatsApp — nothing was sent.");
+        }
         const result = await whatsappAdapter.send({
           journeyKey: whatsappTemplate.whatsappJourneyKey,
           triggerKey: whatsappTemplate.whatsappTriggerKey,
           listKey: TEST_RECIPIENTS_ZOHO_LIST_KEY,
-          leadEmails: selected.map((r) => r.email),
+          leadEmails: whatsAppTargets.map((r) => r.email),
         });
         // Confirmed live (2026-08-25): once a journey has both "allow re-entry" AND the Send
         // WhatsApp step's "receive multiple times" enabled, Zoho still reports repeat contacts
@@ -974,7 +1036,8 @@ communicationsRouter.post(
               "if the journey allows re-entry this still delivers (confirmed live), otherwise check the journey's " +
               "Contacts tab to be sure."
             : undefined;
-        results.whatsapp = { ok: true, data: result, note };
+        const whatsAppNotes = [note ?? "", heldBack(selected.length - whatsAppTargets.length) ?? ""].filter(Boolean);
+        results.whatsapp = { ok: true, data: result, note: whatsAppNotes.length ? whatsAppNotes.join(". ") : undefined };
       } catch (err) {
         results.whatsapp = { ok: false, error: err instanceof Error ? err.message : String(err) };
       }

@@ -6,6 +6,7 @@ import { PORTFOLIOS, portfolioCodeToName, type PortfolioCode } from "@crm/shared
 import { SMALLCASE_NAME_TO_PORTFOLIO_CODE, ACTIVE_CYCLE_STATUSES } from "../config/smallcaseNameMap.js";
 import { CANONICAL_ZOHO_LISTS } from "../config/canonicalZohoLists.js";
 import { subscribeLeadToList } from "../integrations/zoho/subscribeClient.js";
+import { loadPushRules } from "./suppressionZoho.js";
 
 export interface ParsedContact {
   email: string;
@@ -360,21 +361,50 @@ export async function replaceAllPortfolioAudiences(
  * runs it without blocking the HTTP response, per the user's explicit "just run it, however
  * long it takes" instruction.
  */
-async function pushBasketToZoho(zohoListKey: string, contacts: ParsedContact[]): Promise<{ pushed: number; failed: number }> {
+async function pushBasketToZoho(
+  zohoListKey: string,
+  contacts: ParsedContact[],
+  whatsAppOnlyDone: Set<string>,
+): Promise<{ pushed: number; failed: number; suppressed: number }> {
   const CONCURRENCY = 5;
   let pushed = 0;
   let failed = 0;
+  let suppressed = 0;
+  // Suppression List (suppressionZoho.ts): opted out of email -> never put on a basket list (email
+  // only: on the "WhatsApp only" list instead). Re-read every 100 contacts so an entry added
+  // while this long push runs is honoured too.
+  let rules = await loadPushRules();
+  let rulesAt = 0;
 
   for (let i = 0; i < contacts.length; i += CONCURRENCY) {
+    if (i - rulesAt >= 100) {
+      rules = await loadPushRules();
+      rulesAt = i;
+    }
     const batch = contacts.slice(i, i + CONCURRENCY);
-    const results = await Promise.allSettled(batch.map((c) => subscribeLeadToList(zohoListKey, c)));
+    const results = await Promise.allSettled(
+      batch.map(async (c) => {
+        const optOut = rules.blocker.optOutFor(c.email, c.phone);
+        if (optOut === "EMAIL" || optOut === "BOTH") {
+          suppressed++;
+          const key = c.email.trim().toLowerCase();
+          if (optOut === "EMAIL" && rules.whatsAppOnlyListKey && !whatsAppOnlyDone.has(key)) {
+            whatsAppOnlyDone.add(key);
+            await subscribeLeadToList(rules.whatsAppOnlyListKey, { email: c.email, firstName: c.firstName, mobile: c.phone || undefined });
+          }
+          return "suppressed" as const;
+        }
+        await subscribeLeadToList(zohoListKey, c);
+        return "pushed" as const;
+      }),
+    );
     for (const r of results) {
-      if (r.status === "fulfilled") pushed++;
-      else failed++;
+      if (r.status === "rejected") failed++;
+      else if (r.value === "pushed") pushed++;
     }
   }
 
-  return { pushed, failed };
+  return { pushed, failed, suppressed };
 }
 
 /**
@@ -385,6 +415,7 @@ async function pushBasketToZoho(zohoListKey: string, contacts: ParsedContact[]):
 export function pushAllBasketsToZohoInBackground(contactsByPortfolio: Record<string, ParsedContact[]>): void {
   void (async () => {
     console.log("[audience-file] starting background Zoho push for all baskets...");
+    const whatsAppOnlyDone = new Set<string>();
     for (const p of PORTFOLIOS) {
       // Only active subscribers get pushed to Zoho for real communications — non-active
       // statuses are stored (see replacePortfolioAudience) purely for the subscriber-status
@@ -394,9 +425,9 @@ export function pushAllBasketsToZohoInBackground(contactsByPortfolio: Record<str
       if (contacts.length === 0) continue;
       const start = Date.now();
       try {
-        const { pushed, failed } = await pushBasketToZoho(listKey, contacts);
+        const { pushed, failed, suppressed } = await pushBasketToZoho(listKey, contacts, whatsAppOnlyDone);
         console.log(
-          `[audience-file] ${p.name}: pushed ${pushed}/${contacts.length} to Zoho (${failed} failed) in ${Math.round((Date.now() - start) / 1000)}s`,
+          `[audience-file] ${p.name}: pushed ${pushed}/${contacts.length} to Zoho (${failed} failed${suppressed ? `, ${suppressed} held back by the Suppression List` : ""}) in ${Math.round((Date.now() - start) / 1000)}s`,
         );
       } catch (err) {
         console.error(`[audience-file] ${p.name}: Zoho push failed entirely:`, err);

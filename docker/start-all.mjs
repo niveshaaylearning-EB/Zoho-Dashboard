@@ -5,7 +5,7 @@
 //
 //   router   port 80 (PUBLIC_PORT)  <- the app's one domain points here
 //     /api/communications/<id>/content/email   -> content app, 127.0.0.1:4001 (public email content Zoho fetches)
-//     /api/..., /distributor-app, /crm-app, /jobs-app -> API, 127.0.0.1:4000
+//     /api/..., /distributor-app, /crm-app, /business-app, /jobs-app -> API, 127.0.0.1:4000
 //     everything else                          -> website, 127.0.0.1:3001
 //   Nothing else of the API (e.g. /internal, engine-to-app only) is reachable from outside.
 import { spawn } from "node:child_process";
@@ -51,7 +51,7 @@ process.on("SIGINT", () => shutdown(0));
 
 // ---- The router ----
 const CONTENT_PATH = /^\/api\/communications\/[^/]+\/content\/email$/;
-const API_PATH = /^\/(api|distributor-app|crm-app|jobs-app)(\/|$)/;
+const API_PATH = /^\/(api|distributor-app|crm-app|business-app|jobs-app)(\/|$)/;
 // Connection-level headers belong to one hop only; everything else (cookies, X-Forwarded-For from
 // Easypanel's proxy, Host) passes through unchanged, so the API still sees each visitor's real address.
 const HOP = new Set(["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te", "trailer"]);

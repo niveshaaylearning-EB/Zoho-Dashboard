@@ -1,6 +1,6 @@
 # Deploying the Niveshaay app on Easypanel
 
-One app, five sections (Communication, Email tracker, Distributor, CRM, Expo) plus **Jobs** (private to
+One app, six sections (Communication, Email tracker, Distributor, CRM, Business analysis, Expo) plus **Jobs** (private to
 jay.chaudhari@niveshaay.com only), one login. On the server it is **one Easypanel service**, built
 from the `Dockerfile` at the repository root, on **one address**: it runs the app server, the app's
 screens and a small router in front of them that sends each request to the right one
@@ -12,11 +12,11 @@ be kept, and nothing has to be moved onto it at go-live.
 |---|---|---|---|
 | one App service | GitHub repo, `Dockerfile` (repository root) | **80** (the whole app) | network access to the database |
 
-The container also runs the Email tracker, Distributor, CRM and Jobs engines. They listen on 127.0.0.1
+The container also runs the Email tracker, Distributor, CRM, Business analysis and Jobs engines. They listen on 127.0.0.1
 **inside the container only** and are reached through the API, which checks login and section access
 first (for Jobs: that the person is jay.chaudhari@niveshaay.com — nobody else, admins included). The
 router on port 80 passes on only the screens, the API (`/api/…`, `/distributor-app`, `/crm-app`,
-`/jobs-app`) and the public email-content links Zoho fetches; nothing else inside is reachable. Do not
+`/business-app`, `/jobs-app`) and the public email-content links Zoho fetches; nothing else inside is reachable. Do not
 expose any port other than 80.
 
 Repository: `github.com/niveshaaylearning-EB/Zoho-Dashboard`, branch `main`. Build context: the
@@ -37,9 +37,10 @@ the CRM already used. Each section has its own schema in it:
 | `hub_email_tracker` | Email tracker, including its mailbox sign-in (encrypted) |
 | `hub_jobs` | Jobs |
 | `dash_data` | CRM |
+| `nia_analyser` | Business analysis — the standalone Equity Business Dashboard (Analyser) app's tables, shared with it |
 
-Other company apps keep their own schemas in the same database (`caskwood_capital`, `nia_analyser`,
-`public`): never change or remove those. Every connection is encrypted and checks the database
+Other company apps keep their own schemas in the same database (`caskwood_capital`, `public`): never
+change or remove those. Every connection is encrypted and checks the database
 server's certificate against Amazon's public list in `certs/` (built into the image). The database
 server allows 80 connections in all and other apps use about half, so each section keeps only a few.
 
@@ -64,7 +65,7 @@ node scripts/make-server-env.mjs --web WEB
 ```
 This writes `deploy/server.env`. It already holds the database address (the same shared database as
 on Jay's PC), the production values (`AUTO_TUNNEL=false`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL`, `PUBLIC_BASE_URL`, …) and each
-engine's own settings (`EMAIL_TRACKER_ENV_*`, `DISTRIBUTOR_ENV_*`, `CRM_ENV_*`, `JOBS_ENV_*`). It
+engine's own settings (`EMAIL_TRACKER_ENV_*`, `DISTRIBUTOR_ENV_*`, `CRM_ENV_*`, `BUSINESS_ENV_*`, `JOBS_ENV_*`). It
 refuses to run if the database setting still points at Jay's PC or the sign-in key is a placeholder.
 
 ## 3. Go live — in this order
@@ -97,7 +98,7 @@ logs limited.
 
 1. Open `WEB` → sign in with Jay's email; the code arrives by email and WhatsApp. Everyone else signs
    in as before (their accounts are in the database).
-2. Home page shows **Communication**, **Email tracker**, **Distributor**, **CRM**, **Expo** and **Jobs**;
+2. Home page shows **Communication**, **Email tracker**, **Distributor**, **CRM**, **Business analysis**, **Expo** and **Jobs**;
    open each — the same data as on Jay's PC.
 3. The service logs show `[jobs] ✓ Ready`, `[email-tracker] … Inbox sorter started` and
    `[distributor-api] … Uvicorn running on http://127.0.0.1:8100`.

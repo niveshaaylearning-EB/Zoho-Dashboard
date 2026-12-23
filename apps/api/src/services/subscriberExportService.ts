@@ -4,6 +4,7 @@ import { db, clients, clientPortfolios } from "@crm/db";
 import type { PortfolioCode } from "@crm/shared";
 import { ACTIVE_CYCLE_STATUSES } from "../config/smallcaseNameMap.js";
 import { toGreetingFirstName } from "./audienceFileImportService.js";
+import { combineOptOut, loadSuppressionMatcher, type OptOut } from "./suppressionService.js";
 
 export const SUBSCRIBER_STATUS_FILTERS = ["ACTIVE", "UNSUB", "REQUESTED", "ALL"] as const;
 export type SubscriberStatusFilter = (typeof SUBSCRIBER_STATUS_FILTERS)[number];
@@ -15,6 +16,9 @@ export type SubscriberStatusFilter = (typeof SUBSCRIBER_STATUS_FILTERS)[number];
  * matching who actually gets pushed to Zoho), UNSUB (raw status "UNSUBSCRIBED" only), REQUESTED
  * (raw status "REQUESTED_ACCESS" only — asked for access but never subscribed), or ALL
  * (every stored status, including REQUESTED_ACCESS and anything else — the full history).
+ *
+ * Clients on the suppression list (suppressionService) are left out, or have their email / mobile
+ * left blank, according to what they opted out of — whatever their status.
  *
  * ALL with no baskets selected means every client on file, basket or not — including anyone whose
  * basket has since closed, or who dropped out of a later subscription file (their client record
@@ -55,20 +59,42 @@ export async function buildSubscriberExportWorkbook(
   // appearing in several selected baskets. When a person has several rows, an active-status row
   // wins, so their kept email/phone is the one they're actually subscribed under.
   const byPerson = new Map<string, (typeof rows)[number]>();
+  const personKey = (r: { pan: string | null; email: string | null }) => (r.pan ? `pan:${r.pan}` : `email:${(r.email ?? "").toLowerCase()}`);
+  // The suppression list, per person: a match on ANY of their client records (same PAN — even one
+  // under another email that isn't part of this export) counts.
+  const suppression = await loadSuppressionMatcher();
+  const optOutByPerson = new Map<string, OptOut>();
+  if (suppression.size > 0) {
+    const everyone = await db.select({ email: clients.email, phone: clients.phone, pan: clients.pan }).from(clients);
+    for (const c of everyone) {
+      const optOut = suppression.optOutFor(c.email, c.phone);
+      if (optOut) optOutByPerson.set(personKey(c), combineOptOut(optOutByPerson.get(personKey(c)), optOut)!);
+    }
+  }
   for (const r of rows) {
-    const key = r.pan ? `pan:${r.pan}` : `email:${(r.email ?? "").toLowerCase()}`;
+    const key = personKey(r);
     const kept = byPerson.get(key);
     if (!kept || (!ACTIVE_CYCLE_STATUSES.has(kept.status ?? "") && ACTIVE_CYCLE_STATUSES.has(r.status ?? ""))) {
       byPerson.set(key, r);
     }
   }
-  const sheetRows = [...byPerson.values()]
+  const sheetRows = [...byPerson.entries()]
+    // Suppression list: opted out of both -> left out; of email -> no email; of WhatsApp -> no mobile.
+    // Whatever their status. Someone left with neither an email nor a mobile is left out too.
+    .flatMap(([key, r]) => {
+      const optOut = optOutByPerson.get(key);
+      if (optOut === "BOTH") return [];
+      const email = optOut === "EMAIL" ? "" : r.email ?? "";
+      const phone = optOut === "WHATSAPP" ? "" : r.phone ?? "";
+      if (optOut && !email && !phone) return [];
+      return [{ ...r, email, phone }];
+    })
     // Re-applied here (not just at import) so names stored by uploads from before the
     // single-letter rule existed still come out as "Investor" without needing a re-upload.
     .map((r) => ({
       "First Name": toGreetingFirstName(r.firstName),
-      Email: r.email ?? "",
-      Phone: r.phone ?? "",
+      Email: r.email,
+      Phone: r.phone,
     }))
     .sort((a, b) => a["First Name"].localeCompare(b["First Name"]));
 

@@ -105,6 +105,36 @@ export const testRecipients = pgTable("test_recipients", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+// Clients who asked not to be contacted (Communication > Suppression List). Matched against the
+// client file by email or mobile (last 10 digits); applied to every subscriber export (EMAIL blanks
+// their email, WHATSAPP blanks their mobile, BOTH leaves them out entirely) and to every send:
+// basket email campaigns, WhatsApp sends, test sends and the basket lists kept in Zoho.
+export const suppressionList = pgTable(
+  "suppression_list",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    name: text("name"),
+    // Lower-case.
+    email: text("email"),
+    // The last 10 digits of the mobile number.
+    phone: text("phone"),
+    optOut: text("opt_out").notNull(),
+    note: text("note"),
+    addedBy: text("added_by"),
+    // Keeping Zoho's basket lists in step with this entry (suppressionZoho.ts): PENDING / DONE /
+    // FAILED, with a short note of what was done or what went wrong.
+    zohoStatus: text("zoho_status"),
+    zohoNote: text("zoho_note"),
+    zohoSyncedAt: timestamp("zoho_synced_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    emailUnique: unique("suppression_list_email_unique").on(table.email),
+    phoneUnique: unique("suppression_list_phone_unique").on(table.phone),
+  }),
+);
+
 export const clientPortfolios = pgTable(
   "client_portfolios",
   {
