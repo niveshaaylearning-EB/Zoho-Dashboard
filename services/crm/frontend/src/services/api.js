@@ -152,6 +152,8 @@ export const getAnalyticsSummary = (months = 12) => api.get('/analytics/summary'
 // ---- did confirmed leads really subscribe? (checked against the subscriber file uploaded in Communication) ----
 export const getSubscriberCheckSummary = () => api.get('/subscriber-check/summary');
 export const runSubscriberCheck = () => api.post('/subscriber-check/run');
+// Business from confirmed leads (Plan Amount from the Business analysis file): Jay only; 404 for anyone else.
+export const getLeadBusiness = () => api.get('/lead-business');
 
 // ---- WhatsApp lead intake (RMs text leads in from their phone) ----
 export const getIntakeStatus = () => api.get('/intake/status');

@@ -29,6 +29,7 @@ import partner  # noqa: E402
 import website_leads  # noqa: E402
 import reminders  # noqa: E402
 import subscriber_check  # noqa: E402
+import lead_business  # noqa: E402
 from routers import analytics, auth, journey, meetings, prospects, webhooks  # noqa: E402
 from routers import partner as partner_router  # noqa: E402
 from routers import website_leads as website_leads_router  # noqa: E402
@@ -91,4 +92,5 @@ app.include_router(partner_router.router)   # /api/partner/* (From AIF page; /le
 app.include_router(website_leads_router.router)  # /api/website-leads/* (Website Leads page; /intake via the Zoho Forms webhook)
 app.include_router(crm_settings_router.router)  # /api/settings/* (who the Transfer to AIF e-mail goes to)
 app.include_router(subscriber_check_router.router)  # /api/subscriber-check/* (confirmed vs really subscribed)
+app.include_router(lead_business.router)     # /api/lead-business (business from confirmed leads: Jay only, 404 for everyone else)
 app.include_router(hub_bridge.router)        # /api/internal/team (the Niveshaay dashboard only)

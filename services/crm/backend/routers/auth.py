@@ -193,7 +193,11 @@ def verify_otp(body: VerifyOTPRequest, session: Session = Depends(get_session)):
 
 @router.get("/me")
 def me(user: dict = Depends(get_current_user)):
-    return {**user, "handler_name": canonical_name(user.get("email_id"), user.get("name"))}
+    import lead_business
+    out = {**user, "handler_name": canonical_name(user.get("email_id"), user.get("name"))}
+    if lead_business.is_owner_email(user.get("email_id")):
+        out["business_view"] = True   # only shows the business figures; /api/lead-business checks again (404 for anyone else)
+    return out
 
 
 @router.get("/users")

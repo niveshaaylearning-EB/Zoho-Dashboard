@@ -370,6 +370,11 @@ def _loop(engine) -> None:
                 maybe_run(session)
         except Exception:
             logger.exception("Subscriber check failed")
+        try:
+            import lead_business   # business from confirmed leads: worked out again if the file or the leads changed
+            lead_business.refresh(engine)
+        except Exception:
+            logger.exception("Lead business refresh failed")
         time.sleep(30 * 60)
 
 

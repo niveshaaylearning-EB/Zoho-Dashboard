@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { BadgeCheck, Download, RefreshCw, Search } from 'lucide-react';
+import { BadgeCheck, Download, IndianRupee, Lock, RefreshCw, Search } from 'lucide-react';
 import ProspectiveJourneyModal from '../components/ProspectiveJourneyModal';
 import { rowClickOpens } from '../components/ProspectiveClientTable';
 import { CategoryChip, EmptyState, SUB_CHECK, SubscriberCheckBadge, TABLE, TempBadge, TypeChip, fmtDate, fmtDateTime, fmtPhone, place } from '../components/LeadBadges';
@@ -13,8 +13,81 @@ import useTitle from '../lib/useTitle';
 import { cn } from '../lib/utils';
 import { CountUp, useMounted } from '../lib/motion';
 import {
-    currentUser, exportProspects, getProspectiveClients, getProspectiveHandlers, getSubscriberCheckSummary, isAdmin as isAdminUser, runSubscriberCheck,
+    currentUser, exportProspects, getLeadBusiness, getProspectiveClients, getProspectiveHandlers, getSubscriberCheckSummary, isAdmin as isAdminUser, runSubscriberCheck,
 } from '../services/api';
+
+// ₹ in Indian grouping; big totals as lakh / crore.
+const inr = (v) => `₹${Math.round(v || 0).toLocaleString('en-IN')}`;
+const inrShort = (v) => {
+    const n = Math.round(v || 0);
+    if (n >= 1e7) return `₹${(n / 1e7).toFixed(2)} Cr`;
+    if (n >= 1e5) return `₹${(n / 1e5).toFixed(2)} L`;
+    return inr(n);
+};
+const PLAN = { '3m': '3 months', '6m': '6 months', '1y': '1 year', '12m': '1 year' };
+const planText = (d) => PLAN[String(d || '').toLowerCase()] || d || '';
+
+// Business from confirmed leads — shown to Jay only (the server answers 404 to anyone else).
+function BusinessStrip({ biz }) {
+    if (!biz) return <Skeleton className="h-28 rounded-2xl" />;
+    const t = biz.totals;
+    const tiles = t ? [
+        { label: 'Business since the leads came in', value: inrShort(t.since_lead), hint: 'Plan Amount of the paid cycles that started on or after the day each lead came in.' },
+        { label: 'All-time business from these clients', value: inrShort(t.business), hint: 'Plan Amount of every paid cycle of these clients, including before they became leads.' },
+        { label: 'Current subscription price', value: inrShort(t.current_price), hint: 'Plan Amount of the latest paid cycle of each basket they hold now (each at its own plan length).' },
+        { label: 'Found in the file', value: `${t.found} of ${t.confirmed}`, hint: `${t.new_clients} new client${t.new_clients === 1 ? '' : 's'} · ${t.existing_clients} already subscribed before the lead came in · ${t.active_clients} active now` },
+    ] : [];
+    return (
+        <div className="rounded-2xl border border-emerald-200 bg-white p-4 shadow-soft dark:border-emerald-900/60 dark:bg-slate-900">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                    <h3 className="flex items-center gap-1.5 text-sm font-semibold text-slate-800 dark:text-slate-100"><IndianRupee className="h-4 w-4 text-emerald-600" />Business from confirmed leads</h3>
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                        {biz.state === 'error' ? 'Could not load the business figures; try again in a minute.'
+                            : biz.state === 'no_file' ? 'No subscriber file has been uploaded in Business analysis yet.'
+                            : <>From the Plan Amount of paid cycles in the Business analysis file{biz.file?.name ? <> ({biz.file.name}{biz.file.uploaded_at && <>, uploaded {fmtDateTime(biz.file.uploaded_at)}</>})</> : null}, matched by mobile number or e-mail.
+                                {biz.state === 'working' && <span className="ml-1 text-indigo-600 dark:text-indigo-300">{t ? 'Updating…' : 'Working it out (about 15 seconds)…'}</span>}</>}
+                    </p>
+                </div>
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500 dark:bg-slate-800 dark:text-slate-400" title="Nobody else in the CRM can see these figures">
+                    <Lock className="h-3 w-3" />Only you can see this
+                </span>
+            </div>
+            {t ? (
+                <div className="stagger mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                    {tiles.map((x) => (
+                        <div key={x.label} className="rounded-xl border border-slate-200 px-3 py-2 dark:border-slate-800" title={x.hint}>
+                            <div className="text-lg font-semibold leading-tight tracking-tight text-slate-900 tabular-nums dark:text-slate-100">{x.value}</div>
+                            <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">{x.label}</div>
+                        </div>
+                    ))}
+                </div>
+            ) : biz.state === 'working' ? <Skeleton className="mt-3 h-14 rounded-xl" /> : null}
+        </div>
+    );
+}
+
+function basketsTitle(b) {
+    return b.baskets.map((k) => `${k.name}${k.active ? '' : ' (ended)'}: ${k.price != null ? `${inr(k.price)}${k.duration ? ` / ${planText(k.duration)}` : ''}` : 'no paid cycle'}`
+        + ` · ${k.cycles_paid} paid cycle${k.cycles_paid === 1 ? '' : 's'} · ${inr(k.business)} all-time · ${inr(k.since_lead)} since the lead`
+        + (k.first_start ? ` · since ${fmtDate(k.first_start)}` : '')).join('\n');
+}
+
+function BusinessCell({ b, working }) {
+    if (!b) return <span className="text-xs text-slate-400">{working ? '…' : '—'}</span>;
+    if (!b.found) return <span className="text-xs text-slate-400" title="No one with this mobile number or e-mail in the Business analysis file">Not in the file</span>;
+    const now = b.baskets.filter((k) => k.active && k.price != null);
+    return (
+        <div className="leading-tight" title={basketsTitle(b)}>
+            <div className="font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">{inr(b.since_lead)}</div>
+            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                {inr(b.business)} all-time
+                {now.length > 0 && <> · now {now.map((k) => `${inr(k.price)}${k.duration ? `/${k.duration}` : ''}`).join(' + ')}</>}
+            </div>
+            {b.existing_client && b.first_subscribed && <div className="text-[11px] text-amber-600 dark:text-amber-400">Client since {fmtDate(b.first_subscribed)}</div>}
+        </div>
+    );
+}
 
 const PAGE_SIZE = 20;
 const CHECK_ORDER = ['subscribed', 'not_active', 'not_found', 'unchecked'];
@@ -104,6 +177,23 @@ export default function Confirmed() {
     const [verified, setVerified] = useState('');
     const [checkSum, setCheckSum] = useState(null);
     const [running, setRunning] = useState(false);
+    const showBusiness = !!user?.business_view;
+    const [biz, setBiz] = useState(null);
+    const [bizTick, setBizTick] = useState(0);
+
+    // Business figures (Jay only): asked again every 4 s while the server is still working them out.
+    useEffect(() => {
+        if (!showBusiness) return undefined;
+        let live = true;
+        let timer;
+        getLeadBusiness().then((r) => {
+            if (!live) return;
+            setBiz(r.data);
+            if (r.data?.state === 'working') timer = setTimeout(() => setBizTick((n) => n + 1), 4000);
+        }).catch(() => { if (live) setBiz({ state: 'error', totals: null }); });
+        return () => { live = false; clearTimeout(timer); };
+    }, [showBusiness, bizTick]);
+    const refreshBusiness = () => { if (showBusiness) setBizTick((n) => n + 1); };
 
     const baseParams = useCallback(() => {
         const params = { status: 'Subscribed', sort_by: 'confirmed_at', sort_order: 'desc' };
@@ -133,7 +223,7 @@ export default function Confirmed() {
             const auto = r.result?.auto_confirmed || 0;
             toast.success(`Checked ${r.result?.checked ?? 0} confirmed lead${r.result?.checked === 1 ? '' : 's'}: ${r.summary.subscribed} really subscribed.`
                 + (auto ? ` ${auto} open lead${auto === 1 ? ' was' : 's were'} found subscribed and confirmed automatically.` : ''));
-            load();
+            load(); refreshBusiness();
         } catch (e) { toast.error(e?.response?.data?.detail || 'Could not run the check.'); }
         finally { setRunning(false); }
     };
@@ -155,6 +245,7 @@ export default function Confirmed() {
             </div>
 
             <SubscriberCheckStrip sum={checkSum} verified={verified} onPick={(k) => setVerified((v) => (v === k ? '' : k))} isAdmin={isAdmin} onRun={runCheck} running={running} />
+            {showBusiness && <BusinessStrip biz={biz} />}
 
             <div className="flex min-h-[55vh] flex-col rounded-2xl border border-slate-200 bg-white shadow-soft dark:border-slate-800 dark:bg-slate-900">
                 <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 p-3 dark:border-slate-800">
@@ -171,16 +262,17 @@ export default function Confirmed() {
                     )}
                 </div>
                 <div className={TABLE.wrap}>
-                    <table className="w-full min-w-[920px] text-left text-[13px]">
-                        <colgroup><col /><col className="w-[160px]" /><col className="w-[200px]" /><col className="w-[190px]" /><col className="w-[150px]" /><col className="w-[260px]" /></colgroup>
+                    <table className={cn('w-full text-left text-[13px]', showBusiness ? 'min-w-[1100px]' : 'min-w-[920px]')}>
+                        <colgroup><col /><col className="w-[160px]" /><col className="w-[200px]" /><col className="w-[190px]" />{showBusiness && <col className="w-[200px]" />}<col className="w-[150px]" /><col className="w-[260px]" /></colgroup>
                         <thead className={TABLE.head}>
-                            <tr>{['Lead', 'Handled by', 'Confirmed on', 'Subscriber check', 'Expected investment', 'Note'].map((h) => <th key={h} className={TABLE.th}>{h}</th>)}</tr>
+                            <tr>{['Lead', 'Handled by', 'Confirmed on', 'Subscriber check', ...(showBusiness ? ['Business (Plan Amount)'] : []), 'Expected investment', 'Note'].map((h) => (
+                                <th key={h} className={TABLE.th} title={h.startsWith('Business') ? 'Since the lead came in (large), all-time, and the price they pay now. Only you can see this column.' : undefined}>{h}</th>))}</tr>
                         </thead>
                         <tbody>
                             {loading && rows.length === 0 ? Array.from({ length: 6 }).map((_, i) => (
-                                <tr key={i} className={TABLE.row}>{Array.from({ length: 6 }).map((__, j) => <td key={j} className={TABLE.td}><Skeleton className="h-3.5 w-full" /></td>)}</tr>
+                                <tr key={i} className={TABLE.row}>{Array.from({ length: showBusiness ? 7 : 6 }).map((__, j) => <td key={j} className={TABLE.td}><Skeleton className="h-3.5 w-full" /></td>)}</tr>
                             )) : rows.length === 0 ? (
-                                <tr><td colSpan={6}><EmptyState Icon={BadgeCheck} title={verified ? 'No confirmed leads here' : 'No confirmed leads yet'}>Press Confirm on a lead (on Leads, or inside the lead) once they subscribe; it is listed here.</EmptyState></td></tr>
+                                <tr><td colSpan={showBusiness ? 7 : 6}><EmptyState Icon={BadgeCheck} title={verified ? 'No confirmed leads here' : 'No confirmed leads yet'}>Press Confirm on a lead (on Leads, or inside the lead) once they subscribe; it is listed here.</EmptyState></td></tr>
                             ) : rows.map((c) => (
                                 <tr key={c.id} onClick={(e) => { if (rowClickOpens(e)) setOpenClient(c); }} className={cn('group cursor-pointer', TABLE.row)}>
                                     <td className={TABLE.td}>
@@ -200,6 +292,7 @@ export default function Confirmed() {
                                         <SubscriberCheckBadge c={c} />
                                         {c.sub_baskets && <div className="mt-0.5 max-w-[180px] truncate text-[11px] text-slate-400" title={c.sub_baskets}>{c.sub_baskets}</div>}
                                     </td>
+                                    {showBusiness && <td className={TABLE.td}><BusinessCell b={biz?.leads?.[String(c.id)]} working={biz?.state === 'working'} /></td>}
                                     <td className={cn(TABLE.td, 'whitespace-nowrap text-slate-600 dark:text-slate-300')}>{c.expected_investment_date ? fmtDate(c.expected_investment_date) : '—'}</td>
                                     <td className={cn(TABLE.td, 'max-w-[300px] truncate text-slate-500 dark:text-slate-400')} title={c.last_note || ''}>{c.last_note || '—'}</td>
                                 </tr>
@@ -211,7 +304,7 @@ export default function Confirmed() {
                     onPageChange={(p) => { if (p >= 1 && p <= totalPages) { if (p === 1) load(1); setPage(p); } }} />
             </div>
 
-            {openClient && <ProspectiveJourneyModal client={openClient} currentUser={user} onClose={() => setOpenClient(null)} onChanged={() => { load(); loadCheck(); }} />}
+            {openClient && <ProspectiveJourneyModal client={openClient} currentUser={user} onClose={() => setOpenClient(null)} onChanged={() => { load(); loadCheck(); refreshBusiness(); }} />}
         </div>
     );
 }
