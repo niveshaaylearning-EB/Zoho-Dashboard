@@ -5,7 +5,7 @@ import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { cn } from '../lib/utils';
 import {
     Avatar, CategoryChip, EmptyState, ExpectedInvestment, NextMeeting, StatusBadge, SubscriberCheckBadge, TABLE, TempBadge, TempLabel, TypeChip, dayDiff, fmtDate,
-    fmtPhone, place, relativeDay,
+    fmtDay, fmtPhone, place, relativeDay,
 } from './LeadBadges';
 import { TEMPERATURE_OPTIONS } from '../lib/prospectiveOptions';
 
@@ -22,11 +22,33 @@ const COLUMNS = [
     { key: 'name', label: 'Lead', sortable: true },
     { key: 'lead_temperature', label: 'Temperature', sortable: true },
     { key: 'handled_by', label: 'Handled by', sortable: true },
+    { key: 'created_at', label: 'Added', sortable: true },
     { key: 'next_meeting', label: 'Next follow-up', sortable: true },
     { key: 'current_status', label: 'Status', sortable: true },
 ];
 const ACTION = 'inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] font-medium transition-colors';
 const DASH = <span className="text-slate-300 dark:text-slate-600">—</span>;
+
+// When the lead came in (a website form: when it was submitted). Kept narrow so the table still fits the
+// page: "Today" / "Yesterday" / "21 Dec" (the year only when it is not this year), the time under it, and
+// the full date, time and how long ago on hover. Rows brought in with a date only show the date alone.
+const AddedOn = ({ v }) => {
+    const raw = String(v || '');
+    const d = raw ? new Date(raw.replace(' ', 'T')) : null;
+    if (!d || Number.isNaN(d.getTime())) return DASH;
+    const dateOnly = /[ T]00:00(:00(\.0+)?)?$/.test(raw);
+    const diff = dayDiff(raw);
+    const day = diff === 0 ? 'Today' : diff === -1 ? 'Yesterday' : fmtDay(raw);
+    const full = d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+    const time = dateOnly ? '' : d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+    const ago = relativeDay(raw);
+    return (
+        <div className="flex flex-col gap-0.5 leading-tight" title={`Added ${full}${time ? `, ${time}` : ''}${ago ? ` (${ago})` : ''}`}>
+            <span className="tabular-nums text-slate-700 dark:text-slate-200">{day}</span>
+            {time && <span className="text-[11px] tabular-nums text-slate-400 dark:text-slate-500">{time}</span>}
+        </div>
+    );
+};
 
 // A click anywhere on a row opens the lead, except on things that do their own job (checkbox, WhatsApp
 // link, temperature picker and its popover, Confirm / Not interested / delete) or when text was selected.
@@ -70,6 +92,7 @@ const SkeletonRow = () => (
         </td>
         <td className={TABLE.td}><Skeleton className="h-5 w-14 rounded-full" /></td>
         <td className={TABLE.td}><Skeleton className="h-3.5 w-24" /></td>
+        <td className={TABLE.td}><Skeleton className="h-3.5 w-20" /></td>
         <td className={TABLE.td}><Skeleton className="h-3.5 w-32" /></td>
         <td className={TABLE.td}><Skeleton className="h-5 w-20 rounded-full" /></td>
         <td className={TABLE.td} />
@@ -89,8 +112,8 @@ export default function ProspectiveClientTable({
         <div className={TABLE.wrap}>
             <table className="w-full min-w-[960px] text-left text-[13px]">
                 <colgroup>
-                    <col className="w-10" /><col /><col className="w-[124px]" /><col className="w-[150px]" /><col className="w-[200px]" />
-                    <col className="w-[210px]" /><col className="w-[232px]" />
+                    <col className="w-10" /><col /><col className="w-[124px]" /><col className="w-[150px]" /><col className="w-[96px]" />
+                    <col className="w-[200px]" /><col className="w-[210px]" /><col className="w-[232px]" />
                 </colgroup>
                 <thead className={TABLE.head}>
                     <tr>
@@ -170,7 +193,7 @@ export default function ProspectiveClientTable({
                                                 {c.contact && <span className="tabular-nums">{fmtPhone(c.contact)}</span>}
                                                 {place(c) && <><span className="text-slate-300 dark:text-slate-600">·</span><span className="truncate">{place(c)}</span></>}
                                                 {(c.lead_type || c.category_interest) && (
-                                                    <span className="ml-0.5 flex shrink-0 gap-1"><TypeChip value={c.lead_type} /><CategoryChip value={c.category_interest} /></span>
+                                                    <span className="ml-0.5 flex min-w-0 flex-wrap gap-1"><TypeChip value={c.lead_type} /><CategoryChip value={c.category_interest} /></span>
                                                 )}
                                             </div>
                                         </div>
@@ -180,6 +203,7 @@ export default function ProspectiveClientTable({
                                     <TempPicker value={c.lead_temperature} disabled={!editable || closed || confirmed || !onTempChange} onChange={(t) => onTempChange(c, t)} />
                                 </td>
                                 <td className={cn(TABLE.td, 'whitespace-nowrap text-slate-600 dark:text-slate-300')}>{c.handled_by || DASH}</td>
+                                <td className={cn(TABLE.td, 'whitespace-nowrap')}><AddedOn v={c.created_at} /></td>
                                 <td className={cn(TABLE.td, 'whitespace-nowrap')}>
                                     {closed || confirmed ? (c.next_meeting_kind === 'close' && c.next_meeting_at
                                         ? <NextMeeting at={c.next_meeting_at} mode={c.next_meeting_mode} /> : DASH) : (

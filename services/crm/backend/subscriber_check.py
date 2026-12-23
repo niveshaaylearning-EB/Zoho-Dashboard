@@ -14,6 +14,11 @@ Every lead marked Confirmed is looked up there, read-only:
     not_active  = found in the file, but only requested access / unsubscribed / no basket in the latest file;
     not_found   = no subscriber with that mobile number or e-mail.
 
+Confirmed automatically: on each full run, an open lead (or one marked Not Interested) whose mobile
+number or e-mail belongs to an active subscriber in the file is marked Confirmed under its RM, with a
+journey entry signed "Subscriber check" saying how it was matched. Leads handed to the AIF team are left
+alone, and a lead is confirmed this way only once (if someone un-confirms it, it stays that way). SUBSCRIBER_AUTO_CONFIRM=false turns this off.
+
 When it runs: once a day (the first half-hour tick from 8:00 India time), again whenever a new file has
 been uploaded (checked every 30 minutes), straight away when a lead is confirmed, and when an admin
 presses "Check now". Results are kept in dash_data.subscriber_checks (one row per confirmed lead).
@@ -28,7 +33,8 @@ from typing import Iterable, Optional
 
 from sqlmodel import Session, text
 
-from prospect_db import SCHEMA, T_CLIENTS, accessible_owner_emails, ensure_prospect_tables, latest_status_expr
+from prospect_db import (SCHEMA, T_CLIENTS, T_JOURNEY, TRANSFERRED_AIF, accessible_owner_emails, ensure_prospect_tables,
+                         latest_status_expr, sync_follow_up_reminder)
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +47,7 @@ STATUS_WORDS = {"SUBSCRIBED": "Subscribed", "GRACE PERIOD": "Grace period", "SUB
                 "ACTIVE": "Active", "UNSUBSCRIBED": "Unsubscribed", "REQUESTED_ACCESS": "Requested access"}
 VERDICTS = ("subscribed", "not_active", "not_found")
 RUN_FROM_HOUR = 8
+AUTO_BY = "Subscriber check"   # the journey entry's "by" for an automatic confirm
 IST = timezone(timedelta(hours=5, minutes=30))
 _lock = threading.Lock()
 _ready = False
@@ -138,6 +145,51 @@ def _status_word(s: str) -> str:
     return STATUS_WORDS.get((s or "").upper(), (s or "").title() or "No status")
 
 
+def auto_confirm_enabled() -> bool:
+    return os.getenv("SUBSCRIBER_AUTO_CONFIRM", "true").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _auto_confirm(session: Session) -> list:
+    """Open / Not Interested leads that the file shows as active subscribers: confirmed now (not committed
+    here; run() commits it with the check). Returns their ids."""
+    rows = session.exec(text(f"""
+        WITH l AS MATERIALIZED (
+            SELECT t.id, RIGHT(regexp_replace(COALESCE(t.contact, ''), '[^0-9]', '', 'g'), 10) AS ph,
+                   LOWER(TRIM(COALESCE(t.email, ''))) AS em
+            FROM {T_CLIENTS} t WHERE COALESCE({latest_status_expr('t')}, '') NOT IN ('Subscribed', :aif)
+              -- once per lead: if someone un-confirms it afterwards, that decision stands
+              AND NOT EXISTS (SELECT 1 FROM {T_JOURNEY} a WHERE a.client_id = t.id AND a.created_by = :by
+                              AND a.follow_up_status = 'Subscribed')
+        ), s AS MATERIALIZED (
+            SELECT c.id, RIGHT(regexp_replace(COALESCE(c.phone, ''), '[^0-9]', '', 'g'), 10) AS ph,
+                   LOWER(TRIM(COALESCE(c.email, ''))) AS em
+            FROM {HUB}.clients c
+            WHERE EXISTS (SELECT 1 FROM {HUB}.client_portfolios p WHERE p.client_id = c.id AND UPPER(p.subscription_status) = ANY(:active))
+        ), m AS (
+            SELECT l.id AS lid, s.id AS sid, TRUE AS by_phone, FALSE AS by_email FROM l JOIN s ON s.ph = l.ph WHERE LENGTH(l.ph) = 10
+            UNION ALL
+            SELECT l.id, s.id, FALSE, TRUE FROM l JOIN s ON s.em = l.em WHERE l.em <> '' AND POSITION('@' IN l.em) > 1
+        )
+        SELECT m.lid, BOOL_OR(m.by_phone), BOOL_OR(m.by_email),
+               (SELECT STRING_AGG(DISTINCT p.portfolio_name, ', ') FROM {HUB}.client_portfolios p
+                WHERE p.client_id = ANY(ARRAY_AGG(m.sid)) AND UPPER(p.subscription_status) = ANY(:active))
+        FROM m GROUP BY m.lid ORDER BY m.lid
+    """), params={"aif": TRANSFERRED_AIF, "active": list(ACTIVE), "by": AUTO_BY}).all()
+    done = []
+    for lid, by_phone, by_email, baskets in rows:
+        how = " and ".join(w for w, on in (("mobile number", by_phone), ("e-mail", by_email)) if on)
+        msg = f"Confirmed automatically: found as an active subscriber in the client file (matched by {how})."
+        if baskets:
+            msg += f" Basket{'s' if ',' in baskets else ''}: {baskets}."
+        session.exec(text(f"""
+            INSERT INTO {T_JOURNEY} (client_id, follow_up_status, message, created_by, entry_kind)
+            VALUES (:c, 'Subscribed', :m, :by, 'close')
+        """), params={"c": int(lid), "m": msg[:8000], "by": AUTO_BY})
+        sync_follow_up_reminder(session, int(lid))
+        done.append(int(lid))
+    return done
+
+
 def run(session: Session, client_ids: Optional[Iterable[int]] = None) -> dict:
     """Check confirmed leads (all of them, or just these) against the subscriber file. Returns counts."""
     ensure_tables(session)
@@ -151,6 +203,7 @@ def run(session: Session, client_ids: Optional[Iterable[int]] = None) -> dict:
                 session.commit()
             return {"available": False}
         info = file_info(session)
+        auto = _auto_confirm(session) if ids is None and auto_confirm_enabled() else []
         where = f"{latest_status_expr('t')} = 'Subscribed'"
         params: dict = {}
         if ids is not None:
@@ -220,8 +273,10 @@ def run(session: Session, client_ids: Optional[Iterable[int]] = None) -> dict:
             _save_state(session, when, info["stamp"], info["active_subscribers"], None)
             _info_cache.update(at=time.monotonic(), val=(True, info))
         session.commit()
+    if auto:
+        logger.info("Subscriber check: confirmed %d lead(s) found subscribed in the file: %s", len(auto), auto)
     logger.info("Subscriber check (%s): %s", "all confirmed leads" if ids is None else f"lead(s) {ids}", counts)
-    return {"available": True, "checked": len(leads), **counts}
+    return {"available": True, "checked": len(leads), "auto_confirmed": len(auto), **counts}
 
 
 def maybe_run(session: Session, now: Optional[datetime] = None) -> Optional[dict]:
