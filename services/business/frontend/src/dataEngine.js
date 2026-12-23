@@ -72,6 +72,13 @@ const ACTIVE_STATUSES = new Set([
 
 export const isActive = (r) => ACTIVE_STATUSES.has(String(r['Latest Subscription Status'] || '').toUpperCase());
 export const isExited = (r) => String(r['Cycle Level Status'] || '').trim().toUpperCase() === 'UNSUBSCRIBED';
+// A cycle that is over, counted with the unsubscribed ones (never as active): UNSUBSCRIBED, and also
+// RENEWED — the cycle ended and the client went on to the next one (confirmed by the user 2026-12-23:
+// only Subscribed + Grace Period + Subscribed User Cancelled are active; RENEWED counts as unsubscribed).
+// For "did the client leave?" the exit logic still uses UNSUBSCRIBED only (isExited), so a renewal is
+// never counted as a client leaving.
+const ENDED_CYCLE_STATUSES = new Set(['UNSUBSCRIBED', 'RENEWED']);
+export const isEndedCycleStatus = (status) => ENDED_CYCLE_STATUSES.has(String(status || '').trim().toUpperCase());
 
 // A cycle is running only while its Cycle Level Status is SUBSCRIBED, GRACE
 // PERIOD or SUBSCRIBED_USER_CANCELLED. Any other status means it's over:
@@ -211,6 +218,17 @@ export function formatCrores(val) {
     ? numberText(Math.round(cr), 'en-IN')
     : (Math.round(cr * 100) / 100).toFixed(2);
   return `₹${formatted} Cr`;
+}
+
+// A cycle's discount. Offer Discount, except where the file's value is impossible (larger than the plan
+// price itself — 2,268 paid cycles in the 23-12 file, recording ₹19.7 Cr against a real gap of ₹84 L):
+// then what was really given up, Plan Amount minus Payment Amount. Everywhere else the two agree.
+export function offerDiscountOf(r) {
+  const n = (v) => { const x = Number(String(v ?? '').replace(/[₹,\s]/g, '')); return Number.isFinite(x) ? x : 0; };
+  const d = n(r['Offer Discount']);
+  const plan = n(r['Plan Amount']);
+  if (d > plan && plan > 0) return Math.max(0, plan - n(r['Payment Amount']));
+  return d;
 }
 
 // ─── DEDUPLICATE BY PAN (keep highest-cycle row per unique investor) ──────────
@@ -643,7 +661,7 @@ export function getSummaryKPIs(currentMaster, rawData) {
 
   // Unique active PANs on a discount
   const discountedPANs = new Set(
-    activeSubs.filter(r => (Number(r['Offer Discount']) || 0) > 0)
+    activeSubs.filter(r => offerDiscountOf(r) > 0)
       .map(r => String(r.PAN || '').trim().toUpperCase()).filter(Boolean)
   );
 
@@ -664,7 +682,7 @@ export function getSummaryKPIs(currentMaster, rawData) {
   console.info('[NIA] P&L key used:', pnlKey, '| sample value:', activeSubs[0]?.[pnlKey]);
   const pnlArr = activeSubsDeduped.map(r => Number(r[pnlKey]) || 0).filter(n => !isNaN(n));
   const planAmounts = activeSubsDeduped.map(r => Number(r['Plan Amount']) || 0).filter(n => n > 0);
-  const discountArr = activeSubsDeduped.map(r => Number(r['Offer Discount']) || 0);
+  const discountArr = activeSubsDeduped.map(r => offerDiscountOf(r));
 
   // Products: unique non-private smallcase names
   const totalProducts = new Set(currentMaster.map(r => r['Smallcase Name']).filter(Boolean)).size;
@@ -693,9 +711,8 @@ export function getSummaryKPIs(currentMaster, rawData) {
   }
   const allCycles = Array.from(cycleDedup.values());
   const totalSubCycles = allCycles.length;
-  const completedCycles = allCycles.filter(r =>
-    String(r['Cycle Level Status'] || '').trim().toUpperCase() === 'UNSUBSCRIBED'
-  ).length;
+  // Cycles that are over: UNSUBSCRIBED and RENEWED (isEndedCycleStatus).
+  const completedCycles = allCycles.filter(r => isEndedCycleStatus(r['Cycle Level Status'])).length;
 
   // Total unique investors ever (including those who have since exited)
   const allHistoricalPANs = new Set(
@@ -839,8 +856,10 @@ export function getMonthlyMovement(rawData) {
       monthRenewalSubs.get(mk).add(bk);
     }
 
-    // Exits + eligible/renewal tracking
-    if (cycleStatus === 'UNSUBSCRIBED') {
+    // Exits + eligible/renewal tracking: every cycle that is over (UNSUBSCRIBED or RENEWED) is due for
+    // renewal; the 15-day check below decides renewed vs exited, so a renewal is never an exit.
+    // (RENEWED was missed before, which put the renewal rate at ~5-13% instead of ~75-85%.)
+    if (isEndedCycleStatus(cycleStatus)) {
       const exitDate = parseExcelDate(r['Cycle End Date']);
       if (exitDate) {
         const mk = `${exitDate.getFullYear()}-${exitDate.getMonth()}`;
@@ -976,7 +995,7 @@ export function getProductMetrics(currentMaster, rawData) {
       renewalRate: activeSubs.length > 0 ? +(renewed / activeSubs.length * 100).toFixed(1) : 0,
       churnRate: cur.length > 0 ? +(exited / cur.length * 100).toFixed(1) : 0,
       avgPlanAmount: Math.round(avg(activeSubs.map(r => Number(r['Plan Amount']) || 0).filter(n => n > 0))),
-      avgDiscount: Math.round(avg(activeSubs.map(r => Number(r['Offer Discount']) || 0).filter(n => n > 0))) || 0,
+      avgDiscount: Math.round(avg(activeSubs.map(r => offerDiscountOf(r)).filter(n => n > 0))) || 0,
       avgNetworth: Math.round(avg(activeSubs.map(r => Number(r['Networth']) || 0).filter(n => n > 0))),
       avgPnL: Math.round(avg(activeSubs.map(r => Number(r['Total PnL']) || 0))),
       avgCycle: +(avg(cur.map(r => Number(r['Cycle Number']) || 0))).toFixed(1),
@@ -1075,9 +1094,9 @@ export function getRenewalByProduct(currentMaster) {
 // ─── DISCOUNT METRICS ─────────────────────────────────────────────────────────
 export function getDiscountSummary(currentMaster) {
   const activeSubs = currentMaster.filter(isActive);
-  const totalDiscountGiven = activeSubs.reduce((a, r) => a + (Number(r['Offer Discount']) || 0), 0);
+  const totalDiscountGiven = activeSubs.reduce((a, r) => a + offerDiscountOf(r), 0);
   const activeDeduped = deduplicateByPAN(activeSubs);
-  const discounts = activeDeduped.map(r => Number(r['Offer Discount']) || 0);
+  const discounts = activeDeduped.map(r => offerDiscountOf(r));
   const withDiscount = discounts.filter(d => d > 0);
   return {
     totalDiscountGiven,
@@ -1099,7 +1118,7 @@ export function getDiscountByDimension(currentMaster, dimension) {
   }
   return Object.values(groups).map(g => {
     const deduped = deduplicateByPAN(g.rows);
-    const discounts = deduped.map(r => Number(r['Offer Discount']) || 0);
+    const discounts = deduped.map(r => offerDiscountOf(r));
     const nonZero = discounts.filter(d => d > 0);
     return {
       name: g.key, count: deduped.length,
@@ -1121,7 +1140,7 @@ export function getOfferCodeMetrics(currentMaster) {
   return Object.values(groups)
     .map(g => {
       const deduped = deduplicateByPAN(g.rows);
-      const totalDiscount = deduped.reduce((a, r) => a + (Number(r['Offer Discount']) || 0), 0);
+      const totalDiscount = deduped.reduce((a, r) => a + offerDiscountOf(r), 0);
       return { code: g.code, count: deduped.length, totalDiscount, avgDiscount: deduped.length > 0 ? Math.round(totalDiscount / deduped.length) : 0 };
     })
     .sort((a, b) => b.count - a.count).slice(0, 20);
@@ -1499,9 +1518,9 @@ export function generateInsights(currentMaster, monthlyMovement, productMetrics,
     title: `Platform manages ${formatCurrency(totalNW, true)} in total active subscriber networth`,
     detail: `${retRate}% active rate | ${uniquePANs.toLocaleString()} unique investors` });
 
-  const withDiscount = activeSubs.filter(r => (Number(r['Offer Discount']) || 0) > 0);
+  const withDiscount = activeSubs.filter(r => offerDiscountOf(r) > 0);
   const discPct = totalActive > 0 ? (withDiscount.length / totalActive * 100).toFixed(0) : 0;
-  const avgDisc = Math.round(avg(withDiscount.map(r => Number(r['Offer Discount']) || 0)));
+  const avgDisc = Math.round(avg(withDiscount.map(r => offerDiscountOf(r))));
   insights.push({ icon: '🎯', category: 'Pricing Intelligence', color: 'var(--accent-orange)',
     title: `${discPct}% of active subscriptions are discount-driven with avg ₹${avgDisc.toLocaleString()} off`,
     detail: `Review pricing strategy for discount-dependent cohorts to improve unit economics` });
@@ -2022,7 +2041,8 @@ export function getAUMSummaryTimeline(rawData, filters) {
     const cycle = Number(r['Cycle Number']) || 0;
     const cycleKey = `${subKey}|||${cycle}`;
     const cycleStatus = rk.cycleStatus;
-    const isUnsub = cycleStatus === 'UNSUBSCRIBED';
+    // Completed cycles: UNSUBSCRIBED and RENEWED ones (both are over — isEndedCycleStatus).
+    const isUnsub = isEndedCycleStatus(cycleStatus);
     const cycleEndD = isUnsub ? parseExcelDate(r['Cycle End Date']) : null;
 
     // Count each unique cycleKey only once in newSubsByMK
@@ -2037,7 +2057,7 @@ export function getAUMSummaryTimeline(rawData, filters) {
 
     rows.push({
       startT:    startD.getTime(),
-      cycleEndT: cycleEndD ? cycleEndD.getTime() : Infinity,   // UNSUBSCRIBED end — for completed cycles
+      cycleEndT: cycleEndD ? cycleEndD.getTime() : Infinity,   // UNSUBSCRIBED/RENEWED end — for completed cycles
       activeUntilT: cycleActiveUntil(r),                       // for active-at-month-end
       isUnsub,
       subKey,
@@ -2156,7 +2176,26 @@ export function getAUMSummaryTimeline(rawData, filters) {
 }
 
 // ─── HELPER: normalise plan amount to monthly ─────────────────────────────────
+// Months in a plan, from the file's Plan Duration ("3m", "6m", "1y", "12 months", "Annual"…); null if unknown.
+export function planMonths(planDuration) {
+  const d = String(planDuration || '').trim().toLowerCase();
+  if (!d) return null;
+  let m = d.match(/^(\d+(?:\.\d+)?)\s*(m|mo|mon|mons|month|months)$/);
+  if (m) return Number(m[1]) || null;
+  m = d.match(/^(\d+(?:\.\d+)?)\s*(y|yr|yrs|year|years)$/);
+  if (m) return (Number(m[1]) * 12) || null;
+  if (d.includes('annual') || d.includes('year')) return 12;
+  if (d.includes('quarter')) return 3;
+  if (d.includes('semi') || d.includes('half')) return 6;
+  if (d.includes('month')) return 1;
+  return null;
+}
+
 function toMonthly(amount, planDuration) {
+  // The file's own durations ("3m", "6m", "1y") first — they used to fall through to the guess below,
+  // which priced a 6-month ₹4,999 plan as yearly and a 3-month ₹2,999 plan as monthly.
+  const months = planMonths(planDuration);
+  if (months) return amount / months;
   const d = String(planDuration || '').toLowerCase();
   if (d.includes('annual') || d.includes('year') || d.includes('yearly')) return amount / 12;
   if (d.includes('quarter')) return amount / 3;
@@ -2342,7 +2381,9 @@ export function getLTVData(rawData, currentMaster) {
     e.totalSpend += amt;
     e.cycles = Math.max(e.cycles, cycle);
     e.products.add(product);
-    if (status !== 'UNSUBSCRIBED') e.status = 'ACTIVE';
+    // Active only in an active status (Subscribed, Grace Period, Subscribed User Cancelled) — not
+    // RENEWED, Requested Access, Blocked or anything else that isn't UNSUBSCRIBED.
+    if (ACTIVE_STATUSES.has(status)) e.status = 'ACTIVE';
     e.networth = Math.max(e.networth, Number(r['Networth']) || 0);
     e.pnl = Number(r['Total PnL']) || e.pnl;
     const d = parseExcelDate(r['Subscription Start Date']);
@@ -2427,7 +2468,7 @@ export function searchInvestor(rawData, query) {
     startDate: r['Subscription Start Date'] ? parseExcelDate(r['Subscription Start Date'])?.toISOString().slice(0, 10) : '—',
     endDate:   r['Cycle End Date'] ? parseExcelDate(r['Cycle End Date'])?.toISOString().slice(0, 10) : '—',
     planAmount: Number(r['Plan Amount']) || 0,
-    discount:   Number(r['Offer Discount']) || 0,
+    discount:   offerDiscountOf(r),
     offerCode:  r['Offer Code'] || '—',
     cancelReason: r['Cancellation Reason'] || '—',
   }));
@@ -2471,7 +2512,7 @@ export function getChurnRiskScores(currentMaster, filters) {
     const nw     = Number(r['Networth']) || 0;
     const pnl    = Number(r['Total PnL']) || 0;
     const amt    = Number(r['Plan Amount']) || 0;
-    const disc   = Number(r['Offer Discount']) || 0;
+    const disc   = offerDiscountOf(r);
     const start  = parseExcelDate(r['Subscription Start Date']);
     const expiry = parseExcelDate(r['Cycle End Date']);
     const daysActive = start ? Math.floor((now - start) / 86400000) : 365;
@@ -2719,7 +2760,7 @@ export function getOfferCodeROI(currentMaster, rawData) {
     const e = codeMap.get(code);
     e.acquired++;
     if ((panMaxCycle.get(pan) || 0) > 1) e.renewed++;
-    e.totalDiscount += Number(r['Offer Discount']) || 0;
+    e.totalDiscount += offerDiscountOf(r);
     const nw = Number(r['Networth']) || 0;
     if (nw > 0) { e.totalNW += nw; e.nwCount++; }
     e.totalPnL += Number(r['Total PnL']) || 0;
@@ -2761,4 +2802,257 @@ export function readExcelFile(file) {
     reader.onerror = () => reject(new Error('Failed to read file'));
     reader.readAsArrayBuffer(file);
   });
+}
+
+// ─── PRICE & LOYALTY (Pricing & Offers → Price & Loyalty) ─────────────────────
+// What clients really pay. All money figures come from paid cycles (Plan Amount Payment Status
+// SUCCESS, private baskets left out), one row per subscription cycle:
+//   list price = Plan Amount, paid = Payment Amount, discount = list − paid (Offer Discount where it's sane);
+//   full price = no discount and paid ≥ list (₹1 rounding allowed);
+//   monthly price = paid ÷ months in the plan (3m / 6m / 1y).
+// Payments (discount given, average price, trend) follow the Period filter by Subscription Start
+// Date; the active base (who pays full price now, loyal clients) is today's active subscriptions
+// (Subscribed, Grace Period, Subscribed User Cancelled — never RENEWED) under the other filters.
+// Loyal = an active investor (PAN) whose first subscription is 2+ years before the latest activity.
+const LOYAL_YEARS = 2;
+const YEAR_MS = 365.25 * 86400000;
+const TENURE_BUCKETS = [
+  { label: 'Under 1 year', min: 0, max: 1 },
+  { label: '1–2 years', min: 1, max: 2 },
+  { label: '2–3 years', min: 2, max: 3 },
+  { label: '3–4 years', min: 3, max: 4 },
+  { label: '4+ years', min: 4, max: Infinity },
+];
+const STREAK_BUCKETS = [
+  { label: 'Under 6 months', max: 0.5 },
+  { label: '6–12 months', max: 1 },
+  { label: '1–2 years', max: 2 },
+  { label: '2+ years', max: Infinity },
+];
+
+export function getPricingLoyalty(rawData, filters = {}) {
+  const data = filterNonPrivate(normalizeData(rawData));
+  const asOf = getLatestActivityDate(rawData);
+  const asOfT = asOf.getTime();
+  const fromT = filters?.dateFrom ? new Date(filters.dateFrom).getTime() : null;
+  const toT = filters?.dateTo ? toEndOfDay(new Date(filters.dateTo)).getTime() : null;
+  const num = (v) => { const n = Number(String(v ?? '').replace(/[₹,\s]/g, '')); return Number.isFinite(n) ? n : 0; };
+  const round = (v) => Math.round(v || 0);
+  const pct = (a, b) => (b > 0 ? +(a / b * 100).toFixed(1) : 0);
+
+  // 1. Paid cycles (one per subscription cycle) and each investor's first subscription date.
+  const cycles = new Map();      // row key → cycle
+  const bySub = new Map();       // subscription key → [cycle]
+  const panFirst = new Map();    // PAN → earliest subscription date (ms)
+  for (const r of data) {
+    const rk = rowKeys(r);
+    if (rk.latest === 'REQUESTED_ACCESS') continue;
+    if (rk.pan) {
+      const fd = parseExcelDate(r['First Subscription Date']) || parseExcelDate(r['Subscription Start Date']);
+      if (fd) { const t = fd.getTime(); if (!panFirst.has(rk.pan) || t < panFirst.get(rk.pan)) panFirst.set(rk.pan, t); }
+    }
+    if (!matchesDimensionFilters(r, filters)) continue;
+    if (String(r['Plan Amount Payment Status'] || '').trim().toUpperCase() !== 'SUCCESS') continue;
+    const list = num(r['Plan Amount']);
+    if (list <= 0) continue;
+    const key = getRowKey(r);
+    if (cycles.has(key)) continue;   // the same cycle twice in the file: counted once
+    const paid = num(r['Payment Amount']);
+    const full = paid >= list - 1;               // ₹1 rounding allowed
+    const discount = full ? 0 : list - paid;     // = Offer Discount wherever that value is sane
+    const months = planMonths(r['Plan Duration']);
+    const start = parseExcelDate(r['Subscription Start Date']);
+    const c = {
+      bk: rk.bk, pan: rk.pan, basket: rk.sc, cycle: Number(r['Cycle Number']) || 0,
+      list, paid, discount, months, duration: String(r['Plan Duration'] || '').trim() || '—',
+      monthly: months ? paid / months : null, listMonthly: months ? list / months : null,
+      full,
+      startT: start ? start.getTime() : null,
+      code: String(r['Offer Code'] || '').trim(),
+    };
+    cycles.set(key, c);
+    if (!bySub.has(rk.bk)) bySub.set(rk.bk, []);
+    bySub.get(rk.bk).push(c);
+  }
+  for (const list of bySub.values()) list.sort((a, b) => a.cycle - b.cycle);
+
+  // 2. Payments in the period: discount given and average price.
+  const inPeriod = (c) => (fromT == null || (c.startT != null && c.startT >= fromT)) && (toT == null || (c.startT != null && c.startT <= toT));
+  const payments = [...cycles.values()].filter(inPeriod);
+  const sumOf = (rows, f) => rows.reduce((a, c) => a + (f(c) || 0), 0);
+  const monthlyAvg = (rows) => { const m = rows.filter(c => c.monthly != null); return m.length ? sumOf(m, c => c.monthly) / m.length : 0; };
+  const discounted = payments.filter(c => c.discount > 0);
+  const summary = {
+    payments: payments.length,
+    listValue: round(sumOf(payments, c => c.list)),
+    collected: round(sumOf(payments, c => c.paid)),
+    discountGiven: round(sumOf(payments, c => c.discount)),
+    discountedPayments: discounted.length,
+    discountedShare: pct(discounted.length, payments.length),
+    discountPctOfList: pct(sumOf(payments, c => c.discount), sumOf(payments, c => c.list)),
+    avgDiscount: round(discounted.length ? sumOf(discounted, c => c.discount) / discounted.length : 0),
+    avgPaid: round(payments.length ? sumOf(payments, c => c.paid) / payments.length : 0),
+    avgList: round(payments.length ? sumOf(payments, c => c.list) / payments.length : 0),
+    avgMonthlyPaid: round(monthlyAvg(payments)),
+    avgMonthlyList: round((() => { const m = payments.filter(c => c.listMonthly != null); return m.length ? sumOf(m, c => c.listMonthly) / m.length : 0; })()),
+  };
+
+  // 3. Today's active base: each active subscription's latest paid cycle.
+  const master = buildCurrentSubscriptionMaster(data).filter(r => isActive(r) && matchesDimensionFilters(r, filters));
+  const activeSubs = [];
+  for (const r of master) {
+    const list = bySub.get(rowKeys(r).bk);
+    if (!list?.length) continue;
+    const cur = list[list.length - 1];
+    // Full price since: the unbroken run of full-price cycles up to the current one.
+    let streakStartT = null, streakCycles = 0;
+    if (cur.full) {
+      for (let i = list.length - 1; i >= 0 && list[i].full; i--) { streakCycles++; if (list[i].startT != null) streakStartT = list[i].startT; }
+    }
+    const firstT = cur.pan ? panFirst.get(cur.pan) : null;
+    activeSubs.push({
+      ...cur, streakStartT, streakCycles, alwaysFull: cur.full && streakCycles === list.length,
+      tenureYears: firstT != null ? Math.max(0, (asOfT - firstT) / YEAR_MS) : null,
+    });
+  }
+  const fullNow = activeSubs.filter(s => s.full);
+  const streakYears = (s) => (s.streakStartT != null ? Math.max(0, (asOfT - s.streakStartT) / YEAR_MS) : 0);
+  const fullPrice = {
+    activeSubscriptions: activeSubs.length,
+    fullPriceSubscriptions: fullNow.length,
+    fullPriceShare: pct(fullNow.length, activeSubs.length),
+    alwaysFull: fullNow.filter(s => s.alwaysFull).length,
+    fullPriceInvestors: (() => {
+      const byPan = new Map();
+      for (const s of activeSubs) if (s.pan) byPan.set(s.pan, (byPan.get(s.pan) ?? true) && s.full);
+      return [...byPan.values()].filter(Boolean).length;
+    })(),
+    activeInvestors: new Set(activeSubs.map(s => s.pan).filter(Boolean)).size,
+    avgMonthlyFull: round(monthlyAvg(fullNow)),
+    avgMonthlyDiscounted: round(monthlyAvg(activeSubs.filter(s => !s.full))),
+    medianStreakMonths: (() => { const v = fullNow.map(s => streakYears(s) * 12).sort((a, b) => a - b); return v.length ? Math.round(v[Math.floor(v.length / 2)]) : 0; })(),
+    since: STREAK_BUCKETS.map((b, i) => {
+      const min = i ? STREAK_BUCKETS[i - 1].max : 0;
+      const rows = fullNow.filter(s => { const y = streakYears(s); return y >= min && y < b.max; });
+      return { label: b.label, subscriptions: rows.length, avgMonthly: round(monthlyAvg(rows)) };
+    }),
+    sinceYear: (() => {
+      const m = new Map();
+      for (const s of fullNow) { if (s.streakStartT == null) continue; const y = new Date(s.streakStartT).getFullYear(); m.set(y, (m.get(y) || 0) + 1); }
+      return [...m.entries()].sort((a, b) => a[0] - b[0]).map(([year, subscriptions]) => ({ year: String(year), subscriptions }));
+    })(),
+  };
+
+  // 4. Loyal clients: active investors with us 2+ years (by their first subscription).
+  const investors = new Map();   // PAN → { tenureYears, subs: [] }
+  for (const s of activeSubs) {
+    if (!s.pan || s.tenureYears == null) continue;
+    if (!investors.has(s.pan)) investors.set(s.pan, { tenureYears: s.tenureYears, subs: [] });
+    investors.get(s.pan).subs.push(s);
+  }
+  const investorSpend = new Map();
+  for (const c of cycles.values()) if (c.pan) investorSpend.set(c.pan, (investorSpend.get(c.pan) || 0) + c.paid);
+  const groupStats = (invs) => {
+    const subs = invs.flatMap(v => v.subs);
+    const full = subs.filter(s => s.full);
+    return {
+      investors: invs.length,
+      subscriptions: subs.length,
+      avgMonthly: round(monthlyAvg(subs)),
+      avgPaid: round(subs.length ? sumOf(subs, s => s.paid) / subs.length : 0),
+      fullPriceShare: pct(full.length, subs.length),
+      avgDiscount: round((() => { const d = subs.filter(s => s.discount > 0); return d.length ? sumOf(d, s => s.discount) / d.length : 0; })()),
+      avgTenureYears: invs.length ? +(invs.reduce((a, v) => a + v.tenureYears, 0) / invs.length).toFixed(1) : 0,
+      avgLifetimePaid: round(invs.length ? invs.reduce((a, v) => a + (investorSpend.get(v.subs[0].pan) || 0), 0) / invs.length : 0),
+    };
+  };
+  const all = [...investors.values()];
+  const loyalInvs = all.filter(v => v.tenureYears >= LOYAL_YEARS);
+  const loyalty = {
+    years: LOYAL_YEARS,
+    loyal: groupStats(loyalInvs),
+    newer: groupStats(all.filter(v => v.tenureYears < LOYAL_YEARS)),
+    loyalShare: pct(loyalInvs.length, all.length),
+    tenure: TENURE_BUCKETS.map(b => ({ label: b.label, ...groupStats(all.filter(v => v.tenureYears >= b.min && v.tenureYears < b.max)) })),
+  };
+
+  // 5. Per basket, and per basket × plan length.
+  const baskets = new Map();
+  const ensure = (name) => { if (!baskets.has(name)) baskets.set(name, { payments: [], active: [] }); return baskets.get(name); };
+  for (const c of payments) ensure(c.basket).payments.push(c);
+  for (const s of activeSubs) ensure(s.basket).active.push(s);
+  const byBasket = [...baskets.entries()].map(([name, g]) => {
+    const disc = g.payments.filter(c => c.discount > 0);
+    const full = g.active.filter(s => s.full);
+    const loyal = g.active.filter(s => s.tenureYears != null && s.tenureYears >= LOYAL_YEARS);
+    return {
+      name,
+      payments: g.payments.length,
+      discountGiven: round(sumOf(g.payments, c => c.discount)),
+      discountedShare: pct(disc.length, g.payments.length),
+      discountPctOfList: pct(sumOf(g.payments, c => c.discount), sumOf(g.payments, c => c.list)),
+      avgPaid: round(g.payments.length ? sumOf(g.payments, c => c.paid) / g.payments.length : 0),
+      avgMonthlyPaid: round(monthlyAvg(g.payments)),
+      activeSubscriptions: g.active.length,
+      activeAvgMonthly: round(monthlyAvg(g.active)),
+      fullPrice: full.length,
+      fullPriceShare: pct(full.length, g.active.length),
+      loyalSubscriptions: loyal.length,
+      loyalAvgMonthly: round(monthlyAvg(loyal)),
+    };
+  }).sort((a, b) => b.payments - a.payments);
+
+  const plans = new Map();
+  for (const c of payments) {
+    const k = `${c.basket}|||${c.duration}`;
+    if (!plans.has(k)) plans.set(k, { basket: c.basket, duration: c.duration, months: c.months, rows: [] });
+    plans.get(k).rows.push(c);
+  }
+  const recentFromT = asOfT - 90 * 86400000;
+  const byPlan = [...plans.values()].map(p => {
+    // Current list price: the most common Plan Amount among this plan's payments in the last 90 days.
+    const counts = new Map();
+    for (const c of p.rows) if (c.startT != null && c.startT >= recentFromT) counts.set(c.list, (counts.get(c.list) || 0) + 1);
+    const current = [...counts.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0]?.[0] ?? null;
+    const disc = p.rows.filter(c => c.discount > 0);
+    return {
+      basket: p.basket, duration: p.duration, months: p.months,
+      payments: p.rows.length,
+      currentListPrice: current,
+      avgList: round(sumOf(p.rows, c => c.list) / p.rows.length),
+      avgPaid: round(sumOf(p.rows, c => c.paid) / p.rows.length),
+      avgMonthlyPaid: p.months ? round(sumOf(p.rows, c => c.paid) / p.rows.length / p.months) : null,
+      discountedShare: pct(disc.length, p.rows.length),
+    };
+  }).sort((a, b) => a.basket.localeCompare(b.basket) || (a.months ?? 99) - (b.months ?? 99));
+
+  // 6. Month by month (the period, or the last 24 months).
+  const monthMap = new Map();
+  const trendFrom = fromT ?? new Date(asOf.getFullYear(), asOf.getMonth() - 23, 1).getTime();
+  for (const c of payments) {
+    if (c.startT == null || c.startT < trendFrom || c.startT > asOfT) continue;
+    const d = new Date(c.startT);
+    const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    if (!monthMap.has(k)) monthMap.set(k, { key: k, month: `${d.toLocaleString('en-US', { month: 'short' })} '${String(d.getFullYear()).slice(2)}`, payments: 0, discounted: 0, discountGiven: 0, paid: 0, monthlySum: 0, monthlyN: 0 });
+    const m = monthMap.get(k);
+    m.payments++; m.paid += c.paid; m.discountGiven += c.discount;
+    if (c.discount > 0) m.discounted++;
+    if (c.monthly != null) { m.monthlySum += c.monthly; m.monthlyN++; }
+  }
+  const trend = [...monthMap.values()].sort((a, b) => a.key.localeCompare(b.key)).map(m => ({
+    month: m.month, payments: m.payments, discountGiven: round(m.discountGiven),
+    discountedShare: pct(m.discounted, m.payments), fullPriceShare: pct(m.payments - m.discounted, m.payments),
+    avgMonthlyPaid: round(m.monthlyN ? m.monthlySum / m.monthlyN : 0),
+  }));
+
+  // 7. Offer codes behind the discount (in the period).
+  const codeMap = new Map();
+  for (const c of discounted) {
+    const code = c.code || 'No code';
+    if (!codeMap.has(code)) codeMap.set(code, { code, payments: 0, discountGiven: 0 });
+    const e = codeMap.get(code); e.payments++; e.discountGiven += c.discount;
+  }
+  const topCodes = [...codeMap.values()].sort((a, b) => b.discountGiven - a.discountGiven).slice(0, 10).map(e => ({ ...e, discountGiven: round(e.discountGiven) }));
+
+  return { asOf, summary, fullPrice, loyalty, byBasket, byPlan, trend, topCodes };
 }

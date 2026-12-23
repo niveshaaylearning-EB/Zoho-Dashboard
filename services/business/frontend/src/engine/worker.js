@@ -12,6 +12,7 @@ import * as XLSX from 'xlsx';
 import {
   buildCurrentSubscriptionMaster, getFilterOptions, mergeUploadedData, normalizeData,
   parseExcelDate, getMonthlyMovement, getUnsubscriberAnalysis, filterRawByExitDate,
+  getPricingLoyalty,
 } from '../dataEngine.js';
 import { readFirstSheetRows } from '../workers/xlsxStream.js';
 import { writeRowsXlsx } from './xlsxWrite.js';
@@ -249,6 +250,17 @@ const QUERIES = {
       });
     }
     return rows.filter(r => (r['Cancellation Reason'] || '') === reason);
+  },
+  // Pricing & Offers → Price & Loyalty, per selection (the last few kept).
+  pricingLoyalty({ filters }) {
+    const key = filterKey(filters || {});
+    let pl = datasetCache.get('pricing');
+    if (!pl) { pl = new Map(); datasetCache.set('pricing', pl); }
+    if (pl.has(key)) { const v = pl.get(key); pl.delete(key); pl.set(key, v); return v; }
+    const v = getPricingLoyalty(raw || [], filters || {});
+    pl.set(key, v);
+    while (pl.size > MAX_SETS) pl.delete(pl.keys().next().value);
+    return v;
   },
   comparison({ aFrom, aTo, bFrom, bTo }) {
     const allMonthly = QUERIES.allMonthly();

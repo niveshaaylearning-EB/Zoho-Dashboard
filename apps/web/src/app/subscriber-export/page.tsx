@@ -19,7 +19,7 @@ const PORTFOLIOS = [
 
 const STATUS_FILTERS = [
   { value: "ACTIVE", fileName: "active", label: "Active subscribers", hint: "Subscribed, grace period, or cancelled-but-still-active this cycle." },
-  { value: "UNSUB", fileName: "unsubscribed", label: "Unsubscribed", hint: "Only those who have unsubscribed." },
+  { value: "UNSUB", fileName: "unsubscribed", label: "Unsubscribed", hint: "Only those who have unsubscribed (a renewed old cycle counts as unsubscribed)." },
   { value: "REQUESTED", fileName: "requested access", label: "Requested access", hint: "Only those who requested access but haven't subscribed." },
   { value: "ALL", fileName: "all clients", label: "All clients", hint: "Every status ever recorded, from the start till date — the complete history. Leave all baskets unticked to get every client on file, including closed baskets." },
 ] as const;

@@ -239,6 +239,8 @@ Dashboard definitions
   - Exits in a month = cycles view, Cycle Level Status UNSUBSCRIBED, Cycle End Date in that month, and "{ad.INVESTOR_ACTIVE}" = No (an old cycle followed by a renewal isn't an exit).
 - Money and wealth figures (Networth, Total PnL, Plan Amount, Offer Discount) are per subscription row; the dashboard averages them over active subscribers. Total PnL is a percentage return.
 - REQUESTED_ACCESS rows are people who signed up but never paid.
+- Cycle Level Status RENEWED = a cycle that ended and rolled into the client's next cycle. It is never active; it counts with the unsubscribed (ended) cycles. Only SUBSCRIBED, GRACE PERIOD and SUBSCRIBED_USER_CANCELLED are active. A client still counts as having left only when they did not carry on (see Exits).
+- "Unique investors" on the dashboard = every distinct PAN in the file, including REQUESTED_ACCESS people.
 
 Headline numbers (as shown on the dashboard)
 {headline}

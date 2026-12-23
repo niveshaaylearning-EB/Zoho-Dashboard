@@ -19,7 +19,9 @@ export const SMALLCASE_NAME_TO_PORTFOLIO_CODE: Record<string, PortfolioCode> = {
  * Statuses (from the "Cycle Level Status" column) treated as an active subscriber — confirmed
  * directly by the user against the real file's filter dropdown: GRACE PERIOD and
  * SUBSCRIBED_USER_CANCELLED both still count as active (a cancelled user keeps access through
- * their current paid cycle), while REQUESTED_ACCESS and UNSUBSCRIBED do not.
+ * their current paid cycle), while REQUESTED_ACCESS and UNSUBSCRIBED do not. RENEWED (a cycle
+ * that ended and rolled into the next one) is never active and counts as unsubscribed — the user,
+ * 2026-12-23 (subscriberExportService puts it under "Unsubscribed").
  *
  * "ACTIVE" itself is included too — the legacy placeholder every client_portfolios row was
  * hardcoded to before real per-row statuses were persisted. Every row that already carries it

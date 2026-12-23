@@ -124,7 +124,7 @@ const METRIC_ROWS = [
 
   // ── Portfolio snapshot ────────────────────────────────────────────
   { key: 'activeSubscribers',  label: 'Active Subscribers',          fmt: formatExact,         unit: '',   invert: false, hint: 'Active at end of period' },
-  { key: 'uniqueInvestors',    label: 'Unique Investors (Total)',     fmt: formatExact,         unit: '',   invert: false, hint: 'All unique PANs in filtered master' },
+  { key: 'uniqueInvestors',    label: 'Unique Investors (Total)',     fmt: formatExact,         unit: '',   invert: false, hint: 'All unique PANs in the period, incl. requested access' },
   { key: 'retentionRate',      label: 'Retention Rate',              fmt: v => `${v}%`,        unit: '%',  invert: false, hint: 'Monthly avg retention' },
   { key: 'renewalRate',        label: 'Renewal Rate',                fmt: v => `${v}%`,        unit: '%',  invert: false, hint: 'Active subs with Cycle > 1' },
   { key: 'avgPlanAmount',      label: 'Avg Plan Amount',             fmt: formatCurrencyExact, unit: '₹',  invert: false, hint: 'Average subscription plan amount' },

@@ -269,8 +269,8 @@ function AUMContent({ summaryData, monthly, currentMaster, filters, setFilters }
       tooltip: 'Running total of every distinct investor PAN that has ever subscribed, up to and including the latest month — never decreases.' },
     { id: 'total_cycles',  label: 'Total Sub. Cycles',      value: `🔢 ${fmtNum(latest.totalSubscriptionCycles)}`,  accent: 'var(--accent-teal)',   sub: 'Cumulative · deduped',
       tooltip: 'Running total of every distinct investor-product-cycle combination started up to the latest month — counts each renewal cycle once.' },
-    { id: 'completed',     label: 'Completed Cycles',       value: `✔️ ${fmtNum(latest.completedCycles)}`,          accent: 'var(--accent-purple)', sub: 'Cumulative UNSUBSCRIBED',
-      tooltip: 'Running total of subscription cycles that have reached UNSUBSCRIBED status by the latest month — cycles that ran their course, whether or not the investor later renewed.' },
+    { id: 'completed',     label: 'Completed Cycles',       value: `✔️ ${fmtNum(latest.completedCycles)}`,          accent: 'var(--accent-purple)', sub: 'Cumulative Unsubscribed + Renewed',
+      tooltip: 'Running total of subscription cycles that are over by the latest month (Cycle Level Status UNSUBSCRIBED or RENEWED) — cycles that ran their course, whether or not the investor renewed.' },
   ] : [];
 
   return (
@@ -360,7 +360,7 @@ function AUMContent({ summaryData, monthly, currentMaster, filters, setFilters }
             </ChartCard>
 
             <ChartCard title="Cumulative Growth" subtitle="Running total of unique investors and subscription cycles over time" badge="Cumulative"
-              tooltip="Running totals since inception — unique investors ever signed up, total subscription cycles started, and cycles that have completed (unsubscribed) — always non-decreasing by definition.">
+              tooltip="Running totals since inception — unique investors ever signed up, total subscription cycles started, and cycles that have completed (unsubscribed or renewed) — always non-decreasing by definition.">
               <ResponsiveContainer width="100%" height={220}>
                 <LineChart data={chartData}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border-dim)" />

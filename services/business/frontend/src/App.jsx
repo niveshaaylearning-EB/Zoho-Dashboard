@@ -838,7 +838,7 @@ function Dashboard({ dataset, currentUser, activeTab, setActiveTab, filters, set
         </div>
 
         <div className="header-meta">
-          <div className="header-stat"><span>Subscribers</span><span className="hs-val">{formatNumber(kpis?.totalUniqueSubscribers || 0)}</span></div>
+          <div className="header-stat"><span>Subscribers</span><span className="hs-val">{formatNumber(kpis?.totalSignupsEver || 0)}</span></div>
           <div className="header-stat"><span>Active</span><span className="hs-val">{formatNumber(kpis?.activeSubscribers || 0)}</span></div>
           <div className="header-stat"><span>Retention</span><span className="hs-val">{kpis?.retentionRate || 0}%</span></div>
           <div className="header-stat header-stat-extra">
@@ -925,7 +925,7 @@ function Dashboard({ dataset, currentUser, activeTab, setActiveTab, filters, set
       <div className="ticker-bar">
         {[
           { label: 'TOTAL SUBS',    val: formatNumber(kpis?.totalSubscriptions || 0),    cls: '' },
-          { label: 'UNIQUE INV',    val: formatNumber(kpis?.totalUniqueSubscribers || 0), cls: '' },
+          { label: 'UNIQUE INV',    val: formatNumber(kpis?.totalSignupsEver || 0), cls: '' },
           { label: 'ACTIVE',        val: formatNumber(kpis?.activeSubscribers || 0),       cls: 'ticker-pos' },
           { label: 'EXITED',        val: formatNumber(kpis?.exitedSubscribers || 0),       cls: 'ticker-neg' },
           { label: 'NEW UNIQUE MTD',val: `+${formatNumber(kpis?.newUniqueMTD || 0)}`,      cls: 'ticker-pos' },

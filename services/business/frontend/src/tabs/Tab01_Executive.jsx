@@ -136,10 +136,13 @@ export default memo(function Tab01Executive({ kpis, prevKpis, monthly, retention
     // ── Row 1: Subscriber counts ──────────────────────────────────────
     {
       label: 'Unique Investors',
-      value: formatExact(kpis.totalUniqueSubscribers),
-      icon: '👤', accent: 'var(--accent-cyan)', sub: 'All unique PANs',
-      tooltip: 'Count of distinct investors (by PAN) matching the current filters — one person counted once even if they hold multiple baskets.',
-      ...delta(kpis.totalUniqueSubscribers, prevKpis?.totalUniqueSubscribers),
+      value: formatExact(kpis.totalSignupsEver),
+      icon: '👤', accent: 'var(--accent-cyan)',
+      sub: kpis.totalSignupsEver > kpis.totalUniqueSubscribers
+        ? `${formatExact(kpis.totalUniqueSubscribers)} paid · ${formatExact(kpis.totalSignupsEver - kpis.totalUniqueSubscribers)} requested access only`
+        : 'All unique PANs, incl. requested access',
+      tooltip: 'Count of distinct investors (by PAN) in the file matching the current filters, including people who only requested access — one person counted once even if they hold multiple baskets.',
+      ...delta(kpis.totalSignupsEver, prevKpis?.totalSignupsEver),
     },
     {
       label: 'Total Subscriptions',

@@ -44,7 +44,8 @@ _hub = (os.getenv("HUB_SCHEMA") or "hub").strip()
 HUB = _hub if re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", _hub) else "hub"   # it goes into SQL: a plain name only
 ACTIVE = ("SUBSCRIBED", "GRACE PERIOD", "SUBSCRIBED_USER_CANCELLED", "ACTIVE")
 STATUS_WORDS = {"SUBSCRIBED": "Subscribed", "GRACE PERIOD": "Grace period", "SUBSCRIBED_USER_CANCELLED": "Subscribed (renewal cancelled)",
-                "ACTIVE": "Active", "UNSUBSCRIBED": "Unsubscribed", "REQUESTED_ACCESS": "Requested access"}
+                "ACTIVE": "Active", "UNSUBSCRIBED": "Unsubscribed", "RENEWED": "Unsubscribed",
+                "REQUESTED_ACCESS": "Requested access"}
 VERDICTS = ("subscribed", "not_active", "not_found")
 RUN_FROM_HOUR = 8
 AUTO_BY = "Subscriber check"   # the journey entry's "by" for an automatic confirm

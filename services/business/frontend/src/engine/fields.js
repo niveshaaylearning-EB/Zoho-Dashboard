@@ -207,7 +207,7 @@ export function computePeriod(rawData, master, allMonthly, from, to) {
       netGrowth:           newSubs - exits,
       netUnique:           uniqueFlow.netUnique,
       activeSubscribers:   activeAtEnd,
-      uniqueInvestors:     kpis.totalUniqueSubscribers,
+      uniqueInvestors:     kpis.totalSignupsEver,
       retentionRate:       kpis.retentionRate,
       renewalRate:         kpis.renewalRate,
       avgPlanAmount:       kpis.avgPlanAmount,

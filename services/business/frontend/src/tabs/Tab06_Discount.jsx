@@ -1,5 +1,6 @@
 ﻿import { memo, useMemo, useState } from 'react';
 import Tab26OfferROI from './Tab26_OfferROI';
+import Tab27PriceLoyalty from './Tab27_PriceLoyalty';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend,
   ResponsiveContainer, Cell, LineChart, Line, ComposedChart, Area
@@ -9,7 +10,7 @@ import { YAxisTick } from '../components/YAxisTick';
 import SortableKPIGrid from '../components/SortableKPIGrid';
 import InsightsPanel from '../components/InsightsPanel';
 import FAQSection from '../components/FAQSection';
-import { formatCurrency, formatNumber } from '../dataEngine';
+import { formatCurrency, formatNumber, offerDiscountOf } from '../dataEngine';
 import TabDateFilter from '../components/TabDateFilter';
 import DrilldownModal, { useDrilldown } from '../components/DrilldownModal';
 
@@ -29,7 +30,7 @@ const toRow = r => ({
   broker:   r['Broker Name'] || r['Broker'] || '—',
   status:   r['Latest Subscription Status'] || '—',
   cycle:    r['Cycle Number'] || '—',
-  discount: r['Offer Discount'] || 0,
+  discount: offerDiscountOf(r),
 });
 
 const COLORS = ['var(--accent-cyan)','var(--accent-gold)','var(--accent-green)','var(--accent-purple)','var(--accent-red)','var(--accent-orange)','var(--accent-teal)','var(--accent-pink)'];
@@ -425,11 +426,14 @@ export default memo(function Tab06Discount(props) {
         tabs={[
           { id: 'discount', label: 'Discount Analytics', icon: '🏷️' },
           { id: 'roi', label: 'Offer Code ROI', icon: '🎟️' },
+          { id: 'pricing', label: 'Price & Loyalty', icon: '💰' },
         ]}
         active={sub}
         onSelect={setSub}
       />
-      {sub === 'discount' ? <DiscountContent {...props} /> : <Tab26OfferROI {...props} />}
+      {sub === 'discount' ? <DiscountContent {...props} />
+        : sub === 'roi' ? <Tab26OfferROI {...props} />
+        : <Tab27PriceLoyalty {...props} />}
     </>
   );
 });

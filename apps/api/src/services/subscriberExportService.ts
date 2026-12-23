@@ -13,7 +13,7 @@ export type SubscriberStatusFilter = (typeof SUBSCRIBER_STATUS_FILTERS)[number];
  * Builds an .xlsx workbook of subscribers for the given basket(s), filtered by one or more statuses
  * (a person is included when any of their basket rows matches any of the picked statuses):
  * ACTIVE (SUBSCRIBED / GRACE PERIOD / SUBSCRIBED_USER_CANCELLED — see ACTIVE_CYCLE_STATUSES,
- * matching who actually gets pushed to Zoho), UNSUB (raw status "UNSUBSCRIBED" only), REQUESTED
+ * matching who actually gets pushed to Zoho), UNSUB (raw status "UNSUBSCRIBED", and "RENEWED", which counts as unsubscribed), REQUESTED
  * (raw status "REQUESTED_ACCESS" only — asked for access but never subscribed), or ALL
  * (every stored status, including REQUESTED_ACCESS and anything else — the full history).
  *
@@ -35,7 +35,8 @@ export async function buildSubscriberExportWorkbook(
   if (!all) {
     const statuses = new Set<string>();
     if (statusFilters.includes("ACTIVE")) ACTIVE_CYCLE_STATUSES.forEach((s) => statuses.add(s));
-    if (statusFilters.includes("UNSUB")) statuses.add("UNSUBSCRIBED");
+    // RENEWED (a cycle that ended and rolled into the next) counts as unsubscribed — the user, 2026-12-23.
+    if (statusFilters.includes("UNSUB")) ["UNSUBSCRIBED", "RENEWED"].forEach((s) => statuses.add(s));
     if (statusFilters.includes("REQUESTED")) statuses.add("REQUESTED_ACCESS");
     conditions.push(inArray(clientPortfolios.subscriptionStatus, [...statuses]));
   }
