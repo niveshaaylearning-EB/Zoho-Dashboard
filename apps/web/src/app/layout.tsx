@@ -3,6 +3,7 @@ import { Jost, Prata } from "next/font/google";
 import "./brand-fonts.css";
 import "./theme.css";
 import "./globals.css";
+import { Assistant } from "@/components/Assistant";
 
 // Type as on niveshaay.com: Jost for text, OV Soge for headings/buttons/numbers and LT Serif for
 // big display titles (both loaded in brand-fonts.css); Prata stands in for LT Serif if needed.
@@ -23,7 +24,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
-      <body>{children}</body>
+      <body>
+        {children}
+        {/* The dashboard assistant's "Ask" button: only for a signed-in person (it asks the API first). */}
+        <Assistant />
+      </body>
     </html>
   );
 }

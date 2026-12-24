@@ -21,7 +21,8 @@ export const distributorRouter = Router();
 // Access requests page; its public endpoints (unsubscribe links, attachment links for WhatsApp)
 // are not served through a signed-in route. Checked against the path as the engine will decode it
 // (lib/enginePath.ts), so "%70ublic" can't walk round it.
-const BLOCKED_API = [/^\/auth\/otp(\/|$)/i, /^\/auth\/access-request/i, /^\/auth\/whatsapp(\/|$)/i, /^\/admin\/access-requests/i, /^\/public(\/|$)/i];
+// /hub-assistant: the dashboard assistant's lookups — only this API calls them (assistant/sources.ts).
+const BLOCKED_API = [/^\/auth\/otp(\/|$)/i, /^\/auth\/access-request/i, /^\/auth\/whatsapp(\/|$)/i, /^\/admin\/access-requests/i, /^\/public(\/|$)/i, /^\/hub-assistant(\/|$)/i];
 
 const PASS_REQUEST = ["content-type", "content-length", "accept"];
 const PASS_RESPONSE = ["content-type", "content-length", "content-encoding", "content-disposition", "cache-control", "etag", "last-modified", "location", "vary"];

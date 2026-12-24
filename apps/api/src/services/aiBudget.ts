@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { db, aiUsage, aiBudgetMonths, appSettings } from "@crm/db";
 import { env } from "../config/env.js";
 import { sendEmail } from "../integrations/authMessaging.js";
@@ -22,9 +22,21 @@ const NEAR_FRACTION = 0.8;
 // USD per token, from Anthropic's price list. Unknown models fall back to the Sonnet 5.5 rate.
 const USD_PER_TOKEN: Record<string, { input: number; output: number }> = {
   "claude-sonnet-5-5": { input: 2 / 1e6, output: 10 / 1e6 },
+  "claude-sonnet-5-6": { input: 2 / 1e6, output: 10 / 1e6 },
+  "claude-sonnet-5": { input: 2 / 1e6, output: 10 / 1e6 },
   "claude-opus-5-5": { input: 4 / 1e6, output: 20 / 1e6 },
+  "claude-opus-5-6": { input: 4 / 1e6, output: 20 / 1e6 },
   "claude-haiku-5-5": { input: 0.1 / 1e6, output: 0.5 / 1e6 },
 };
+
+/** USD per input / output token for a model (unknown models: the Sonnet 5.5 rate). */
+export function claudePriceUsd(model: string): { input: number; output: number } {
+  return USD_PER_TOKEN[model] ?? USD_PER_TOKEN["claude-sonnet-5-5"];
+}
+
+// The dashboard assistant (assistant/budget.ts) has its own monthly limit, so its spend is kept out
+// of this shared budget: it can never pause stock-card extraction, the content check or Expo.
+export const ASSISTANT_FEATURE = "assistant";
 
 export function currentMonth(): string {
   const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit" }).formatToParts(new Date());
@@ -56,7 +68,7 @@ async function monthSpendInr(month: string): Promise<number> {
   const [row] = await db
     .select({ total: sql<number>`coalesce(sum(${aiUsage.costInr}), 0)::float8` })
     .from(aiUsage)
-    .where(and(eq(aiUsage.month, month), eq(aiUsage.provider, "claude")));
+    .where(and(eq(aiUsage.month, month), eq(aiUsage.provider, "claude"), ne(aiUsage.feature, ASSISTANT_FEATURE)));
   return row?.total ?? 0;
 }
 
@@ -134,7 +146,7 @@ const USD_PER_WEB_SEARCH = 10 / 1000;
 
 /** Records one Claude call against this month's budget and returns its cost in ₹. */
 export async function recordClaudeUsage(feature: string, model: string, inputTokens: number, outputTokens: number, webSearches = 0): Promise<number> {
-  const price = USD_PER_TOKEN[model] ?? USD_PER_TOKEN["claude-sonnet-5-5"];
+  const price = claudePriceUsd(model);
   const costInr = (inputTokens * price.input + outputTokens * price.output + webSearches * USD_PER_WEB_SEARCH) * env.USD_INR_RATE;
   const month = currentMonth();
   await db.insert(aiUsage).values({ month, feature, provider: "claude", model, inputTokens, outputTokens, costInr });

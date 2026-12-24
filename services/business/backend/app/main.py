@@ -17,6 +17,7 @@ from there (app/dataset.py); it is loaded in the background as soon as this star
   POST /api/data/upload         a new dataset (admin/operations/editor)
   GET  /api/audit/logs          audit trail (admin)
   GET  /api/assistant/status, POST /api/assistant/ask   the admin-only assistant (needs ANTHROPIC_API_KEY)
+  GET  /api/hub-assistant/catalog, POST /api/hub-assistant/run   read-only lookups for the hub's assistant
 """
 import logging
 from contextlib import asynccontextmanager
@@ -29,6 +30,7 @@ from app.hub_auth import HubUser, current_user
 from app.routers.assistant import router as assistant_router
 from app.routers.audit import router as audit_router
 from app.routers.data import router as data_router
+from app.routers.hub_assistant import router as hub_assistant_router
 
 log = logging.getLogger("uvicorn.error")
 
@@ -80,3 +82,4 @@ def me(user: HubUser = Depends(current_user)):
 app.include_router(data_router, prefix="/api/data")
 app.include_router(audit_router, prefix="/api/audit")
 app.include_router(assistant_router, prefix="/api/assistant")
+app.include_router(hub_assistant_router, prefix="/api/hub-assistant")

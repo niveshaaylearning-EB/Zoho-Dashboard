@@ -150,6 +150,13 @@ const envSchema = z.object({
   // (India time), resetting on the 1st; the admin decides what happens once it's reached.
   CLAUDE_MODEL: z.string().default("claude-sonnet-5-5"),
   AI_MONTHLY_CAP_INR: z.coerce.number().default(2500),
+  // The dashboard assistant (assistant/, routes/assistant.ts): answers questions from the sections'
+  // own data. Its own monthly limit in ₹ (India-time calendar month), separate from the cap above;
+  // the admin's app_settings value "assistant_monthly_cap_inr" overrides it. Model: ASSISTANT_MODEL,
+  // else CLAUDE_MODEL. Effort: low | medium | high.
+  ASSISTANT_MONTHLY_CAP_INR: z.coerce.number().positive().default(2000),
+  ASSISTANT_MODEL: z.string().default(""),
+  ASSISTANT_EFFORT: z.enum(["low", "medium", "high"]).default("medium"),
   // How many proxies sit in front of the API, so rate limits see each visitor's real address
   // rather than the proxy's. Unset: 1 in production (Easypanel's proxy), none in development.
   // Set 2 if the domain is also behind Cloudflare's proxy (orange cloud), "false" for none.

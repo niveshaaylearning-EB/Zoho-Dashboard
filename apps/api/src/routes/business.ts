@@ -22,7 +22,8 @@ export const businessRouter = Router();
 
 // Engine-to-engine endpoints are never reachable from a browser. Checked against the path as the
 // engine will decode it (lib/enginePath.ts), so "%69nternal" can't walk round it.
-const BLOCKED_API = [/^\/internal(\/|$)/i];
+// /hub-assistant: the dashboard assistant's lookups — only this API calls them (assistant/sources.ts).
+const BLOCKED_API = [/^\/internal(\/|$)/i, /^\/hub-assistant(\/|$)/i];
 
 const PASS_REQUEST = ["content-type", "content-length", "content-encoding", "accept", "accept-encoding", "if-none-match", "x-file-name"];
 const PASS_RESPONSE = [

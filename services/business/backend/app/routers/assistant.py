@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app import assistant_data as ad
+from app import assistant_tools as at
 from app import db
 from app.config import settings
 from app.hub_auth import HubUser, client_ip, require_roles
@@ -84,101 +85,9 @@ def _cost(usage) -> float:
     return (inp + (usage.output_tokens or 0) * PRICE_OUT_PER_MTOK) / 1_000_000
 
 
-# ── Tools ────────────────────────────────────────────────────────────────────
-_VIEW = {"type": "string", "enum": ["subscriptions", "cycles"],
-         "description": "subscriptions = current state, one row per client per smallcase (their latest cycle). "
-                        "cycles = every subscription cycle ever (history, movements over time)."}
-_FILTERS = {
-    "type": "array",
-    "description": "All conditions must match (AND). Text comparisons ignore case and surrounding spaces. "
-                   "Dates are YYYY-MM-DD.",
-    "items": {
-        "type": "object",
-        "properties": {
-            "column": {"type": "string"},
-            "op": {"type": "string", "enum": ["equals", "not_equals", "in", "not_in", "contains", "not_contains",
-                                              "gt", "gte", "lt", "lte", "between", "is_blank", "not_blank"]},
-            "value": {"description": "A single value; a list for in/not_in; [from, to] (inclusive) for between; "
-                                     "omit for is_blank/not_blank."},
-        },
-        "required": ["column", "op"],
-    },
-}
-TOOLS = [
-    {
-        "name": "aggregate",
-        "description": "Count, add up, average etc. over the rows matching the filters, optionally broken down by "
-                       "one or more columns (dates can be grouped by day/month/quarter/year). Use this for any "
-                       "'how many', 'total', 'average', 'by broker/state/month' question. "
-                       "For numbers of subscribers/investors use count_distinct on PAN, not count.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "view": _VIEW,
-                "filters": _FILTERS,
-                "group_by": {"type": "array", "items": {"type": "object", "properties": {
-                    "column": {"type": "string"},
-                    "bucket": {"type": "string", "enum": ["day", "month", "quarter", "year"],
-                               "description": "Only for date columns."},
-                }, "required": ["column"]}},
-                "metrics": {"type": "array", "description": "Defaults to a row count.", "items": {
-                    "type": "object", "properties": {
-                        "op": {"type": "string", "enum": ["count", "count_distinct", "sum", "avg", "median", "min", "max"]},
-                        "column": {"type": "string", "description": "Not needed for count."},
-                        "label": {"type": "string"},
-                    }, "required": ["op"]}},
-                "sort": {"type": "object", "properties": {
-                    "by": {"type": "string", "description": "A metric label or group column."},
-                    "desc": {"type": "boolean"}}},
-                "limit": {"type": "integer", "description": "Max groups returned (default 50, max 500)."},
-            },
-            "required": ["view"],
-        },
-    },
-    {
-        "name": "list_rows",
-        "description": "List individual rows (clients/subscriptions) matching the filters, with the chosen columns. "
-                       "Use for 'which clients…', 'show me…', or to look up a specific person.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "view": _VIEW,
-                "filters": _FILTERS,
-                "columns": {"type": "array", "items": {"type": "string"}},
-                "sort": {"type": "object", "properties": {"by": {"type": "string"}, "desc": {"type": "boolean"}}},
-                "limit": {"type": "integer", "description": "Default 25, max 200."},
-            },
-            "required": ["view"],
-        },
-    },
-    {
-        "name": "distinct_values",
-        "description": "The different values a column takes (with how many rows have each), e.g. to find the exact "
-                       "spelling of a broker, offer code or smallcase before filtering on it.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "view": _VIEW,
-                "column": {"type": "string"},
-                "filters": _FILTERS,
-                "limit": {"type": "integer", "description": "Default 100, max 500."},
-            },
-            "required": ["view", "column"],
-        },
-    },
-]
-
-
-def _run_tool(ds: ad.Dataset, name: str, args: dict) -> dict:
-    view = args.get("view", "subscriptions")
-    if name == "aggregate":
-        return ad.aggregate(ds, view, args.get("filters"), args.get("group_by"), args.get("metrics"),
-                            args.get("sort"), args.get("limit", 50))
-    if name == "list_rows":
-        return ad.list_rows(ds, view, args.get("filters"), args.get("columns"), args.get("sort"), args.get("limit", 25))
-    if name == "distinct_values":
-        return ad.distinct_values(ds, view, args.get("column"), args.get("filters"), args.get("limit", 100))
-    raise ad.QueryError(f"Unknown tool {name}")
+# ── Tools (shared with the hub's assistant: app/assistant_tools.py) ──────────
+TOOLS = at.TOOLS
+_run_tool = at.run_tool
 
 
 def _describe_step(name: str, args: dict) -> str:
@@ -215,8 +124,7 @@ def _describe_step(name: str, args: dict) -> str:
 
 
 def _system_prompt(ds: ad.Dataset) -> str:
-    headline = "\n".join(f"- {k}: {v:,}" for k, v in ds.headline.items())
-    return f"""You answer questions from Niveshaay's admins about the subscription data behind their Equity Business Dashboard. Niveshaay sells smallcase subscriptions (model portfolios); each row is one subscription cycle for one client.
+    return f"""You answer questions from Niveshaay's admins about the subscription data behind their Equity Business Dashboard. {at.INTRO}
 
 How to answer
 - Use the lookup tools for any number or list; never estimate or invent figures. Run independent lookups in parallel.
@@ -227,23 +135,13 @@ How to answer
 
 Dataset
 - File: {ds.file_name}; uploaded {ds.uploaded_at:%d %b %Y}. Today is {date.today():%d %b %Y}.
-- Private smallcases (name containing "private") are excluded everywhere, as on the dashboard.
-- Two views: "subscriptions" ({len(ds.views['subscriptions']):,} rows) = current state, one row per client per smallcase, their latest cycle (Email+Scid identity; clients who only requested access are left out). "cycles" ({len(ds.views['cycles']):,} rows) = every cycle ever, for history and month-by-month movement.
+{at.views_text(ds)}
 
 Dashboard definitions
-- Subscriber / investor / client = a unique PAN → use count_distinct on PAN. A subscription = one client in one smallcase.
-- Active = "{ad.IS_ACTIVE}" is Yes (Latest Subscription Status is SUBSCRIBED, GRACE PERIOD or SUBSCRIBED_USER_CANCELLED). "{ad.INVESTOR_ACTIVE}" = Yes when that PAN has any active subscription.
-- "This month" on the dashboard = the month of the latest activity in the data, {ds.latest_activity:%B %Y} (latest activity date {ds.latest_activity:%d %b %Y}). Use that for "this month"/"MTD", and say so.
-- Month-by-month movements count investors by "{ad.INVESTOR_ID}" (PAN, or email when PAN is blank) — use count_distinct on it for these:
-  - New subscribers in a month = cycles view, Subscription Start Date in that month, Cycle Number ≤ 1. Renewals = same but Cycle Number > 1.
-  - Exits in a month = cycles view, Cycle Level Status UNSUBSCRIBED, Cycle End Date in that month, and "{ad.INVESTOR_ACTIVE}" = No (an old cycle followed by a renewal isn't an exit).
-- Money and wealth figures (Networth, Total PnL, Plan Amount, Offer Discount) are per subscription row; the dashboard averages them over active subscribers. Total PnL is a percentage return.
-- REQUESTED_ACCESS rows are people who signed up but never paid.
-- Cycle Level Status RENEWED = a cycle that ended and rolled into the client's next cycle. It is never active; it counts with the unsubscribed (ended) cycles. Only SUBSCRIBED, GRACE PERIOD and SUBSCRIBED_USER_CANCELLED are active. A client still counts as having left only when they did not carry on (see Exits).
-- "Unique investors" on the dashboard = every distinct PAN in the file, including REQUESTED_ACCESS people.
+{at.definitions_text(ds)}
 
 Headline numbers (as shown on the dashboard)
-{headline}
+{at.headline_text(ds)}
 
 Columns (view "cycles"; the same columns exist in "subscriptions")
 {ds.describe()}

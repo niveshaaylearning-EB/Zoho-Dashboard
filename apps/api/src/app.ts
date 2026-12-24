@@ -5,6 +5,7 @@ import { env } from "./config/env.js";
 import { authRouter } from "./routes/auth.js";
 import { accessRequestsRouter } from "./routes/accessRequests.js";
 import { aiBudgetRouter } from "./routes/aiBudget.js";
+import { assistantRouter } from "./routes/assistant.js";
 import { communicationsRouter } from "./routes/communications.js";
 import { zohoRouter } from "./routes/zoho.js";
 import { templatesRouter } from "./routes/templates.js";
@@ -65,6 +66,8 @@ export function createApp() {
   app.use("/api/auth", authRouter);
   app.use("/api/access-requests", accessRequestsRouter);
   app.use("/api/ai-budget", aiBudgetRouter);
+  // The dashboard assistant: every signed-in person, answering only from their own sections.
+  app.use("/api/assistant", assistantRouter);
   // The old one-time "Import data" route: kept only so it answers as before (switched off; never imports).
   app.use("/api/data-import", dataImportRouter);
   // Everything in the Communication section — only for users given that section.

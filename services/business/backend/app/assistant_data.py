@@ -204,9 +204,12 @@ class Dataset:
         }
 
     # ── Description for the system prompt ────────────────────────────────────
-    def describe(self) -> str:
+    def describe(self, exclude=None) -> str:
+        """One line per column (type and range / values). `exclude`: columns to leave out."""
         lines = []
         for c in self.columns:
+            if exclude and c in exclude:
+                continue
             vals = self.cols[c]
             idx = self.views['cycles']
             if c in self.date_cols:

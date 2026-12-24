@@ -8,6 +8,8 @@ DASHBOARD_USER if set). Only /health answers without it, for Easypanel's checks.
   /data/daily.json      emails per day
   /status               when the data was last refreshed
   /admin                upload the laptop's emails_master.jsonl once (older mail), refresh now
+  /api/hub-assistant/catalog   GET: read-only question tools for the hub's AI assistant (hub_assistant.py)
+  /api/hub-assistant/run       POST {"tool", "input"}: run one of them
 """
 import base64
 import hmac
@@ -20,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import datastore
+import hub_assistant
 
 HERE = Path(__file__).parent
 WEB = HERE / "web"
@@ -141,6 +144,8 @@ class Handler(BaseHTTPRequestHandler):
             except FileNotFoundError:
                 return self._send(404, {"error": "No data yet: the first collection is still running"})
             return self._send(200, body)
+        if path == "/api/hub-assistant/catalog":
+            return self._send(200, hub_assistant.catalog())
         if path == "/status":
             try:
                 state = json.loads((self.tracker_data / "state.json").read_text(encoding="utf-8"))
@@ -161,7 +166,27 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(202, {"message": "Refresh started. Reload the dashboard in a few minutes."})
         if path == "/admin/seed":
             return self._seed()
+        if path == "/api/hub-assistant/run":
+            return self._hub_assistant_run()
         self._send(404, "Not found", "text/plain")
+
+    def _hub_assistant_run(self):
+        """One read-only question tool for the hub's AI assistant. Errors come back as {"detail": ...}."""
+        length = int(self.headers.get("Content-Length") or 0)
+        if not 0 < length <= 64 * 1024:
+            return self._send(400, {"detail": 'Send a JSON body (up to 64 KB): {"tool": "<name>", "input": {...}}.'})
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return self._send(400, {"detail": 'The body is not valid JSON. Send {"tool": "<name>", "input": {...}}.'})
+        try:
+            result = hub_assistant.run(body)
+        except hub_assistant.ToolError as exc:
+            return self._send(exc.status, {"detail": exc.detail})
+        except Exception:
+            log.exception("Hub assistant tool failed: %s", body.get("tool") if isinstance(body, dict) else None)
+            return self._send(503, {"detail": "The Email tracker data could not be read just now; try again in a minute."})
+        self._send(200, {"result": result})
 
     def _seed(self):
         """Add the laptop's permanent record (emails_master.jsonl). Existing emails are never replaced."""

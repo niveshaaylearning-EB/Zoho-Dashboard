@@ -24,7 +24,8 @@ export const crmRouter = Router();
 // decode it (lib/enginePath.ts), so "%69nternal" can't walk round it.
 // The AIF CRM's lead drop and ping come in only through /api/partner (routes/partner.ts), and website form
 // submissions only through /api/webhooks/zoho-forms (routes/zohoForms.ts), never from here.
-const BLOCKED_API = [/^\/auth\/(send-otp|verify-otp)(\/|$)/i, /^\/webhooks(\/|$)/i, /^\/internal(\/|$)/i, /^\/partner\/(leads|ping)(\/|$)/i, /^\/website-leads\/intake(\/|$)/i];
+// /hub-assistant: the dashboard assistant's lookups — only this API calls them (assistant/sources.ts).
+const BLOCKED_API = [/^\/auth\/(send-otp|verify-otp)(\/|$)/i, /^\/webhooks(\/|$)/i, /^\/internal(\/|$)/i, /^\/partner\/(leads|ping)(\/|$)/i, /^\/website-leads\/intake(\/|$)/i, /^\/hub-assistant(\/|$)/i];
 
 const PASS_REQUEST = ["content-type", "content-length", "accept", "accept-encoding"];
 const PASS_RESPONSE = ["content-type", "content-length", "content-encoding", "content-disposition", "cache-control", "etag", "last-modified", "vary"];

@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import InterfaceError, OperationalError
 
-from .api import admin, communications, linkedin, operations, prospects
+from .api import admin, communications, hub_assistant, linkedin, operations, prospects
 from .config import BASE_DIR, Settings, get_settings, weak_secret_key
 from .db import SchedulerSessionLocal, SessionLocal, engine
 from .services import filestore
@@ -200,6 +200,7 @@ app.include_router(prospects.router)
 app.include_router(operations.router)
 app.include_router(communications.router)
 app.include_router(linkedin.router)
+app.include_router(hub_assistant.router)
 
 
 @app.get("/api/health")
