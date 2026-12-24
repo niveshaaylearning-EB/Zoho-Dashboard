@@ -1,80 +1,195 @@
 /* =====================================================================================
    The NEWER VERSION's motion. Every rule here is scoped to html[data-ui="new"], so the older
-   version (the default) is untouched. Effects adapted from Motion Primitives, Magic UI and React
-   Bits (MIT), rewritten in plain CSS — no third-party code runs in the dashboard.
+   version (the default) is untouched. Effects adapted from Motion Primitives, Magic UI, React Bits,
+   GSAP and Motion (all public, MIT-style licences), rewritten here in plain CSS + a small script
+   (MotionRuntime.tsx) — no third-party code is installed or runs in the dashboard.
 
-   Rules of the road:
-   - Only transform, opacity and (on entrance only) a light blur are animated: the compositor
-     handles them, so nothing re-lays-out the page.
-   - Everything moving sits inside prefers-reduced-motion: no-preference; with reduced motion the
-     newer version looks like the older one, minus nothing (content is never hidden).
-   - Hover-only effects need a real pointer (hover: hover and pointer: fine), so phones and
-     tablets get the entrances but no hover tricks.
-   - Easing: one ease-out curve everywhere (Motion's "easeOut"-like), no bounce.
+   Performance rules (measured: the first newer version kept a laptop CPU core busy just sitting on
+   the home page, because a soft glow drifted forever behind a fading mask):
+   - NOTHING loops. Every effect plays once, on arrival or on an action, then the page is still,
+     so an idle page costs exactly what the older version costs: nothing.
+   - Only transform and opacity move (the graphics layer handles those without repainting). The
+     few exceptions (the headline highlight, the title mask, the loading shimmer) are small and
+     short.
+   - No blend modes, no blur filters on large areas, no animated shadows.
+   - With reduced motion turned on in the computer's settings nothing moves at all.
+   - Hover-only effects need a real mouse, so phones and tablets never get stuck hover states.
    ===================================================================================== */
 
 html[data-ui="new"] {
   --mx-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
   --mx-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  /* A gentle spring (Motion's "spring" with high damping), sampled as a CSS curve: settles with a
+     barely visible overshoot. */
+  --mx-spring: linear(0, 0.063, 0.22 8%, 0.6 18%, 0.86 28%, 0.99 38%, 1.03 46%, 1.02 60%, 1);
 }
 
 @keyframes mx-rise {
-  from { opacity: 0; transform: translate3d(0, 12px, 0); }
+  from { opacity: 0; transform: translate3d(0, 14px, 0); }
   to { opacity: 1; transform: none; }
 }
-@keyframes mx-blur-rise {
-  from { opacity: 0; transform: translate3d(0, 0.35em, 0); filter: blur(6px); }
+@keyframes mx-word-in {
+  from { opacity: 0; transform: translate3d(0, 0.45em, 0); filter: blur(5px); }
   to { opacity: 1; transform: none; filter: blur(0); }
 }
 @keyframes mx-pop {
-  from { opacity: 0; transform: translate3d(0, -4px, 0) scale(0.98); }
+  from { opacity: 0; transform: translate3d(0, -6px, 0) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes mx-sheet {
+  from { opacity: 0; transform: translate3d(0, 18px, 0) scale(0.98); }
   to { opacity: 1; transform: none; }
 }
 @keyframes mx-sweep {
   from { background-size: 0% 100%; }
   to { background-size: 100% 100%; }
 }
-@keyframes mx-drift {
-  from { transform: translate3d(-4%, -2%, 0) scale(1); }
-  to { transform: translate3d(4%, 3%, 0) scale(1.08); }
+@keyframes mx-title {
+  from { clip-path: inset(-0.3em -0.3em 100% -0.3em); transform: translate3d(0, 0.4em, 0); }
+  to { clip-path: inset(-0.3em -0.3em -0.3em -0.3em); transform: none; }
+}
+@keyframes mx-glow-in {
+  from { opacity: 0; transform: scale(0.8); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes mx-ring {
+  from { opacity: 0.55; transform: scale(1); }
+  to { opacity: 0; transform: scale(1.35, 1.8); }
+}
+@keyframes mx-shimmer {
+  from { background-position: 150% 0; }
+  to { background-position: -50% 0; }
+}
+@keyframes mx-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+@keyframes mx-vt-out { to { opacity: 0; } }
+@keyframes mx-vt-in { from { opacity: 0; } }
+@keyframes mx-circle {
+  from { clip-path: circle(0 at var(--mx-cx, 50%) var(--mx-cy, 0)); }
+  to { clip-path: circle(var(--mx-r, 150vmax) at var(--mx-cx, 50%) var(--mx-cy, 0)); }
 }
 
 /* While switching versions the old home page is hidden for the moment before the new one mounts,
    so it never flickers. */
 html[data-ui="new"] .mx-home-old { visibility: hidden; }
 
-/* The version switch itself: a gentle press. */
-html[data-ui="new"] .mx-switch button { transition: background-color 160ms var(--mx-ease), color 160ms var(--mx-ease), transform 120ms var(--mx-ease); }
-html[data-ui="new"] .mx-switch button:active { transform: scale(0.97); }
+/* Figures count up (MotionRuntime); keep their width steady while they do. */
+html[data-ui="new"] [data-mx-count] { font-variant-numeric: tabular-nums; }
+
+/* Pieces the runtime adds; hidden unless it is running. */
+.mx-nav-ind, .mx-spot, .mx-edge { display: none; }
 
 @media (prefers-reduced-motion: no-preference) {
-  /* ---------- every page: a short entrance when it opens ---------- */
-  html[data-ui="new"] main:not(.mx-home) {
-    animation: mx-rise 420ms var(--mx-ease-out) backwards;
+  /* ---------- moving between pages: a soft cross-fade (View Transitions; Chrome/Edge) ---------- */
+  html[data-ui="new"]::view-transition-old(root) { animation: mx-vt-out 170ms var(--mx-ease) both; }
+  html[data-ui="new"]::view-transition-new(root) { animation: mx-vt-in 260ms var(--mx-ease-out) both; }
+  /* Switching light/dark: the new theme spreads out in a circle from the switch (Magic UI). */
+  html[data-ui="new"][data-vt="theme"]::view-transition-old(root) { animation: none; }
+  html[data-ui="new"][data-vt="theme"]::view-transition-new(root) { animation: mx-circle 620ms var(--mx-ease-out) both; }
+
+  /* ---------- reading progress: a thin bar along the top while a long page scrolls ----------
+     Driven by the browser's own scroll timeline, so it costs no script at all (Magic UI). */
+  @supports (animation-timeline: scroll()) {
+    html[data-ui="new"] body::after {
+      content: "";
+      position: fixed;
+      inset: 0 0 auto 0;
+      height: 2px;
+      z-index: 60;
+      pointer-events: none;
+      background: rgb(var(--c-terra-500));
+      transform-origin: 0 50%;
+      transform: scaleX(0);
+      animation: mx-progress linear both;
+      animation-timeline: scroll(root block);
+    }
   }
 
-  /* ---------- scroll reveals (MotionRuntime adds .mx-pre, then .mx-in when in view) ---------- */
+  /* ---------- page titles slide up out of a mask (Motion Primitives "TextEffect") ---------- */
+  html[data-ui="new"] main:not(.mx-home) h1 {
+    animation: mx-title 720ms var(--mx-ease-out) backwards;
+  }
+
+  /* ---------- scroll reveals for what is below the fold (MotionRuntime adds .mx-pre / .mx-in) ---------- */
   html[data-ui="new"] .mx-pre {
     opacity: 0;
-    transform: translate3d(0, 14px, 0);
+    transform: translate3d(0, 16px, 0);
   }
   html[data-ui="new"] .mx-pre.mx-in {
     opacity: 1;
     transform: none;
-    transition: opacity 520ms var(--mx-ease-out), transform 620ms var(--mx-ease-out);
+    transition: opacity 520ms var(--mx-ease-out), transform 640ms var(--mx-ease-out);
     transition-delay: var(--mx-delay, 0ms);
   }
 
-  /* ---------- account menu and other pop-overs ---------- */
+  /* ---------- menus and the Ask window open with a small spring ---------- */
   html[data-ui="new"] header [role="menu"] {
     transform-origin: top right;
-    animation: mx-pop 170ms var(--mx-ease) backwards;
+    animation: mx-pop 260ms var(--mx-spring) backwards;
+  }
+  html[data-ui="new"] section[role="dialog"][aria-label="Dashboard assistant"] {
+    transform-origin: bottom right;
+    animation: mx-sheet 360ms var(--mx-spring) backwards;
+  }
+  /* Each new message in the Ask window rises in (Magic UI "AnimatedList"). */
+  html[data-ui="new"] section[aria-label="Dashboard assistant"] [aria-live="polite"] > * {
+    animation: mx-rise 380ms var(--mx-ease-out) backwards;
+  }
+  /* "Looking it up…" shimmers while it waits (Motion Primitives "TextShimmer"). */
+  html[data-ui="new"] section[aria-label="Dashboard assistant"] [aria-live="polite"] > p:last-child:not(:only-child) {
+    background: linear-gradient(90deg, rgb(var(--c-ink-500)) 35%, rgb(var(--c-accent-500)) 50%, rgb(var(--c-ink-500)) 65%) 0 0 / 250% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: mx-rise 380ms var(--mx-ease-out) backwards, mx-shimmer 1.6s linear 4;
+  }
+
+  /* The Ask button: one soft ring when it first appears, then still. */
+  html[data-ui="new"] [aria-label="Ask the dashboard assistant"] {
+    animation: mx-rise 420ms var(--mx-ease-out) backwards;
+  }
+  html[data-ui="new"] [aria-label="Ask the dashboard assistant"]::after {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    border: 1px solid rgb(var(--c-accent-500));
+    pointer-events: none;
+    opacity: 0;
+    animation: mx-ring 1.4s var(--mx-ease-out) 500ms 1 both;
+  }
+
+  /* ---------- buttons: a light press everywhere ---------- */
+  html[data-ui="new"] .btn {
+    transition: color 150ms var(--mx-ease), background-color 150ms var(--mx-ease), border-color 150ms var(--mx-ease), transform 160ms var(--mx-spring);
+  }
+  html[data-ui="new"] .btn:not(:disabled):active { transform: scale(0.97); }
+
+  /* ---------- section frames: a shimmering "Opening …" while a section loads ---------- */
+  html[data-ui="new"] .mx-frame-loader {
+    position: fixed;
+    z-index: 30;
+    display: grid;
+    place-items: center;
+    background: rgb(var(--c-surface));
+    pointer-events: none;
+  }
+  html[data-ui="new"] .mx-frame-loader > span {
+    font-family: var(--font-display, inherit);
+    font-size: 15px;
+    letter-spacing: 0.02em;
+    background: linear-gradient(90deg, rgb(var(--c-ink-400)) 35%, rgb(var(--c-accent-500)) 50%, rgb(var(--c-ink-400)) 65%) 0 0 / 250% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: mx-shimmer 1.5s linear infinite;
   }
 
   /* ---------- home page ---------- */
   html[data-ui="new"] .mx-word {
     display: inline-block;
-    animation: mx-blur-rise 640ms var(--mx-ease-out) backwards;
+    animation: mx-word-in 680ms var(--mx-ease-out) backwards;
     animation-delay: calc(80ms + var(--i, 0) * 55ms);
   }
   html[data-ui="new"] .mx-highlight {
@@ -89,29 +204,21 @@ html[data-ui="new"] .mx-switch button:active { transform: scale(0.97); }
     background-image: linear-gradient(rgb(var(--c-gold-300) / 0.4), rgb(var(--c-gold-300) / 0.4));
   }
   html[data-ui="new"] .mx-card {
-    animation: mx-rise 640ms var(--mx-ease-out) backwards;
-    animation-delay: calc(360ms + var(--i, 0) * 80ms);
+    animation: mx-rise 680ms var(--mx-ease-out) backwards;
+    animation-delay: calc(360ms + var(--i, 0) * 90ms);
   }
   html[data-ui="new"] .mx-fade {
     animation: mx-rise 520ms var(--mx-ease-out) backwards;
     animation-delay: var(--mx-delay, 0ms);
   }
+  /* The glow behind the headline blooms in once, then stays still. */
   html[data-ui="new"] .mx-glow > span {
-    animation: mx-drift 18s ease-in-out infinite alternate;
+    animation: mx-glow-in 1.6s var(--mx-ease-out) backwards;
   }
-  html[data-ui="new"] .mx-glow > span + span {
-    animation-duration: 23s;
-    animation-direction: alternate-reverse;
-  }
-
-  /* ---------- buttons: a light press everywhere ---------- */
-  html[data-ui="new"] .btn {
-    transition: color 150ms var(--mx-ease), background-color 150ms var(--mx-ease), border-color 150ms var(--mx-ease), transform 120ms var(--mx-ease);
-  }
-  html[data-ui="new"] .btn:not(:disabled):active { transform: scale(0.98); }
+  html[data-ui="new"] .mx-glow > span + span { animation-delay: 200ms; }
 }
 
-/* The home page's soft brand glow behind the headline (still in reduced motion; it just does not move). */
+/* The home page's soft brand glow behind the headline. Still, so it is drawn once. */
 html[data-ui="new"] .mx-glow {
   position: absolute;
   inset: 0 0 auto 0;
@@ -119,7 +226,6 @@ html[data-ui="new"] .mx-glow {
   pointer-events: none;
   overflow: hidden;
   z-index: 0;
-  /* An ellipse that reaches zero exactly at all four edges, so the glow never shows a straight edge. */
   -webkit-mask-image: radial-gradient(closest-side, #000 35%, transparent);
   mask-image: radial-gradient(closest-side, #000 35%, transparent);
 }
@@ -127,8 +233,6 @@ html[data-ui="new"] .mx-glow > span {
   position: absolute;
   width: 34rem;
   height: 34rem;
-  /* Soft edges come from the gradient itself: no blur filter, so it costs almost nothing to move. */
-  will-change: transform;
 }
 html[data-ui="new"] .mx-glow > span:first-child { left: -6rem; top: -10rem; background: radial-gradient(closest-side, rgb(var(--c-gold-500) / 0.24), rgb(var(--c-gold-500) / 0.08) 55%, transparent); }
 html[data-ui="new"] .mx-glow > span + span { left: 22rem; top: -6rem; background: radial-gradient(closest-side, rgb(var(--c-block) / 0.16), rgb(var(--c-block) / 0.05) 55%, transparent); }
@@ -136,75 +240,116 @@ html.dark[data-ui="new"] .mx-glow > span:first-child { background: radial-gradie
 html.dark[data-ui="new"] .mx-glow > span + span { background: radial-gradient(closest-side, rgb(var(--c-terra-500) / 0.11), transparent); }
 
 /* ---------- hover effects: only with a real mouse ---------- */
-@media (hover: hover) and (pointer: fine) {
-  /* Home section cards: a cursor-following spotlight in the card's own type colour, a small lift,
-     and the "Open →" arrow nudging forward (MotionRuntime feeds --mx-x / --mx-y). */
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  /* Home section cards (Magic UI "MagicCard" + Motion Primitives "BorderTrail"):
+     - a soft light follows the pointer: one round gradient MOVED by transform (never repainted);
+     - the card lifts a little;
+     - a line traces the card's border all the way round;
+     - "Open →" is gently magnetic and its arrow nudges forward. */
   html[data-ui="new"] .mx-card {
-    transition: transform 360ms var(--mx-ease-out), box-shadow 360ms var(--mx-ease-out), background-color 150ms var(--mx-ease);
+    transition: transform 420ms var(--mx-spring), background-color 150ms var(--mx-ease);
   }
-  html[data-ui="new"] .mx-card::before {
-    content: "";
+  html[data-ui="new"] .mx-card:hover { transform: translate3d(0, -4px, 0); }
+  html[data-ui="new"] .mx-card .mx-spot {
+    display: block;
     position: absolute;
-    inset: 0;
-    pointer-events: none;
+    left: 0;
+    top: 0;
+    width: 340px;
+    height: 340px;
+    margin: -170px 0 0 -170px;
+    background: radial-gradient(closest-side, currentColor, transparent);
     opacity: 0;
-    transition: opacity 300ms var(--mx-ease);
-    background: radial-gradient(420px circle at var(--mx-x, 50%) var(--mx-y, 50%), currentColor, transparent 65%);
-    mix-blend-mode: soft-light;
+    pointer-events: none;
+    transition: opacity 320ms var(--mx-ease);
+    will-change: transform;
   }
-  html[data-ui="new"] .mx-card:hover::before,
-  html[data-ui="new"] .mx-card:focus-visible::before { opacity: 0.35; }
-  html[data-ui="new"] .mx-card:hover {
-    transform: translate3d(0, -3px, 0);
-    box-shadow: 0 18px 40px -18px rgb(var(--c-ink-950) / 0.35);
+  html[data-ui="new"] .mx-card:hover .mx-spot { opacity: 0.2; }
+  html[data-ui="new"] .mx-card .mx-edge {
+    display: block;
+    position: absolute;
+    pointer-events: none;
+    background: currentColor;
+    opacity: 0.85;
+    transition: transform 160ms var(--mx-ease);
   }
-  html[data-ui="new"] .mx-card .mx-arrow { display: inline-block; transition: transform 300ms var(--mx-ease-out); }
-  html[data-ui="new"] .mx-card:hover .mx-arrow { transform: translate3d(4px, 0, 0); }
+  html[data-ui="new"] .mx-card .mx-edge-t { left: 0; top: 0; width: 100%; height: 2px; transform: scaleX(0); transform-origin: 0 50%; }
+  html[data-ui="new"] .mx-card .mx-edge-r { right: 0; top: 0; width: 2px; height: 100%; transform: scaleY(0); transform-origin: 50% 0; }
+  html[data-ui="new"] .mx-card .mx-edge-b { right: 0; bottom: 0; width: 100%; height: 2px; transform: scaleX(0); transform-origin: 100% 50%; }
+  html[data-ui="new"] .mx-card .mx-edge-l { left: 0; bottom: 0; width: 2px; height: 100%; transform: scaleY(0); transform-origin: 50% 100%; }
+  html[data-ui="new"] .mx-card:hover .mx-edge { transform: none; transition: transform 260ms linear; }
+  html[data-ui="new"] .mx-card:hover .mx-edge-r { transition-delay: 260ms; }
+  html[data-ui="new"] .mx-card:hover .mx-edge-b { transition-delay: 520ms; }
+  html[data-ui="new"] .mx-card:hover .mx-edge-l { transition-delay: 780ms; }
+  html[data-ui="new"] .mx-card .mx-arrow { display: inline-block; transition: transform 320ms var(--mx-spring); }
+  html[data-ui="new"] .mx-card:hover .mx-arrow { transform: translate3d(5px, 0, 0); }
   html[data-ui="new"] .mx-magnet {
-    transform: translate3d(var(--mx-mx, 0px), var(--mx-my, 0px), 0);
     transition: transform 260ms var(--mx-ease-out), background-color 150ms var(--mx-ease), color 150ms var(--mx-ease);
   }
 
-  /* Section menu: an underline that grows in from the left on hover. */
-  html[data-ui="new"] header nav a { position: relative; }
-  html[data-ui="new"] header nav a.border-transparent::after {
-    content: "";
+  /* Section menu: one highlight slides between the items under the pointer (Motion Primitives
+     "AnimatedBackground"); the runtime moves it with transform only. */
+  html[data-ui="new"] header nav { position: relative; }
+  html[data-ui="new"] header nav > a { position: relative; z-index: 1; }
+  html[data-ui="new"] header nav > .mx-nav-ind {
+    display: block;
     position: absolute;
-    left: 0.5rem;
-    right: 0.5rem;
-    bottom: -2px;
-    height: 2px;
-    background: rgb(var(--c-terra-500));
-    transform: scaleX(0);
-    transform-origin: left;
-    transition: transform 260ms var(--mx-ease-out);
+    left: 0;
+    top: 0;
+    width: 100px;
+    height: 100px;
+    z-index: 0;
+    transform-origin: 0 0;
+    background: rgb(var(--c-accent-500) / 0.1);
+    pointer-events: none;
+    opacity: 0;
+    transition: transform 340ms var(--mx-spring), opacity 200ms var(--mx-ease);
   }
-  html[data-ui="new"] header nav a.border-transparent:hover::after { transform: scaleX(1); }
+  html.dark[data-ui="new"] header nav > .mx-nav-ind { background: rgb(var(--c-accent-500) / 0.22); }
+  html[data-ui="new"] header nav > .mx-nav-ind.mx-on { opacity: 1; }
+  html[data-ui="new"] header nav > .mx-nav-ind.mx-jump { transition: opacity 200ms var(--mx-ease); }
 
-  /* Main buttons: a soft light sweep on hover (Magic UI "shiny button", toned down). */
+  /* Main buttons: a soft light sweep on hover (Magic UI "ShinyButton", toned down). */
   html[data-ui="new"] .btn-primary { position: relative; overflow: hidden; }
   html[data-ui="new"] .btn-primary::after {
     content: "";
     position: absolute;
     inset: 0;
     pointer-events: none;
-    background: linear-gradient(110deg, transparent 35%, rgb(255 255 255 / 0.22) 50%, transparent 65%);
+    background: linear-gradient(110deg, transparent 35%, rgb(255 255 255 / 0.25) 50%, transparent 65%);
     transform: translate3d(-120%, 0, 0);
   }
   html[data-ui="new"] .btn-primary:not(:disabled):hover::after {
     transform: translate3d(120%, 0, 0);
-    transition: transform 700ms var(--mx-ease);
+    transition: transform 720ms var(--mx-ease);
   }
 
-  /* Cards and figure tiles lift a touch. */
-  html[data-ui="new"] main .card {
-    transition: box-shadow 240ms var(--mx-ease), border-color 240ms var(--mx-ease);
-  }
-  html[data-ui="new"] main .card:hover {
-    box-shadow: 0 10px 28px -16px rgb(var(--c-ink-950) / 0.3);
-    border-color: rgb(var(--c-accent-500) / 0.35);
-  }
+  /* The Ask button's star turns a little on hover. */
+  html[data-ui="new"] [aria-label="Ask the dashboard assistant"] > span { display: inline-block; transition: transform 420ms var(--mx-spring); }
+  html[data-ui="new"] [aria-label="Ask the dashboard assistant"]:hover > span { transform: rotate(72deg) scale(1.15); }
 }
 
-/* Figures count up (MotionRuntime); keep their width steady while they do. */
-html[data-ui="new"] [data-mx-count] { font-variant-numeric: tabular-nums; }
+/* Click sparks (React Bits "ClickSpark"): a few short lines burst from where you click. The runtime
+   creates them and removes them after 450 ms. */
+.mx-spark {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  z-index: 70;
+  pointer-events: none;
+}
+.mx-spark > i {
+  position: absolute;
+  left: 0;
+  top: -1px;
+  width: 9px;
+  height: 2px;
+  background: rgb(var(--c-gold-500));
+  transform-origin: 0 50%;
+}
+
+@media print {
+  html[data-ui="new"] body::after, .mx-frame-loader, .mx-spark { display: none !important; }
+}

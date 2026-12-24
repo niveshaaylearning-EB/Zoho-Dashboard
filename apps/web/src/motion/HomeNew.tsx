@@ -7,8 +7,9 @@ import { VersionSwitch } from "./VersionSwitch";
 
 // The NEWER VERSION of the home page: the same sections, links, colours and words as the older one
 // (app/page.tsx), with motion — the headline rises in word by word, the gold highlight sweeps in,
-// the section blocks come in one after another, and with a mouse each block gets a spotlight that
-// follows the pointer, a small lift and a gently magnetic "Open →" (styles in motion.css).
+// the section blocks come in one after another, and with a mouse each block gets a light that
+// follows the pointer, a small lift, a line tracing its border and a gently magnetic "Open →"
+// (styles in motion.css). Nothing keeps moving once the page has arrived.
 
 type Card = { key: string; label: string; description: string; href: string; box: string; btn: string };
 
@@ -62,6 +63,12 @@ export function HomeNew({ greetingLine, loaded, cards }: { greetingLine: string;
               style={{ "--i": i } as CSSProperties}
               className={`mx-card group relative flex min-h-[15rem] flex-col justify-between overflow-hidden px-8 py-8 transition-colors ${c.box}`}
             >
+              {/* The pointer light and the border trace (motion.css); purely decorative. */}
+              <span className="mx-spot" aria-hidden="true" />
+              <span className="mx-edge mx-edge-t" aria-hidden="true" />
+              <span className="mx-edge mx-edge-r" aria-hidden="true" />
+              <span className="mx-edge mx-edge-b" aria-hidden="true" />
+              <span className="mx-edge mx-edge-l" aria-hidden="true" />
               <div className="relative">
                 <p className="font-display text-[11px] font-semibold uppercase tracking-[0.16em] opacity-80">{String(i + 1).padStart(2, "0")}</p>
                 <h2 className="heading-serif mt-3 text-[2.6rem] leading-none">{c.label}</h2>
