@@ -68,6 +68,29 @@ const envSchema = z.object({
   // Optional override; if unset, the account's first topic (via GET /api/v1/topics) is used.
   ZOHO_DEFAULT_TOPIC_ID: z.string().default(""),
 
+  // WhatsApp section (whatsapp/, routes/whatsapp.ts): the WhatsApp chats of the business number
+  // connected in Zoho SalesIQ. One SalesIQ login (a Self Client refresh token with the scopes
+  // SalesIQ.conversations.READ/CREATE/UPDATE + SalesIQ.operators.READ); replies go out under it and
+  // the dashboard records who typed each one. Without the three keys the section shows "not set up".
+  SALESIQ_CLIENT_ID: z.string().default(""),
+  SALESIQ_CLIENT_SECRET: z.string().default(""),
+  SALESIQ_REFRESH_TOKEN: z.string().default(""),
+  SALESIQ_ACCOUNTS_DOMAIN: z.string().default("accounts.zoho.in"),
+  SALESIQ_API_HOST: z.string().default("salesiq.zoho.in"),
+  // The portal's screen name (salesiq.zoho.in/<screen name>/…).
+  SALESIQ_PORTAL: z.string().default("niveshaay"),
+  // Only chats that came in on this WhatsApp number are shown.
+  SALESIQ_WHATSAPP_NUMBER: z.string().default("+917862966004"),
+  // Minutes between background refreshes from SalesIQ (the webhook makes it instant); 0 = off.
+  SALESIQ_SYNC_MINUTES: z.coerce.number().min(0).default(2),
+  // How far back the first refresh copies chats from.
+  SALESIQ_BACKFILL_DAYS: z.coerce.number().min(1).default(120),
+  // The SalesIQ webhook (routes/salesiqWebhook.ts): its URL carries ?key=<this> (32+ characters);
+  // unset = the webhook answers 503. Optional: SalesIQ's public key(s) for its x-siqsignature header
+  // (PEM, "\n" for line breaks; two keys separated by "||" while SalesIQ rotates them).
+  SALESIQ_WEBHOOK_KEY: z.string().default(""),
+  SALESIQ_WEBHOOK_PUBLIC_KEY: z.string().default(""),
+
   // Sign-in (see routes/auth.ts): only @ALLOWED_EMAIL_DOMAIN addresses; ADMIN_EMAIL is always an
   // approved ADMIN and is the one who approves everyone else's access requests.
   ADMIN_EMAIL: z.string().default("jay.chaudhari@niveshaay.com").transform((v) => v.trim().toLowerCase()),

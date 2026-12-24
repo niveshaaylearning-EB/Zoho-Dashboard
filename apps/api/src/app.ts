@@ -23,6 +23,9 @@ import { zohoFormsRouter } from "./routes/zohoForms.js";
 import { framedSignIn, jobsRouter, requireJobsOwner } from "./routes/jobs.js";
 import { dataImportRouter } from "./routes/dataImport.js";
 import { expoRouter } from "./routes/expo.js";
+import { whatsappRouter } from "./routes/whatsapp.js";
+import { salesiqWebhookRouter } from "./routes/salesiqWebhook.js";
+import { requireWhatsappUser } from "./config/whatsappAccess.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { requireAuth, requireSection } from "./middleware/auth.js";
 
@@ -52,6 +55,9 @@ export function createApp() {
   // Website form submissions from Zoho Forms -> the CRM's Website Leads page. No sign-in; a secret
   // key, a size cap and rate limits instead (routes/zohoForms.ts).
   app.use("/api/webhooks/zoho-forms", zohoFormsRouter);
+  // SalesIQ conversation events -> the WhatsApp section, instantly. No sign-in; a key in the URL, a
+  // size cap and rate limits, and it only ever triggers a re-read of a chat (routes/salesiqWebhook.ts).
+  app.use("/api/webhooks/salesiq", salesiqWebhookRouter);
   // Jobs: PRIVATE TO ONE PERSON (config/jobsOwner.ts) — not a section, never grantable; anyone
   // but the owner (other admins included) gets 404. Then streamed to its engine.
   app.use("/jobs-app", framedSignIn, requireAuth, requireJobsOwner, jobsRouter);
@@ -85,6 +91,10 @@ export function createApp() {
 
   // Expo section: event discovery, scoring and pipeline (routes/expo.ts, expo/*).
   app.use("/api/expo", requireAuth, requireSection("EXPO"), expoRouter);
+
+  // WhatsApp (SalesIQ chats): PRIVATE TO TWO PEOPLE (config/whatsappAccess.ts) — not a section,
+  // never grantable; anyone else (other admins included) gets 404.
+  app.use("/api/whatsapp", requireAuth, requireWhatsappUser, whatsappRouter);
 
   // Engine-to-app only (same machine + INTERNAL_SECRET) — see routes/internal.ts.
   app.use("/internal", internalRouter);

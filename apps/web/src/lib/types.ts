@@ -108,4 +108,7 @@ export interface AuthUser {
   jobs?: boolean;
   // The newer (animated) version: a preview for that same one person only (display only).
   newVersion?: boolean;
+  // The WhatsApp card — true only for the two people it belongs to. Display only: /api/whatsapp
+  // answers 404 to everyone else whatever this says.
+  whatsapp?: boolean;
 }

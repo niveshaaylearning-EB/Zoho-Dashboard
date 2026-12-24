@@ -40,7 +40,7 @@ const EASE_OUT = "cubic-bezier(0.16, 1, 0.3, 1)";
 const HUB_PAGES = new Set([
   "", "access-requests", "ai-budget", "analytics", "audience", "business-analysis", "communication", "communications",
   "content", "crm", "data-import", "distributor", "email-tracker", "expo", "jobs", "overview", "profile",
-  "subscriber-export", "suppression-list", "templates", "test-recipients", "update-clients",
+  "subscriber-export", "suppression-list", "templates", "test-recipients", "update-clients", "whatsapp",
 ]);
 
 type Router = ReturnType<typeof useRouter>;

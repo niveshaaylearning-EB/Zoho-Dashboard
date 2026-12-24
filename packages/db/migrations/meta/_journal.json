@@ -141,6 +141,13 @@
       "when": 1798023465233,
       "tag": "0019_suppression_list",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798107865217,
+      "tag": "0020_whatsapp",
+      "breakpoints": true
     }
   ]
 }

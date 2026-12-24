@@ -29,12 +29,19 @@ const SECTION_HREF: Record<string, string> = {
   BUSINESS_ANALYSIS: "/business-analysis",
   EXPO: "/expo",
   JOBS: "/jobs",
+  WHATSAPP: "/whatsapp",
 };
 
 const JOBS_CARD = {
   key: "JOBS",
   label: "Jobs",
   description: "Your private job search: openings, match scores, salaries, applications, resumes and cover letters. Only you can see this.",
+};
+
+const WHATSAPP_CARD = {
+  key: "WHATSAPP",
+  label: "WhatsApp",
+  description: "The WhatsApp chats of our business number from SalesIQ: read every conversation and reply from here.",
 };
 
 function greeting(): string {
@@ -59,6 +66,8 @@ export default function HomePage() {
   // Jobs is private to one person and is not a section anyone can be given: its card appears only
   // when the server says this is that person (user.jobs), and /jobs-app refuses everyone else.
   if (user?.jobs) visible.push(JOBS_CARD);
+  // WhatsApp: the same, for its two people (user.whatsapp); /api/whatsapp refuses everyone else.
+  if (user?.whatsapp) visible.push(WHATSAPP_CARD);
   const firstName = user?.name?.split(" ")[0];
   // Older version (default) or newer version with motion: picked with the switch at the top right.
   // The newer version is a preview for one person only (user.newVersion, from the server); anyone

@@ -12,6 +12,7 @@ import { startBusinessEngine } from "./lib/businessEngine.js";
 import { startJobsEngine } from "./lib/jobsEngine.js";
 import { stopAllEngines } from "./lib/engineSupervisor.js";
 import { startExpoScheduler, stopExpoScheduler } from "./expo/scheduler.js";
+import { startWhatsappScheduler, stopWhatsappScheduler } from "./whatsapp/scheduler.js";
 
 // The database is a remote server now, so a failed query in some background task (a network blip, the
 // server restarting) is a normal event: log it, don't let one forgotten .catch() stop the whole app and
@@ -53,6 +54,8 @@ startBusinessEngine();
 startJobsEngine();
 // Expo's scheduled discovery runs (daily/weekly), inside this process so they run wherever it's deployed.
 void startExpoScheduler().catch((err) => console.error("[expo] scheduler failed to start:", err));
+// WhatsApp section: background refresh of the SalesIQ chats (idle until SALESIQ_* is set).
+startWhatsappScheduler();
 
 const worker = env.REDIS_URL ? startWhatsAppWorker() : null;
 if (worker) {
@@ -91,6 +94,7 @@ async function shutdown() {
   stopTunnelManager();
   stopAllEngines();
   stopExpoScheduler();
+  stopWhatsappScheduler();
   if (worker) await worker.close();
   if (syncInterval) clearInterval(syncInterval);
   await closeRedisConnection();

@@ -10,6 +10,8 @@ import {
   jsonb,
   timestamp,
   unique,
+  bigint,
+  index,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import {
@@ -570,4 +572,118 @@ export const appSettings = pgTable("app_settings", {
   value: jsonb("value").notNull(),
   updatedBy: uuid("updated_by"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ── WhatsApp (SalesIQ) ─────────────────────────────────────────────────────────────────────────
+// The WhatsApp chats of the business number connected in Zoho SalesIQ, copied here so the WhatsApp
+// section (private to two people: apps/api/src/config/whatsappAccess.ts) can list, search and reply.
+// SalesIQ stays the source of truth: these rows are refreshed from its API (apps/api/src/whatsapp/).
+
+// One row per SalesIQ conversation (id = SalesIQ's conversation id).
+export const waConversations = pgTable(
+  "wa_conversations",
+  {
+    id: text("id").primaryKey(),
+    visitorName: text("visitor_name"),
+    // International format as SalesIQ gives it, e.g. +919876543210.
+    phone: text("phone"),
+    email: text("email"),
+    // SalesIQ's chat state: state_key connected | end | waiting | …, status_key reopen | closed | missed | …
+    stateKey: text("state_key"),
+    statusKey: text("status_key"),
+    statusLabel: text("status_label"),
+    // The agent SalesIQ has on the chat (its routing), e.g. Pari.
+    attenderName: text("attender_name"),
+    attenderEmail: text("attender_email"),
+    departmentName: text("department_name"),
+    routingRule: text("routing_rule"),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    // SalesIQ's own last_modified_time (ms): a change means the messages need refreshing.
+    remoteModifiedMs: bigint("remote_modified_ms", { mode: "number" }),
+    lastMessageAt: timestamp("last_message_at", { withTimezone: true }),
+    lastMessageText: text("last_message_text"),
+    // visitor | operator — who wrote the last real (text/file) message.
+    lastMessageFrom: text("last_message_from"),
+    // The customer's last message: WhatsApp allows free replies only within 24 hours of it.
+    lastVisitorAt: timestamp("last_visitor_at", { withTimezone: true }),
+    lastAgentAt: timestamp("last_agent_at", { withTimezone: true }),
+    // Seconds from the customer's first message to the first agent reply (null until answered).
+    firstResponseSec: integer("first_response_sec"),
+    // Customer messages since the last agent reply.
+    waitingCount: integer("waiting_count").notNull().default(0),
+    // Who looks after the chat on the dashboard (Jay or Pari) — the dashboard's own assignment.
+    assignedTo: uuid("assigned_to").references(() => users.id),
+    assignedAt: timestamp("assigned_at", { withTimezone: true }),
+    // Time (ms) of the newest message stored: the next refresh asks SalesIQ only for later ones.
+    messageCursorMs: bigint("message_cursor_ms", { mode: "number" }),
+    messagesSyncedAt: timestamp("messages_synced_at", { withTimezone: true }),
+    // The remote_modified_ms the messages were last fetched for: different = they need fetching.
+    messagesForMs: bigint("messages_for_ms", { mode: "number" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    lastMessageIdx: index("wa_conversations_last_message_idx").on(table.lastMessageAt),
+    phoneIdx: index("wa_conversations_phone_idx").on(table.phone),
+  }),
+);
+
+// One row per SalesIQ message (id = SalesIQ's message id, so the same message is never stored twice).
+export const waMessages = pgTable(
+  "wa_messages",
+  {
+    id: text("id").primaryKey(),
+    conversationId: text("conversation_id")
+      .notNull()
+      .references(() => waConversations.id),
+    timeMs: bigint("time_ms", { mode: "number" }).notNull(),
+    sentAt: timestamp("sent_at", { withTimezone: true }).notNull(),
+    // visitor | operator | system
+    senderType: text("sender_type").notNull(),
+    senderName: text("sender_name"),
+    // text | file | info | other
+    kind: text("kind").notNull(),
+    text: text("text"),
+    // { name, type, size, attachmentId, width, height } for a file/image.
+    file: jsonb("file").$type<Record<string, unknown>>(),
+    // WhatsApp's own message id (SalesIQ third_party_msgid): present once WhatsApp has the message.
+    waMessageId: text("wa_message_id"),
+    isRead: boolean("is_read"),
+    // A reply sent from this dashboard: the person who typed it (all go out under one SalesIQ login).
+    sentByUserId: uuid("sent_by_user_id").references(() => users.id),
+    sentByName: text("sent_by_name"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    conversationTimeIdx: index("wa_messages_conversation_time_idx").on(table.conversationId, table.timeMs),
+  }),
+);
+
+// Every reply sent from the dashboard, with who typed it — matched to its SalesIQ message afterwards.
+export const waSends = pgTable("wa_sends", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  conversationId: text("conversation_id")
+    .notNull()
+    .references(() => waConversations.id),
+  text: text("text").notNull(),
+  userId: uuid("user_id")
+    .notNull()
+    .references(() => users.id),
+  userName: text("user_name").notNull(),
+  // SENT | FAILED
+  status: text("status").notNull(),
+  error: text("error"),
+  messageId: text("message_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// SalesIQ webhook calls received (kept 30 days). body_hash makes a repeated delivery a no-op.
+export const waEvents = pgTable("wa_events", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  bodyHash: text("body_hash").notNull().unique(),
+  event: text("event"),
+  conversationId: text("conversation_id"),
+  receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+  processedAt: timestamp("processed_at", { withTimezone: true }),
+  error: text("error"),
 });

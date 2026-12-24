@@ -7,6 +7,7 @@ import { db, users, sessions } from "@crm/db";
 import { asyncHandler, HttpError } from "../lib/asyncHandler.js";
 import { requireAuth, sectionsFor, signToken, type AuthUser } from "../middleware/auth.js";
 import { isJobsOwner } from "../config/jobsOwner.js";
+import { isWhatsappUser } from "../config/whatsappAccess.js";
 import { env } from "../config/env.js";
 import { issueAuthCode, verifyAuthCode } from "../services/authCodeService.js";
 import { emailField, phoneField } from "../lib/authFields.js";
@@ -314,6 +315,8 @@ authRouter.get(
         jobs: owner,
         // The newer (animated) version of the dashboard is a preview for that same one person only.
         newVersion: owner,
+        // The WhatsApp card: only for the two people in config/whatsappAccess.ts; /api/whatsapp checks it again.
+        whatsapp: await isWhatsappUser(req.user!),
       },
     });
   }),
