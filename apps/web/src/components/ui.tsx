@@ -126,7 +126,8 @@ export function StatTile({ label, value, tone }: { label: string; value: number 
   const alert = tone?.includes("red");
   return (
     <div className={`px-5 py-4 ${alert ? "bg-terra-500 text-on-terra" : "bg-block text-on-block"}`}>
-      <p className="font-display text-[2rem] leading-none tracking-[-0.02em]">{value}</p>
+      {/* data-mx-count: the newer version counts the figure up once (motion/MotionRuntime); no effect otherwise. */}
+      <p data-mx-count="" className="font-display text-[2rem] leading-none tracking-[-0.02em]">{value}</p>
       <p className="mt-2 text-[13px] opacity-90">{label}</p>
     </div>
   );

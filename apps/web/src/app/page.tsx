@@ -7,6 +7,9 @@ import { api } from "@/lib/apiClient";
 import { NavBar } from "@/components/NavBar";
 import { EmptyState } from "@/components/ui";
 import type { AuthUser } from "@/lib/types";
+import { setUiVersion, useUiVersion } from "@/motion/uiVersion";
+import { VersionSwitch } from "@/motion/VersionSwitch";
+import { HomeNew } from "@/motion/HomeNew";
 
 // Main home page — one block per section the signed-in user has been given (Access requests).
 // Hiding a block is only for tidiness: each section's server routes refuse anyone without it.
@@ -57,11 +60,33 @@ export default function HomePage() {
   // when the server says this is that person (user.jobs), and /jobs-app refuses everyone else.
   if (user?.jobs) visible.push(JOBS_CARD);
   const firstName = user?.name?.split(" ")[0];
+  // Older version (default) or newer version with motion: picked with the switch at the top right.
+  // The newer version is a preview for one person only (user.newVersion, from the server); anyone
+  // else always gets the older version, and a newer-version choice left in this browser is cleared.
+  const version = useUiVersion();
+  const allowNew = Boolean(user?.newVersion);
+  useEffect(() => {
+    if (loaded && !allowNew && version === "new") setUiVersion("old");
+  }, [loaded, allowNew, version]);
+
+  if (version === "new" && allowNew) {
+    return (
+      <div>
+        <NavBar />
+        <HomeNew
+          greetingLine={`${greeting()}${firstName ? `, ${firstName}` : ""}.`}
+          loaded={loaded}
+          cards={visible.map((s, i) => ({ ...s, href: SECTION_HREF[s.key]!, ...BLOCK_TONES[i % BLOCK_TONES.length]! }))}
+        />
+      </div>
+    );
+  }
 
   return (
     <div>
       <NavBar />
-      <main className="mx-auto max-w-6xl px-8 py-14">
+      <main className="mx-home-old relative mx-auto max-w-6xl px-8 py-14">
+        {allowNew && <VersionSwitch className="absolute right-8 top-5" />}
         {/* Headline in the website's style: light OV Soge with a gold-highlighted phrase. */}
         <h1 className="heading-display text-[3rem] leading-[1.05] text-accent-500">
           {greeting()}

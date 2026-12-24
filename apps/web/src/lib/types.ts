@@ -106,4 +106,6 @@ export interface AuthUser {
   // The Jobs card — true only for the one person Jobs belongs to. Display only: /jobs-app answers
   // 404 to everyone else whatever this says.
   jobs?: boolean;
+  // The newer (animated) version: a preview for that same one person only (display only).
+  newVersion?: boolean;
 }

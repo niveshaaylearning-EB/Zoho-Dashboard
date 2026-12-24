@@ -298,6 +298,7 @@ authRouter.get(
   requireAuth,
   asyncHandler(async (req, res) => {
     const [user] = await db.select().from(users).where(eq(users.id, req.user!.id)).limit(1);
+    const owner = await isJobsOwner(req.user!);
     res.json({
       user: {
         ...req.user,
@@ -310,7 +311,9 @@ authRouter.get(
         // For showing the right home-page cards only — every section's API checks it again itself.
         sections: await sectionsFor(req.user!),
         // The Jobs card: only for JOBS_OWNER_EMAIL (config/jobsOwner.ts); /jobs-app checks it again.
-        jobs: await isJobsOwner(req.user!),
+        jobs: owner,
+        // The newer (animated) version of the dashboard is a preview for that same one person only.
+        newVersion: owner,
       },
     });
   }),

@@ -1,0 +1,210 @@
+/* =====================================================================================
+   The NEWER VERSION's motion. Every rule here is scoped to html[data-ui="new"], so the older
+   version (the default) is untouched. Effects adapted from Motion Primitives, Magic UI and React
+   Bits (MIT), rewritten in plain CSS — no third-party code runs in the dashboard.
+
+   Rules of the road:
+   - Only transform, opacity and (on entrance only) a light blur are animated: the compositor
+     handles them, so nothing re-lays-out the page.
+   - Everything moving sits inside prefers-reduced-motion: no-preference; with reduced motion the
+     newer version looks like the older one, minus nothing (content is never hidden).
+   - Hover-only effects need a real pointer (hover: hover and pointer: fine), so phones and
+     tablets get the entrances but no hover tricks.
+   - Easing: one ease-out curve everywhere (Motion's "easeOut"-like), no bounce.
+   ===================================================================================== */
+
+html[data-ui="new"] {
+  --mx-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --mx-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes mx-rise {
+  from { opacity: 0; transform: translate3d(0, 12px, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes mx-blur-rise {
+  from { opacity: 0; transform: translate3d(0, 0.35em, 0); filter: blur(6px); }
+  to { opacity: 1; transform: none; filter: blur(0); }
+}
+@keyframes mx-pop {
+  from { opacity: 0; transform: translate3d(0, -4px, 0) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes mx-sweep {
+  from { background-size: 0% 100%; }
+  to { background-size: 100% 100%; }
+}
+@keyframes mx-drift {
+  from { transform: translate3d(-4%, -2%, 0) scale(1); }
+  to { transform: translate3d(4%, 3%, 0) scale(1.08); }
+}
+
+/* While switching versions the old home page is hidden for the moment before the new one mounts,
+   so it never flickers. */
+html[data-ui="new"] .mx-home-old { visibility: hidden; }
+
+/* The version switch itself: a gentle press. */
+html[data-ui="new"] .mx-switch button { transition: background-color 160ms var(--mx-ease), color 160ms var(--mx-ease), transform 120ms var(--mx-ease); }
+html[data-ui="new"] .mx-switch button:active { transform: scale(0.97); }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* ---------- every page: a short entrance when it opens ---------- */
+  html[data-ui="new"] main:not(.mx-home) {
+    animation: mx-rise 420ms var(--mx-ease-out) backwards;
+  }
+
+  /* ---------- scroll reveals (MotionRuntime adds .mx-pre, then .mx-in when in view) ---------- */
+  html[data-ui="new"] .mx-pre {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  html[data-ui="new"] .mx-pre.mx-in {
+    opacity: 1;
+    transform: none;
+    transition: opacity 520ms var(--mx-ease-out), transform 620ms var(--mx-ease-out);
+    transition-delay: var(--mx-delay, 0ms);
+  }
+
+  /* ---------- account menu and other pop-overs ---------- */
+  html[data-ui="new"] header [role="menu"] {
+    transform-origin: top right;
+    animation: mx-pop 170ms var(--mx-ease) backwards;
+  }
+
+  /* ---------- home page ---------- */
+  html[data-ui="new"] .mx-word {
+    display: inline-block;
+    animation: mx-blur-rise 640ms var(--mx-ease-out) backwards;
+    animation-delay: calc(80ms + var(--i, 0) * 55ms);
+  }
+  html[data-ui="new"] .mx-highlight {
+    background-color: transparent;
+    background-image: linear-gradient(rgb(var(--c-gold-300) / 0.8), rgb(var(--c-gold-300) / 0.8));
+    background-repeat: no-repeat;
+    background-position: 0 100%;
+    animation: mx-sweep 700ms var(--mx-ease-out) backwards;
+    animation-delay: var(--mx-hl-delay, 700ms);
+  }
+  html.dark[data-ui="new"] .mx-highlight {
+    background-image: linear-gradient(rgb(var(--c-gold-300) / 0.4), rgb(var(--c-gold-300) / 0.4));
+  }
+  html[data-ui="new"] .mx-card {
+    animation: mx-rise 640ms var(--mx-ease-out) backwards;
+    animation-delay: calc(360ms + var(--i, 0) * 80ms);
+  }
+  html[data-ui="new"] .mx-fade {
+    animation: mx-rise 520ms var(--mx-ease-out) backwards;
+    animation-delay: var(--mx-delay, 0ms);
+  }
+  html[data-ui="new"] .mx-glow > span {
+    animation: mx-drift 18s ease-in-out infinite alternate;
+  }
+  html[data-ui="new"] .mx-glow > span + span {
+    animation-duration: 23s;
+    animation-direction: alternate-reverse;
+  }
+
+  /* ---------- buttons: a light press everywhere ---------- */
+  html[data-ui="new"] .btn {
+    transition: color 150ms var(--mx-ease), background-color 150ms var(--mx-ease), border-color 150ms var(--mx-ease), transform 120ms var(--mx-ease);
+  }
+  html[data-ui="new"] .btn:not(:disabled):active { transform: scale(0.98); }
+}
+
+/* The home page's soft brand glow behind the headline (still in reduced motion; it just does not move). */
+html[data-ui="new"] .mx-glow {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 30rem;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 0;
+  /* An ellipse that reaches zero exactly at all four edges, so the glow never shows a straight edge. */
+  -webkit-mask-image: radial-gradient(closest-side, #000 35%, transparent);
+  mask-image: radial-gradient(closest-side, #000 35%, transparent);
+}
+html[data-ui="new"] .mx-glow > span {
+  position: absolute;
+  width: 34rem;
+  height: 34rem;
+  /* Soft edges come from the gradient itself: no blur filter, so it costs almost nothing to move. */
+  will-change: transform;
+}
+html[data-ui="new"] .mx-glow > span:first-child { left: -6rem; top: -10rem; background: radial-gradient(closest-side, rgb(var(--c-gold-500) / 0.24), rgb(var(--c-gold-500) / 0.08) 55%, transparent); }
+html[data-ui="new"] .mx-glow > span + span { left: 22rem; top: -6rem; background: radial-gradient(closest-side, rgb(var(--c-block) / 0.16), rgb(var(--c-block) / 0.05) 55%, transparent); }
+html.dark[data-ui="new"] .mx-glow > span:first-child { background: radial-gradient(closest-side, rgb(var(--c-gold-500) / 0.13), transparent); }
+html.dark[data-ui="new"] .mx-glow > span + span { background: radial-gradient(closest-side, rgb(var(--c-terra-500) / 0.11), transparent); }
+
+/* ---------- hover effects: only with a real mouse ---------- */
+@media (hover: hover) and (pointer: fine) {
+  /* Home section cards: a cursor-following spotlight in the card's own type colour, a small lift,
+     and the "Open →" arrow nudging forward (MotionRuntime feeds --mx-x / --mx-y). */
+  html[data-ui="new"] .mx-card {
+    transition: transform 360ms var(--mx-ease-out), box-shadow 360ms var(--mx-ease-out), background-color 150ms var(--mx-ease);
+  }
+  html[data-ui="new"] .mx-card::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 300ms var(--mx-ease);
+    background: radial-gradient(420px circle at var(--mx-x, 50%) var(--mx-y, 50%), currentColor, transparent 65%);
+    mix-blend-mode: soft-light;
+  }
+  html[data-ui="new"] .mx-card:hover::before,
+  html[data-ui="new"] .mx-card:focus-visible::before { opacity: 0.35; }
+  html[data-ui="new"] .mx-card:hover {
+    transform: translate3d(0, -3px, 0);
+    box-shadow: 0 18px 40px -18px rgb(var(--c-ink-950) / 0.35);
+  }
+  html[data-ui="new"] .mx-card .mx-arrow { display: inline-block; transition: transform 300ms var(--mx-ease-out); }
+  html[data-ui="new"] .mx-card:hover .mx-arrow { transform: translate3d(4px, 0, 0); }
+  html[data-ui="new"] .mx-magnet {
+    transform: translate3d(var(--mx-mx, 0px), var(--mx-my, 0px), 0);
+    transition: transform 260ms var(--mx-ease-out), background-color 150ms var(--mx-ease), color 150ms var(--mx-ease);
+  }
+
+  /* Section menu: an underline that grows in from the left on hover. */
+  html[data-ui="new"] header nav a { position: relative; }
+  html[data-ui="new"] header nav a.border-transparent::after {
+    content: "";
+    position: absolute;
+    left: 0.5rem;
+    right: 0.5rem;
+    bottom: -2px;
+    height: 2px;
+    background: rgb(var(--c-terra-500));
+    transform: scaleX(0);
+    transform-origin: left;
+    transition: transform 260ms var(--mx-ease-out);
+  }
+  html[data-ui="new"] header nav a.border-transparent:hover::after { transform: scaleX(1); }
+
+  /* Main buttons: a soft light sweep on hover (Magic UI "shiny button", toned down). */
+  html[data-ui="new"] .btn-primary { position: relative; overflow: hidden; }
+  html[data-ui="new"] .btn-primary::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(110deg, transparent 35%, rgb(255 255 255 / 0.22) 50%, transparent 65%);
+    transform: translate3d(-120%, 0, 0);
+  }
+  html[data-ui="new"] .btn-primary:not(:disabled):hover::after {
+    transform: translate3d(120%, 0, 0);
+    transition: transform 700ms var(--mx-ease);
+  }
+
+  /* Cards and figure tiles lift a touch. */
+  html[data-ui="new"] main .card {
+    transition: box-shadow 240ms var(--mx-ease), border-color 240ms var(--mx-ease);
+  }
+  html[data-ui="new"] main .card:hover {
+    box-shadow: 0 10px 28px -16px rgb(var(--c-ink-950) / 0.3);
+    border-color: rgb(var(--c-accent-500) / 0.35);
+  }
+}
+
+/* Figures count up (MotionRuntime); keep their width steady while they do. */
+html[data-ui="new"] [data-mx-count] { font-variant-numeric: tabular-nums; }
