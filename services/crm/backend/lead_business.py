@@ -14,8 +14,12 @@ the active upload), read-only. A confirmed lead is matched to the file's rows by
 digits of "Contact") or e-mail, the same way the subscriber check matches leads. Then, from the paid
 cycles (Plan Amount Payment Status = SUCCESS; private baskets left out, as Business analysis does;
 the same cycle twice in the file counted once):
-  * price         = Plan Amount of the basket's latest paid cycle (with its plan length, e.g. 6m);
-  * business      = Plan Amount summed over every paid cycle (all time);
+  * paid          = Payment Amount (what the client actually paid; Plan Amount minus Offer Discount if blank);
+  * list price    = Plan Amount;
+  * discount      = Offer Discount (where the file's figure is bigger than the plan itself, as in ~2,000 old
+                    rows, list price minus paid instead, the same correction Business analysis makes);
+  * price now     = paid on the basket's latest paid cycle (with its plan length, e.g. 6m);
+  * business      = paid, summed over every paid cycle (all time);
   * since lead    = the same, for cycles that started on or after the day the lead came in;
   * existing      = the client's first paid cycle started before the lead came in.
 
@@ -29,7 +33,7 @@ import logging
 import re
 import threading
 import time
-from datetime import date, datetime
+from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -46,8 +50,8 @@ OWNER_EMAIL = "jay.chaudhari@niveshaay.com"
 BA = "nia_analyser"
 ACTIVE = {"SUBSCRIBED", "GRACE PERIOD", "GRACE_PERIOD", "SUBSCRIBED_USER_CANCELLED"}
 PRIVATE = re.compile(r"private", re.I)
-FIELDS = ("Contact", "Email", "PAN", "Scid", "Smallcase Name", "Plan Amount", "Plan Amount Payment Status",
-          "Cycle Number", "Subscription Start Date", "Plan Duration", "Latest Subscription Status")
+FIELDS = ("Contact", "Email", "PAN", "Scid", "Smallcase Name", "Plan Amount", "Payment Amount", "Offer Discount", "Offer Code",
+          "Plan Amount Payment Status", "Cycle Number", "Subscription Start Date", "Plan Duration", "Latest Subscription Status")
 
 _lock = threading.Lock()          # one computation at a time
 _cache: dict = {"key": None, "result": None}
@@ -141,7 +145,7 @@ def _compute(engine, lead_list: list, up) -> dict:
                 params={"sid": up[0], "phones": phones, "emails": emails}).all()
             s.rollback()
 
-    # One entry per subscription cycle (the file's own row key), paid ones only, private baskets left out.
+    # One entry per subscription cycle (the file's own row key), private baskets left out.
     cycles: dict = {}
     for r in rows:
         rec = dict(zip(FIELDS, r))
@@ -160,9 +164,15 @@ def _compute(engine, lead_list: list, up) -> dict:
         paid = str(rec["Plan Amount Payment Status"] or "").strip().upper() == "SUCCESS"
         if key in cycles and not (paid and not cycles[key]["paid"]):
             continue
+        list_price, offer = _money(rec["Plan Amount"]), _money(rec["Offer Discount"])
+        pay_text = str(rec["Payment Amount"] or "").strip()
+        amount = _money(pay_text) if pay_text else max(0.0, list_price - offer)
+        if list_price > 0 and offer > list_price:   # the file's Offer Discount is bigger than the plan itself
+            offer = max(0.0, list_price - amount)
         cycles[key] = {"sub": sub, "basket": basket, "cycle": cyc, "paid": paid, "status": status,
-                       "amount": _money(rec["Plan Amount"]), "start": _day(rec["Subscription Start Date"]),
-                       "duration": str(rec["Plan Duration"] or "").strip(),
+                       "amount": amount, "list": list_price, "discount": max(0.0, offer),
+                       "code": str(rec["Offer Code"] or "").strip(),
+                       "start": _day(rec["Subscription Start Date"]), "duration": str(rec["Plan Duration"] or "").strip(),
                        "phone": _phone(rec["Contact"]), "email": email}
 
     by_phone: dict = {}
@@ -174,9 +184,17 @@ def _compute(engine, lead_list: list, up) -> dict:
             by_email.setdefault(c["email"], set()).add(id(c))
     by_id = {id(c): c for c in cycles.values()}
 
+    def money_of(paid: list) -> dict:
+        """Paid, list price and discount over these paid cycles."""
+        disc = [c for c in paid if c["discount"] > 0]
+        return {"business": round(sum(c["amount"] for c in paid)), "list": round(sum(c["list"] for c in paid)),
+                "discount": round(sum(c["discount"] for c in paid)),
+                "payments": len(paid), "discounted_payments": len(disc)}
+
     leads_out: dict = {}
-    all_subs: dict = {}          # subscription → its cycles, across all leads (for the totals, counted once)
-    since_cycles: set = set()
+    all_paid: dict = {}          # id(cycle) → cycle, across all leads (the totals count each cycle once)
+    since_paid: dict = {}
+    current_cycles: dict = {}    # latest paid cycle of each active basket, across all leads
     new_clients = 0
     for l in lead_list:
         ids = set()
@@ -193,55 +211,75 @@ def _compute(engine, lead_list: list, up) -> dict:
         for c in mine:
             subs.setdefault(c["sub"], []).append(c)
         baskets = []
-        total = since = 0.0
+        lead_paid, lead_since = [], []
         first: Optional[str] = None
-        current = 0.0
+        current = current_list = 0.0
         for sub, cs in subs.items():
             cs.sort(key=lambda c: c["cycle"])
             paid = [c for c in cs if c["paid"]]
+            since = [c for c in paid if l["since"] and c["start"] and c["start"] >= l["since"]]
             latest = cs[-1]
             active = latest["status"] in ACTIVE
-            b_total = sum(c["amount"] for c in paid)
-            b_since = sum(c["amount"] for c in paid if l["since"] and c["start"] and c["start"] >= l["since"])
             starts = [c["start"] for c in paid if c["start"]]
             last_paid = paid[-1] if paid else None
             if starts and (first is None or min(starts) < first):
                 first = min(starts)
             if active and last_paid:
-                current += last_paid["amount"]
-            total += b_total
-            since += b_since
-            all_subs[sub] = paid
+                current += last_paid["amount"]; current_list += last_paid["list"]
+                current_cycles[id(last_paid)] = last_paid
+            lead_paid += paid
+            lead_since += since
             for c in paid:
-                if l["since"] and c["start"] and c["start"] >= l["since"]:
-                    since_cycles.add(id(c))
+                all_paid[id(c)] = c
+            for c in since:
+                since_paid[id(c)] = c
+            m, ms = money_of(paid), money_of(since)
             baskets.append({
                 "name": latest["basket"], "active": active, "status": latest["status"] or None,
                 "price": round(last_paid["amount"]) if last_paid else None,
+                "list_price": round(last_paid["list"]) if last_paid else None,
+                "last_discount": round(last_paid["discount"]) if last_paid else None,
+                "last_code": (last_paid["code"] or None) if last_paid and last_paid["discount"] > 0 else None,
                 "duration": last_paid["duration"] if last_paid else None,
                 "first_start": min(starts) if starts else None, "last_start": max(starts) if starts else None,
-                "cycles_paid": len(paid), "business": round(b_total), "since_lead": round(b_since),
+                "cycles_paid": len(paid), "business": m["business"], "since_lead": ms["business"],
+                "discount": m["discount"], "discount_since_lead": ms["discount"], "discounted_payments": m["discounted_payments"],
             })
         baskets.sort(key=lambda b: (not b["active"], -b["business"]))
         existing = bool(first and l["since"] and first < l["since"])
         if first and not existing:
             new_clients += 1
+        m, ms = money_of(lead_paid), money_of(lead_since)
         leads_out[l["id"]] = {
             "found": True, "matched_by": " and ".join(matched), "lead_since": l["since"],
-            "business": round(total), "since_lead": round(since), "current_price": round(current),
+            "business": m["business"], "since_lead": ms["business"],
+            "discount": m["discount"], "discount_since_lead": ms["discount"],
+            "payments": m["payments"], "discounted_payments": m["discounted_payments"],
+            "current_price": round(current), "current_list": round(current_list),
             "active_baskets": sum(1 for b in baskets if b["active"]), "first_subscribed": first,
             "existing_client": existing, "baskets": baskets,
         }
 
     found = [v for v in leads_out.values() if v["found"]]
+    t_all, t_since = money_of(list(all_paid.values())), money_of(list(since_paid.values()))
+    pct = lambda a, b: round(a / b * 100.0, 1) if b else 0.0
+    avg = lambda a, n: round(a / n) if n else 0
     return {
         "file": {"name": up[1], "uploaded_at": str(up[2]) if up[2] else None} if up else None,
         "computed_at": datetime.now().isoformat(timespec="seconds"),
         "totals": {
             "confirmed": len(lead_list), "found": len(found),
-            "business": round(sum(c["amount"] for cs in all_subs.values() for c in cs)),
-            "since_lead": round(sum(by_id[i]["amount"] for i in since_cycles)),
-            "current_price": round(sum(v["current_price"] for v in found)),
+            "business": t_all["business"], "since_lead": t_since["business"],
+            "list_value": t_all["list"],
+            "current_price": round(sum(c["amount"] for c in current_cycles.values())),
+            "current_list": round(sum(c["list"] for c in current_cycles.values())),
+            "payments": t_all["payments"], "discounted_payments": t_all["discounted_payments"],
+            "discount": t_all["discount"], "discount_since_lead": t_since["discount"],
+            "discounted_share_pct": pct(t_all["discounted_payments"], t_all["payments"]),
+            "discount_pct_of_list": pct(t_all["discount"], t_all["list"]),
+            "avg_discount": avg(t_all["discount"], t_all["discounted_payments"]),
+            "avg_discount_since_lead": avg(t_since["discount"], t_since["discounted_payments"]),
+            "since_payments": t_since["payments"], "since_discounted_payments": t_since["discounted_payments"],
             "active_clients": sum(1 for v in found if v["active_baskets"]),
             "new_clients": new_clients, "existing_clients": sum(1 for v in found if v["existing_client"]),
         },

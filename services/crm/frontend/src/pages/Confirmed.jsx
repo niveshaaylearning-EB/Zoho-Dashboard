@@ -32,10 +32,16 @@ function BusinessStrip({ biz }) {
     if (!biz) return <Skeleton className="h-28 rounded-2xl" />;
     const t = biz.totals;
     const tiles = t ? [
-        { label: 'Business since the leads came in', value: inrShort(t.since_lead), hint: 'Plan Amount of the paid cycles that started on or after the day each lead came in.' },
-        { label: 'All-time business from these clients', value: inrShort(t.business), hint: 'Plan Amount of every paid cycle of these clients, including before they became leads.' },
-        { label: 'Current subscription price', value: inrShort(t.current_price), hint: 'Plan Amount of the latest paid cycle of each basket they hold now (each at its own plan length).' },
-        { label: 'Found in the file', value: `${t.found} of ${t.confirmed}`, hint: `${t.new_clients} new client${t.new_clients === 1 ? '' : 's'} · ${t.existing_clients} already subscribed before the lead came in · ${t.active_clients} active now` },
+        { label: 'Business since the leads came in', value: inrShort(t.since_lead), sub: `${t.since_payments} payments`,
+          hint: 'What they paid (Payment Amount) on the cycles that started on or after the day each lead came in.' },
+        { label: 'All-time paid by these clients', value: inrShort(t.business), sub: `list price ${inrShort(t.list_value)}`,
+          hint: 'What they paid (Payment Amount) on every paid cycle, including before they became leads; list price = Plan Amount.' },
+        { label: 'They pay now', value: inrShort(t.current_price), sub: `list price ${inrShort(t.current_list)}`,
+          hint: 'What they paid on the latest paid cycle of each basket they hold now (each at its own plan length).' },
+        { label: 'Discount given', value: inrShort(t.discount), sub: `avg ${inr(t.avg_discount)} · ${t.discounted_payments} of ${t.payments} payments (${t.discounted_share_pct}%)`,
+          hint: `Offer Discount on their paid cycles: ${t.discount_pct_of_list}% of list price, all time. Since the leads came in: ${inr(t.discount_since_lead)} on ${t.since_discounted_payments} of ${t.since_payments} payments${t.since_discounted_payments ? ` (avg ${inr(t.avg_discount_since_lead)})` : ''}.` },
+        { label: 'Found in the file', value: `${t.found} of ${t.confirmed}`, sub: `${t.new_clients} new · ${t.existing_clients} already clients`,
+          hint: `${t.new_clients} new client${t.new_clients === 1 ? '' : 's'} · ${t.existing_clients} already subscribed before the lead came in · ${t.active_clients} active now` },
     ] : [];
     return (
         <div className="rounded-2xl border border-emerald-200 bg-white p-4 shadow-soft dark:border-emerald-900/60 dark:bg-slate-900">
@@ -45,7 +51,7 @@ function BusinessStrip({ biz }) {
                     <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                         {biz.state === 'error' ? 'Could not load the business figures; try again in a minute.'
                             : biz.state === 'no_file' ? 'No subscriber file has been uploaded in Business analysis yet.'
-                            : <>From the Plan Amount of paid cycles in the Business analysis file{biz.file?.name ? <> ({biz.file.name}{biz.file.uploaded_at && <>, uploaded {fmtDateTime(biz.file.uploaded_at)}</>})</> : null}, matched by mobile number or e-mail.
+                            : <>From what they paid (Payment Amount) and the Offer Discount on paid cycles in the Business analysis file{biz.file?.name ? <> ({biz.file.name}{biz.file.uploaded_at && <>, uploaded {fmtDateTime(biz.file.uploaded_at)}</>})</> : null}, matched by mobile number or e-mail.
                                 {biz.state === 'working' && <span className="ml-1 text-indigo-600 dark:text-indigo-300">{t ? 'Updating…' : 'Working it out (about 15 seconds)…'}</span>}</>}
                     </p>
                 </div>
@@ -54,11 +60,12 @@ function BusinessStrip({ biz }) {
                 </span>
             </div>
             {t ? (
-                <div className="stagger mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="stagger mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
                     {tiles.map((x) => (
                         <div key={x.label} className="rounded-xl border border-slate-200 px-3 py-2 dark:border-slate-800" title={x.hint}>
                             <div className="text-lg font-semibold leading-tight tracking-tight text-slate-900 tabular-nums dark:text-slate-100">{x.value}</div>
                             <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">{x.label}</div>
+                            {x.sub && <div className="truncate text-[11px] text-slate-400 dark:text-slate-500">{x.sub}</div>}
                         </div>
                     ))}
                 </div>
@@ -68,9 +75,15 @@ function BusinessStrip({ biz }) {
 }
 
 function basketsTitle(b) {
-    return b.baskets.map((k) => `${k.name}${k.active ? '' : ' (ended)'}: ${k.price != null ? `${inr(k.price)}${k.duration ? ` / ${planText(k.duration)}` : ''}` : 'no paid cycle'}`
-        + ` · ${k.cycles_paid} paid cycle${k.cycles_paid === 1 ? '' : 's'} · ${inr(k.business)} all-time · ${inr(k.since_lead)} since the lead`
-        + (k.first_start ? ` · since ${fmtDate(k.first_start)}` : '')).join('\n');
+    return b.baskets.map((k) => {
+        const price = k.price != null
+            ? `pays ${inr(k.price)}${k.duration ? ` / ${planText(k.duration)}` : ''} (list ${inr(k.list_price)}${k.last_discount > 0 ? `, ${inr(k.last_discount)} off${k.last_code ? ` with ${k.last_code}` : ''}` : ''})`
+            : 'no paid cycle';
+        return `${k.name}${k.active ? '' : ' (ended)'}: ${price}`
+            + ` · ${k.cycles_paid} paid cycle${k.cycles_paid === 1 ? '' : 's'} · ${inr(k.business)} all-time · ${inr(k.since_lead)} since the lead`
+            + (k.discount > 0 ? ` · ${inr(k.discount)} discount on ${k.discounted_payments} payment${k.discounted_payments === 1 ? '' : 's'}` : ' · no discount')
+            + (k.first_start ? ` · since ${fmtDate(k.first_start)}` : '');
+    }).join('\n');
 }
 
 function BusinessCell({ b, working }) {
@@ -84,6 +97,7 @@ function BusinessCell({ b, working }) {
                 {inr(b.business)} all-time
                 {now.length > 0 && <> · now {now.map((k) => `${inr(k.price)}${k.duration ? `/${k.duration}` : ''}`).join(' + ')}</>}
             </div>
+            {b.discount > 0 && <div className="text-[11px] text-orange-600 dark:text-orange-400">{inr(b.discount)} discount · {b.discounted_payments} of {b.payments} payments</div>}
             {b.existing_client && b.first_subscribed && <div className="text-[11px] text-amber-600 dark:text-amber-400">Client since {fmtDate(b.first_subscribed)}</div>}
         </div>
     );
@@ -265,8 +279,8 @@ export default function Confirmed() {
                     <table className={cn('w-full text-left text-[13px]', showBusiness ? 'min-w-[1100px]' : 'min-w-[920px]')}>
                         <colgroup><col /><col className="w-[160px]" /><col className="w-[200px]" /><col className="w-[190px]" />{showBusiness && <col className="w-[200px]" />}<col className="w-[150px]" /><col className="w-[260px]" /></colgroup>
                         <thead className={TABLE.head}>
-                            <tr>{['Lead', 'Handled by', 'Confirmed on', 'Subscriber check', ...(showBusiness ? ['Business (Plan Amount)'] : []), 'Expected investment', 'Note'].map((h) => (
-                                <th key={h} className={TABLE.th} title={h.startsWith('Business') ? 'Since the lead came in (large), all-time, and the price they pay now. Only you can see this column.' : undefined}>{h}</th>))}</tr>
+                            <tr>{['Lead', 'Handled by', 'Confirmed on', 'Subscriber check', ...(showBusiness ? ['Business (paid)'] : []), 'Expected investment', 'Note'].map((h) => (
+                                <th key={h} className={TABLE.th} title={h.startsWith('Business') ? 'What they paid since the lead came in (large), all-time, what they pay now, and the discount given. Only you can see this column.' : undefined}>{h}</th>))}</tr>
                         </thead>
                         <tbody>
                             {loading && rows.length === 0 ? Array.from({ length: 6 }).map((_, i) => (
