@@ -112,7 +112,7 @@ const errorText = (err: unknown) => (err instanceof ApiError || err instanceof E
 // ── Page ────────────────────────────────────────────────────────────────────────────────────────
 export default function WhatsappPage() {
   const [status, setStatus] = useState<Status | null>(null);
-  const [group, setGroup] = useState<Group>("all");
+  const [group, setGroup] = useState<Group>("pending");
   const [number, setNumber] = useState<NumberFilter>("");
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
