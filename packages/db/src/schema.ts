@@ -579,11 +579,16 @@ export const appSettings = pgTable("app_settings", {
 // section (private to two people: apps/api/src/config/whatsappAccess.ts) can list, search and reply.
 // SalesIQ stays the source of truth: these rows are refreshed from its API (apps/api/src/whatsapp/).
 
-// One row per SalesIQ conversation (id = SalesIQ's conversation id).
+// DoubleTick: the chats of the second business number, in the same tables (channel = "doubletick").
+
+// One row per chat. SalesIQ: id = SalesIQ's conversation id. DoubleTick: id = "dt-" + the customer's
+// number in digits (DoubleTick keeps one chat per customer per business number).
 export const waConversations = pgTable(
   "wa_conversations",
   {
     id: text("id").primaryKey(),
+    // salesiq | doubletick — which business number (and service) the chat is on; replies go back the same way.
+    channel: text("channel").notNull().default("salesiq"),
     visitorName: text("visitor_name"),
     // International format as SalesIQ gives it, e.g. +919876543210.
     phone: text("phone"),
@@ -625,6 +630,7 @@ export const waConversations = pgTable(
   (table) => ({
     lastMessageIdx: index("wa_conversations_last_message_idx").on(table.lastMessageAt),
     phoneIdx: index("wa_conversations_phone_idx").on(table.phone),
+    channelIdx: index("wa_conversations_channel_idx").on(table.channel),
   }),
 );
 
@@ -641,7 +647,7 @@ export const waMessages = pgTable(
     // visitor | operator | system
     senderType: text("sender_type").notNull(),
     senderName: text("sender_name"),
-    // text | file | info | other
+    // text | file | info | other | auto (an automated template another system sent, e.g. login codes)
     kind: text("kind").notNull(),
     text: text("text"),
     // { name, type, size, attachmentId, width, height } for a file/image.
@@ -649,6 +655,10 @@ export const waMessages = pgTable(
     // WhatsApp's own message id (SalesIQ third_party_msgid): present once WhatsApp has the message.
     waMessageId: text("wa_message_id"),
     isRead: boolean("is_read"),
+    // DoubleTick only: sent | delivered | read | failed (SalesIQ doesn't report delivery).
+    delivery: text("delivery"),
+    // DoubleTick's error code when WhatsApp refused the message.
+    errorCode: text("error_code"),
     // A reply sent from this dashboard: the person who typed it (all go out under one SalesIQ login).
     sentByUserId: uuid("sent_by_user_id").references(() => users.id),
     sentByName: text("sent_by_name"),
@@ -666,6 +676,9 @@ export const waSends = pgTable("wa_sends", {
     .notNull()
     .references(() => waConversations.id),
   text: text("text").notNull(),
+  // text | template (a WhatsApp-approved template: the only kind allowed outside the 24-hour window)
+  kind: text("kind").notNull().default("text"),
+  templateName: text("template_name"),
   userId: uuid("user_id")
     .notNull()
     .references(() => users.id),

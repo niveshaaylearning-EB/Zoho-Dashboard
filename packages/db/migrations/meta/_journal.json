@@ -148,6 +148,13 @@
       "when": 1798107865217,
       "tag": "0020_whatsapp",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798179742376,
+      "tag": "0021_whatsapp_doubletick",
+      "breakpoints": true
     }
   ]
 }

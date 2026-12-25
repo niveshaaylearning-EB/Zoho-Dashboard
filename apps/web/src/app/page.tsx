@@ -41,7 +41,7 @@ const JOBS_CARD = {
 const WHATSAPP_CARD = {
   key: "WHATSAPP",
   label: "WhatsApp",
-  description: "The WhatsApp chats of our business number from SalesIQ: read every conversation and reply from here.",
+  description: "The WhatsApp chats of both business numbers (SalesIQ and DoubleTick): read every conversation, reply from the same number, and start new chats with approved templates.",
 };
 
 function greeting(): string {

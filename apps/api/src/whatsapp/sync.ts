@@ -9,6 +9,8 @@ import {
   type SiqConversation,
   type SiqMessage,
 } from "../integrations/salesiq/client.js";
+import { doubletickConfigured } from "../integrations/doubletick/client.js";
+import { dtFetchMessages, isDtId } from "./doubletickSync.js";
 
 /**
  * Keeps the WhatsApp chats in wa_conversations / wa_messages in step with SalesIQ (the source of
@@ -109,6 +111,7 @@ const running = new Map<string, Promise<void>>();
 
 /** Fetches the chat's messages newer than the ones stored, then recomputes its inbox fields. */
 export function fetchMessages(conversationId: string): Promise<void> {
+  if (isDtId(conversationId)) return dtFetchMessages(conversationId);
   const busy = running.get(conversationId);
   if (busy) return busy;
   const p = doFetchMessages(conversationId).finally(() => running.delete(conversationId));
@@ -182,7 +185,7 @@ async function matchSends(conversationId: string): Promise<void> {
 }
 
 /** Inbox fields from the stored messages: last message, who is waiting, first response time. */
-async function recompute(conversationId: string, cursor: number | null, remote: number | null): Promise<void> {
+export async function recompute(conversationId: string, cursor: number | null, remote: number | null): Promise<void> {
   const r = await db.execute<{
     last_at: Date | string | null;
     last_text: string | null;
@@ -235,6 +238,11 @@ async function recompute(conversationId: string, cursor: number | null, remote: 
 
 /** A chat right now: its details and new messages (webhook, or a chat opened on the dashboard). */
 export async function refreshConversation(id: string): Promise<boolean> {
+  // DoubleTick has no single-chat lookup: its messages are what's needed (details come with the list).
+  if (isDtId(id)) {
+    await dtFetchMessages(id);
+    return true;
+  }
   const c = await getConversation(id);
   if (!c || !isOurWhatsapp(c)) return false;
   await saveConversation(c);
@@ -315,6 +323,6 @@ export async function fetchPendingMessages(budgetMs: number): Promise<number> {
 }
 
 export function whatsappReady(): boolean {
-  return salesiqConfigured();
+  return salesiqConfigured() || doubletickConfigured();
 }
 

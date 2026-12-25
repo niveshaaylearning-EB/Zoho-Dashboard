@@ -1,18 +1,34 @@
-import { Router } from "express";
+import { Router, type Response as ExpressResponse } from "express";
 import rateLimit from "express-rate-limit";
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { db, users, waConversations, waMessages, waSends } from "@crm/db";
 import { asyncHandler, HttpError } from "../lib/asyncHandler.js";
+import { env } from "../config/env.js";
 import { whatsappTeam } from "../config/whatsappAccess.js";
 import { fetchAttachment, joinConversation, salesiqConfigured, SalesiqError, sendOperatorMessage } from "../integrations/salesiq/client.js";
+import {
+  digitsOf,
+  doubletickConfigured,
+  DoubletickError,
+  fetchFile,
+  isDoubletickFileUrl,
+  sendableTemplates,
+  sendTemplate,
+  sendText,
+  type Template,
+} from "../integrations/doubletick/client.js";
+import { loadContactBlocker } from "../services/suppressionService.js";
 import { fetchMessages, refreshConversation } from "../whatsapp/sync.js";
+import { dtId, ensureDtChat, isDtId } from "../whatsapp/doubletickSync.js";
 import { whatsappSyncStatus } from "../whatsapp/scheduler.js";
 
 /**
- * The WhatsApp section's API: the WhatsApp chats of the business number connected in Zoho SalesIQ
- * (data in wa_* tables, refreshed by whatsapp/sync.ts). Mounted behind requireAuth +
- * requireWhatsappUser (config/whatsappAccess.ts): two people only, 404 for everyone else.
+ * The WhatsApp section's API: the chats of our two WhatsApp business numbers — one connected in Zoho
+ * SalesIQ, one in DoubleTick — in one inbox (data in wa_* tables, refreshed by whatsapp/sync.ts and
+ * whatsapp/doubletickSync.ts). A reply always goes out through the chat's own number and service.
+ * Mounted behind requireAuth + requireWhatsappUser (config/whatsappAccess.ts): two people only, 404
+ * for everyone else.
  *
  * Inbox groups (each chat is in exactly one):
  *   new        — open, and no agent has replied yet
@@ -25,6 +41,13 @@ export const whatsappRouter = Router();
 
 const WINDOW_MS = 24 * 3600_000; // WhatsApp: free-form replies only within 24 h of the customer's last message
 const MAX_TEXT = 4000;
+
+type Channel = "salesiq" | "doubletick";
+const NUMBERS: Record<Channel, { number: () => string; service: string; configured: () => boolean }> = {
+  salesiq: { number: () => env.SALESIQ_WHATSAPP_NUMBER, service: "SalesIQ", configured: salesiqConfigured },
+  doubletick: { number: () => env.DOUBLETICK_WABA_NUMBER, service: "DoubleTick", configured: doubletickConfigured },
+};
+const channelOf = (c: string | null | undefined): Channel => (c === "doubletick" ? "doubletick" : "salesiq");
 
 const open = sql`coalesce(${waConversations.stateKey}, '') <> 'end'`;
 const answered = sql`(${waConversations.lastAgentAt} is not null)`;
@@ -45,7 +68,10 @@ function canReplyUntil(lastVisitorAt: Date | null): Date | null {
   return until.getTime() > Date.now() ? until : null;
 }
 
-// ── Status: is SalesIQ connected, last refresh, the team (for "assign to"), response times ───────
+const errorMessage = (err: unknown) =>
+  err instanceof SalesiqError || err instanceof DoubletickError || err instanceof Error ? err.message : String(err);
+
+// ── Status: which numbers are connected, last refresh, the team, response times ──────────────────
 whatsappRouter.get(
   "/status",
   asyncHandler(async (req, res) => {
@@ -60,7 +86,13 @@ whatsappRouter.get(
       `)
     ).rows;
     res.json({
-      configured: salesiqConfigured(),
+      configured: salesiqConfigured() || doubletickConfigured(),
+      numbers: (Object.keys(NUMBERS) as Channel[]).map((channel) => ({
+        channel,
+        number: NUMBERS[channel].number(),
+        service: NUMBERS[channel].service,
+        configured: NUMBERS[channel].configured(),
+      })),
       lastRefresh: whatsappSyncStatus(),
       team: (await whatsappTeam()).map(({ id, name }) => ({ id, name })),
       me: req.user!.id,
@@ -74,6 +106,7 @@ const listQuery = z.object({
   group: z.enum(["all", "new", "unanswered", "pending", "resolved"]).default("all"),
   q: z.string().trim().max(100).default(""),
   assigned: z.string().trim().max(40).default(""), // "" all | "me" | "none" | user id
+  number: z.enum(["", "salesiq", "doubletick"]).default(""), // "" both numbers
   before: z.string().trim().max(80).default(""), // "<ISO time>|<id>" of the last row shown
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
@@ -98,7 +131,8 @@ whatsappRouter.get(
       if (!z.string().uuid().safeParse(p.assigned).success) throw new HttpError(400, "Unknown person");
       where.push(eq(waConversations.assignedTo, p.assigned));
     }
-    // Counts per group for the tabs (same search/assignment filter, before the group filter).
+    if (p.number) where.push(eq(waConversations.channel, p.number));
+    // Counts per group for the tabs (same search/assignment/number filter, before the group filter).
     const base = where.length ? and(...where) : undefined;
     const [counts] = (
       await db.execute<Record<string, number>>(sql`
@@ -123,6 +157,7 @@ whatsappRouter.get(
     const rows = await db
       .select({
         id: waConversations.id,
+        channel: waConversations.channel,
         name: waConversations.visitorName,
         phone: waConversations.phone,
         stateKey: waConversations.stateKey,
@@ -147,14 +182,18 @@ whatsappRouter.get(
     const last = page.at(-1);
     res.json({
       counts: counts ?? {},
-      conversations: page.map(({ sortAt: _s, lastVisitorAt, ...r }) => ({ ...r, canReplyUntil: canReplyUntil(lastVisitorAt) })),
+      conversations: page.map(({ sortAt: _s, lastVisitorAt, ...r }) => ({
+        ...r,
+        number: NUMBERS[channelOf(r.channel)].number(),
+        canReplyUntil: canReplyUntil(lastVisitorAt),
+      })),
       next: more && last ? `${new Date(last.sortAt).toISOString()}|${last.id}` : null,
     });
   }),
 );
 
 // ── One chat ────────────────────────────────────────────────────────────────────────────────────
-const idParam = z.string().regex(/^\d{6,30}$/, "Unknown chat");
+const idParam = z.string().regex(/^(\d{6,30}|dt-\d{8,15})$/, "Unknown chat");
 
 async function loadChat(id: string) {
   const [c] = await db.select().from(waConversations).where(eq(waConversations.id, id)).limit(1);
@@ -164,6 +203,7 @@ async function loadChat(id: string) {
 
 async function chatPayload(id: string, note?: string) {
   const c = await loadChat(id);
+  const channel = channelOf(c.channel);
   // The newest 1,000 messages (far more than any real chat so far), oldest first.
   const messages = (
     await db
@@ -177,16 +217,25 @@ async function chatPayload(id: string, note?: string) {
         file: waMessages.file,
         delivered: sql<boolean>`${waMessages.waMessageId} is not null`,
         isRead: waMessages.isRead,
+        delivery: waMessages.delivery,
+        errorCode: waMessages.errorCode,
         typedBy: waMessages.sentByName,
       })
       .from(waMessages)
       .where(eq(waMessages.conversationId, id))
       .orderBy(desc(waMessages.timeMs))
       .limit(1000)
-  ).reverse();
+  )
+    .reverse()
+    // A file's own address stays on the server: the page asks for it through /files/:messageId.
+    .map((m) => ({ ...m, file: m.file ? { ...m.file, url: undefined } : null }));
+  const blocker = await loadContactBlocker().catch(() => null);
   return {
     conversation: {
       id: c.id,
+      channel,
+      number: NUMBERS[channel].number(),
+      service: NUMBERS[channel].service,
       name: c.visitorName,
       phone: c.phone,
       email: c.email,
@@ -200,6 +249,9 @@ async function chatPayload(id: string, note?: string) {
       waiting: c.waitingCount,
       assignedTo: c.assignedTo,
       canReplyUntil: canReplyUntil(c.lastVisitorAt),
+      // DoubleTick: outside the 24-hour window an approved template can still be sent.
+      canSendTemplate: channel === "doubletick" && doubletickConfigured(),
+      suppressed: Boolean(blocker?.blocksWhatsApp(c.email, c.phone)),
       refreshedAt: c.messagesSyncedAt,
     },
     messages,
@@ -213,13 +265,13 @@ whatsappRouter.get(
     const id = idParam.parse(req.params.id);
     const c = await loadChat(id);
     let note: string | undefined;
-    // Opening (or watching) a chat: fetch anything new from SalesIQ first, at most every 15 s.
+    // Opening (or watching) a chat: fetch anything new first, at most every 15 s.
     if (req.query.refresh === "1" && (!c.messagesSyncedAt || Date.now() - c.messagesSyncedAt.getTime() > 15_000)) {
       try {
         await Promise.race([refreshConversation(id), new Promise((r) => setTimeout(r, 8_000))]);
       } catch (err) {
-        note = "Couldn't reach SalesIQ just now — showing the last saved messages.";
-        console.error(`[whatsapp] refresh of chat ${id} failed:`, err instanceof Error ? err.message : err);
+        note = `Couldn't reach ${NUMBERS[channelOf(c.channel)].service} just now — showing the last saved messages.`;
+        console.error(`[whatsapp] refresh of chat ${id} failed:`, errorMessage(err));
       }
     }
     res.json(await chatPayload(id, note));
@@ -236,6 +288,11 @@ const replyLimiter = rateLimit({
   message: { error: "Too many replies in a minute — wait a moment." },
 });
 
+async function myName(userId: string, fallback: string) {
+  const [me] = await db.select({ name: users.name }).from(users).where(eq(users.id, userId)).limit(1);
+  return me?.name ?? fallback;
+}
+
 whatsappRouter.post(
   "/conversations/:id/reply",
   replyLimiter,
@@ -244,29 +301,38 @@ whatsappRouter.post(
     const { text } = z
       .object({ text: z.string().trim().min(1, "Type a message first").max(MAX_TEXT, `At most ${MAX_TEXT} characters`) })
       .parse(req.body);
+    const before = await loadChat(id);
+    const service = NUMBERS[channelOf(before.channel)].service;
     // Latest state first, so the 24-hour check uses the customer's real last message.
     try {
       await refreshConversation(id);
     } catch (err) {
-      throw new HttpError(502, `Couldn't reach SalesIQ: ${err instanceof Error ? err.message : err}`);
+      throw new HttpError(502, `Couldn't reach ${service}: ${errorMessage(err)}`);
     }
     const c = await loadChat(id);
     if (!canReplyUntil(c.lastVisitorAt)) {
       throw new HttpError(409, "WhatsApp only allows a reply within 24 hours of the customer's last message.");
     }
-    const [me] = await db.select({ name: users.name }).from(users).where(eq(users.id, req.user!.id)).limit(1);
-    const userName = me?.name ?? req.user!.name;
+    const userName = await myName(req.user!.id, req.user!.name);
+    let messageId: string | null = null;
     try {
-      // Without joining, a reply to a chat that is another agent's stays inside SalesIQ.
-      await joinConversation(id);
-      await sendOperatorMessage(id, text);
+      if (channelOf(c.channel) === "doubletick") {
+        // Through DoubleTick, from the DoubleTick number — the number this chat is on.
+        const to = digitsOf(c.phone);
+        if (to.length < 8) throw new Error("This chat has no customer number");
+        messageId = `dt-${await sendText(to, text)}`;
+      } else {
+        // Without joining, a reply to a chat that is another agent's stays inside SalesIQ.
+        await joinConversation(id);
+        await sendOperatorMessage(id, text);
+      }
     } catch (err) {
-      const msg = err instanceof SalesiqError ? err.message : err instanceof Error ? err.message : String(err);
+      const msg = errorMessage(err);
       await db.insert(waSends).values({ conversationId: id, text, userId: req.user!.id, userName, status: "FAILED", error: msg.slice(0, 500) });
-      throw new HttpError(502, `SalesIQ didn't take the reply: ${msg}`);
+      throw new HttpError(502, `${service} didn't take the reply: ${msg}`);
     }
-    await db.insert(waSends).values({ conversationId: id, text, userId: req.user!.id, userName, status: "SENT" });
-    // Pick the new message up (and who typed it); SalesIQ usually has it within a second or two.
+    await db.insert(waSends).values({ conversationId: id, text, userId: req.user!.id, userName, status: "SENT", messageId });
+    // Pick the new message up (and who typed it); it is usually there within a second or two.
     await new Promise((r) => setTimeout(r, 1500));
     await fetchMessages(id).catch(() => undefined);
     res.json(await chatPayload(id));
@@ -288,8 +354,148 @@ whatsappRouter.post(
   }),
 );
 
-// ── Attachments (images, files the customer sent) ───────────────────────────────────────────────
-const SAFE_INLINE = /^(image\/(png|jpe?g|gif|webp)|application\/pdf|audio\/(ogg|mpeg|mp4|aac)|video\/mp4)$/i;
+// ── Templates (DoubleTick number): start a chat, or write after the 24-hour window ─────────────
+whatsappRouter.get(
+  "/templates",
+  asyncHandler(async (_req, res) => {
+    if (!doubletickConfigured()) {
+      res.json({ templates: [], number: NUMBERS.doubletick.number() });
+      return;
+    }
+    try {
+      res.json({ templates: await sendableTemplates(), number: NUMBERS.doubletick.number() });
+    } catch (err) {
+      throw new HttpError(502, `Couldn't load the templates from DoubleTick: ${errorMessage(err)}`);
+    }
+  }),
+);
+
+/** Indian mobile without a country code gets +91; anything else must be in international form. */
+function customerDigits(raw: string): string {
+  let d = digitsOf(raw);
+  if (d.length === 10) d = `91${d}`;
+  if (d.length === 12 && d.startsWith("0")) d = d.slice(1);
+  if (d.length < 11 || d.length > 15) throw new HttpError(400, "Enter a full mobile number, e.g. 98765 43210 or +44 7700 900123");
+  if (d === digitsOf(env.DOUBLETICK_WABA_NUMBER) || d === digitsOf(env.SALESIQ_WHATSAPP_NUMBER)) throw new HttpError(400, "That is one of our own business numbers");
+  return d;
+}
+
+// WhatsApp rejects template values with new lines, tabs or more than 4 spaces in a row.
+const templateValue = z
+  .string()
+  .transform((v) => v.replace(/[\r\n\t]+/g, " ").replace(/ {4,}/g, "   ").trim())
+  .pipe(z.string().min(1, "Fill in every value").max(300, "A value can be at most 300 characters"));
+
+const templateBody = z.object({ template: z.string().trim().min(1).max(200), values: z.array(templateValue).max(20) });
+
+// Each person: at most 10 templates a minute and 100 a day (these go to customers who didn't write first).
+const templateMinute = rateLimit({
+  windowMs: 60_000,
+  limit: 10,
+  keyGenerator: (req) => req.user?.id ?? "anon",
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many templates in a minute — wait a moment." },
+});
+const templateDay = rateLimit({
+  windowMs: 24 * 3600_000,
+  limit: 100,
+  keyGenerator: (req) => req.user?.id ?? "anon",
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "That's 100 templates today — the daily limit for one person." },
+});
+
+async function sendTemplateTo(customer: string, body: z.infer<typeof templateBody>, userId: string, userFallback: string): Promise<string> {
+  if (!doubletickConfigured()) throw new HttpError(503, "DoubleTick isn't connected on this server");
+  let templates: Template[];
+  try {
+    templates = await sendableTemplates();
+  } catch (err) {
+    throw new HttpError(502, `Couldn't load the templates from DoubleTick: ${errorMessage(err)}`);
+  }
+  const t = templates.find((x) => x.name === body.template);
+  if (!t) throw new HttpError(400, "That template isn't an approved utility template on the DoubleTick number");
+  if (body.values.length !== t.variables.length) throw new HttpError(400, `This template needs ${t.variables.length} value(s)`);
+  const blocker = await loadContactBlocker();
+  if (blocker.blocksWhatsApp(null, `+${customer}`)) {
+    throw new HttpError(409, "This number is on the suppression list (no WhatsApp), so nothing can be sent to it.");
+  }
+  const id = await ensureDtChat(customer);
+  const userName = await myName(userId, userFallback);
+  const preview = t.variables.reduce((txt, v, i) => txt.replaceAll(`{{${v}}}`, body.values[i]!), t.text);
+  let remote: string;
+  try {
+    remote = await sendTemplate(customer, t, body.values);
+  } catch (err) {
+    const msg = errorMessage(err);
+    await db.insert(waSends).values({ conversationId: id, text: preview, kind: "template", templateName: t.name, userId, userName, status: "FAILED", error: msg.slice(0, 500) });
+    throw new HttpError(502, `DoubleTick didn't take the template: ${msg}`);
+  }
+  await db.insert(waSends).values({ conversationId: id, text: preview, kind: "template", templateName: t.name, userId, userName, status: "SENT", messageId: `dt-${remote}` });
+  await new Promise((r) => setTimeout(r, 1500));
+  await fetchMessages(id).catch(() => undefined);
+  return id;
+}
+
+/** "New chat": an approved template to any number, from the DoubleTick number. */
+whatsappRouter.post(
+  "/new-chat",
+  templateMinute,
+  templateDay,
+  asyncHandler(async (req, res) => {
+    const body = templateBody.extend({ phone: z.string().trim().min(8).max(25) }).parse(req.body);
+    const id = await sendTemplateTo(customerDigits(body.phone), body, req.user!.id, req.user!.name);
+    res.json(await chatPayload(id));
+  }),
+);
+
+/** A template inside an existing DoubleTick chat (e.g. after the 24-hour window has closed). */
+whatsappRouter.post(
+  "/conversations/:id/template",
+  templateMinute,
+  templateDay,
+  asyncHandler(async (req, res) => {
+    const id = idParam.parse(req.params.id);
+    if (!isDtId(id)) throw new HttpError(400, "Templates can only be sent on the DoubleTick number");
+    const c = await loadChat(id);
+    const body = templateBody.parse(req.body);
+    const customer = digitsOf(c.phone);
+    if (dtId(customer) !== id) throw new HttpError(400, "This chat has no customer number");
+    await sendTemplateTo(customer, body, req.user!.id, req.user!.name);
+    res.json(await chatPayload(id));
+  }),
+);
+
+/** Before "New chat": the chats this number already has, on either business number. */
+whatsappRouter.get(
+  "/lookup",
+  asyncHandler(async (req, res) => {
+    const d = customerDigits(z.string().trim().max(25).parse(req.query.phone ?? ""));
+    const rows = await db
+      .select({ id: waConversations.id, channel: waConversations.channel, name: waConversations.visitorName, lastMessageAt: waConversations.lastMessageAt })
+      .from(waConversations)
+      .where(sql`regexp_replace(coalesce(${waConversations.phone}, ''), '\\D', '', 'g') = ${d}`)
+      .orderBy(desc(waConversations.lastMessageAt))
+      .limit(10);
+    const blocker = await loadContactBlocker().catch(() => null);
+    res.json({ phone: `+${d}`, chats: rows, suppressed: Boolean(blocker?.blocksWhatsApp(null, `+${d}`)) });
+  }),
+);
+
+// ── Attachments (photos, voice notes, videos, files the customer sent) ───────────────────────────
+// Nothing is stored: each file is fetched from SalesIQ / DoubleTick when it's opened, and passed on.
+const SAFE_INLINE = /^(image\/(png|jpe?g|gif|webp)|application\/pdf|audio\/(ogg|mpeg|mp4|aac|amr|webm)(;.*)?|video\/(mp4|3gpp|webm|quicktime))$/i;
+
+async function pipe(r: globalThis.Response, res: ExpressResponse) {
+  const reader = r.body!.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!res.write(value)) await new Promise((ok) => res.once("drain", ok));
+  }
+  res.end();
+}
 
 whatsappRouter.get(
   "/conversations/:id/files/:messageId",
@@ -302,27 +508,31 @@ whatsappRouter.get(
       .from(waMessages)
       .where(and(eq(waMessages.id, messageId), eq(waMessages.conversationId, id), eq(waMessages.kind, "file")))
       .limit(1);
-    const attachmentId = (m?.file as { attachmentId?: string } | null)?.attachmentId;
-    if (!attachmentId || !/^\d{1,30}$/.test(attachmentId)) throw new HttpError(404, "File not found");
-    const r = await fetchAttachment(id, attachmentId);
-    if (!r.ok || !r.body) throw new HttpError(502, "SalesIQ didn't return the file");
-    const type = String((m!.file as { type?: string }).type ?? "");
-    const name = String((m!.file as { name?: string }).name ?? "file").replace(/[^\w.\- ]+/g, "_").slice(0, 120);
+    const f = (m?.file ?? null) as { attachmentId?: string; url?: string; type?: string; name?: string } | null;
+    if (!f) throw new HttpError(404, "File not found");
+    let r: globalThis.Response;
+    if (isDtId(id)) {
+      if (!isDoubletickFileUrl(f.url)) throw new HttpError(404, "File not found");
+      const range = typeof req.headers.range === "string" && /^bytes=\d*-\d*$/.test(req.headers.range) ? req.headers.range : undefined;
+      r = await fetchFile(f.url!, range);
+    } else {
+      if (!f.attachmentId || !/^\d{1,30}$/.test(f.attachmentId)) throw new HttpError(404, "File not found");
+      r = await fetchAttachment(id, f.attachmentId);
+    }
+    if (!(r.ok || r.status === 206) || !r.body) throw new HttpError(502, "The file is no longer available");
+    const type = String(f.type ?? "");
+    const name = String(f.name ?? "file").replace(/[^\w.\- ]+/g, "_").slice(0, 120);
     const inline = SAFE_INLINE.test(type);
+    res.status(r.status === 206 ? 206 : 200);
     res.setHeader("Content-Type", inline ? type : "application/octet-stream");
     res.setHeader("Content-Disposition", `${inline ? "inline" : "attachment"}; filename="${name}"`);
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self'; media-src 'self'");
     res.setHeader("Cache-Control", "private, max-age=3600");
-    const len = r.headers.get("content-length");
-    if (len) res.setHeader("Content-Length", len);
-    const reader = r.body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!res.write(value)) await new Promise((ok) => res.once("drain", ok));
+    for (const h of ["content-length", "content-range", "accept-ranges"]) {
+      const v = r.headers.get(h);
+      if (v) res.setHeader(h, v);
     }
-    res.end();
+    await pipe(r, res);
   }),
 );
-

@@ -1,17 +1,34 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { NavBar } from "@/components/NavBar";
-import { Banner, Button, EmptyState } from "@/components/ui";
 import { api, ApiError } from "@/lib/apiClient";
+import { IconArrowDown, IconBack, IconChat, IconClock, IconCopy, IconInfo, IconPlus, IconSearch, IconSend, IconShield, IconTemplate } from "@/components/whatsapp/icons";
+import {
+  Avatar,
+  Bubble,
+  dayKey,
+  dayLabel,
+  duration,
+  fullWhen,
+  GroupChip,
+  Lightbox,
+  NumberTag,
+  prettyPhone,
+  shortWhen,
+  SystemLine,
+  windowLeft,
+  type Channel,
+  type Message,
+} from "@/components/whatsapp/parts";
+import { TemplateDialog } from "@/components/whatsapp/TemplateDialog";
 
 /**
- * WhatsApp: the chats of our WhatsApp business number from Zoho SalesIQ, with replies from here.
+ * WhatsApp: the chats of our two WhatsApp business numbers — one in Zoho SalesIQ, one in DoubleTick —
+ * in one inbox, with replies from here. A reply always goes out from the number the chat is on.
  * Private to two people — the server (apps/api/src/config/whatsappAccess.ts) answers 404 to anyone
  * else, so nothing on this page is protected by the page itself.
  */
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 
 type Group = "all" | "new" | "unanswered" | "pending" | "resolved";
 const GROUPS: { key: Group; label: string; hint: string }[] = [
@@ -21,15 +38,17 @@ const GROUPS: { key: Group; label: string; hint: string }[] = [
   { key: "pending", label: "Pending", hint: "We replied last; waiting for the customer" },
   { key: "resolved", label: "Resolved", hint: "Closed after an agent replied" },
 ];
-const GROUP_CHIP: Record<string, string> = {
-  new: "bg-terra-500 text-on-terra",
-  unanswered: "bg-gold-500 text-ink-950",
-  pending: "bg-accent-100 text-accent-700",
-  resolved: "bg-ink-100 text-ink-600",
-};
+type NumberFilter = "" | Channel;
 
+interface NumberInfo {
+  channel: Channel;
+  number: string;
+  service: string;
+  configured: boolean;
+}
 interface Status {
   configured: boolean;
+  numbers?: NumberInfo[];
   lastRefresh: { at: string; ok: boolean; note: string } | null;
   team: { id: string; name: string }[];
   me: string;
@@ -37,6 +56,8 @@ interface Status {
 }
 interface Row {
   id: string;
+  channel: Channel;
+  number: string;
   name: string | null;
   phone: string | null;
   stateKey: string | null;
@@ -56,21 +77,12 @@ interface ListResponse {
   conversations: Row[];
   next: string | null;
 }
-interface Message {
-  id: string;
-  at: string;
-  from: "visitor" | "operator" | "bot" | "system";
-  name: string | null;
-  kind: "text" | "file" | "info" | "other";
-  text: string | null;
-  file: { name?: string; type?: string; size?: number; width?: number; height?: number } | null;
-  delivered: boolean;
-  isRead: boolean | null;
-  typedBy: string | null;
-}
 interface Chat {
   conversation: {
     id: string;
+    channel: Channel;
+    number: string;
+    service: string;
     name: string | null;
     phone: string | null;
     email: string | null;
@@ -84,62 +96,22 @@ interface Chat {
     waiting: number;
     assignedTo: string | null;
     canReplyUntil: string | null;
+    canSendTemplate: boolean;
+    suppressed: boolean;
     refreshedAt: string | null;
   };
   messages: Message[];
   note: string | null;
 }
 
-// ── Formatting (India time) ─────────────────────────────────────────────────────────────────────
-const TZ = "Asia/Kolkata";
-const dayKey = (d: Date) => d.toLocaleDateString("en-CA", { timeZone: TZ });
-function shortWhen(iso: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  const today = dayKey(new Date());
-  const yesterday = dayKey(new Date(Date.now() - 86_400_000));
-  if (dayKey(d) === today) return d.toLocaleTimeString("en-IN", { timeZone: TZ, hour: "numeric", minute: "2-digit" });
-  if (dayKey(d) === yesterday) return "Yesterday";
-  return d.toLocaleDateString("en-IN", { timeZone: TZ, day: "numeric", month: "short" });
-}
-const timeOf = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { timeZone: TZ, hour: "numeric", minute: "2-digit" });
-function dayLabel(iso: string): string {
-  const d = new Date(iso);
-  if (dayKey(d) === dayKey(new Date())) return "Today";
-  if (dayKey(d) === dayKey(new Date(Date.now() - 86_400_000))) return "Yesterday";
-  return d.toLocaleDateString("en-IN", { timeZone: TZ, weekday: "short", day: "numeric", month: "short", year: "numeric" });
-}
-function duration(sec: number | null): string {
-  if (sec === null || sec === undefined) return "—";
-  if (sec < 60) return `${sec}s`;
-  if (sec < 3600) return `${Math.round(sec / 60)} min`;
-  if (sec < 86_400) return `${Math.floor(sec / 3600)} h ${Math.round((sec % 3600) / 60)} min`;
-  return `${Math.round(sec / 86_400)} days`;
-}
-function windowLeft(until: string | null): string {
-  if (!until) return "";
-  const left = new Date(until).getTime() - Date.now();
-  if (left <= 0) return "";
-  const h = Math.floor(left / 3_600_000);
-  const m = Math.floor((left % 3_600_000) / 60_000);
-  return h ? `${h} h ${m} min` : `${m} min`;
-}
-const initials = (name: string | null | undefined) =>
-  (name ?? "?")
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((w) => w[0]!.toUpperCase())
-    .join("");
-
-function errorText(err: unknown): string {
-  return err instanceof ApiError || err instanceof Error ? err.message : "Something went wrong";
-}
+const CHAT_ID = /^(\d{6,30}|dt-\d{8,15})$/;
+const errorText = (err: unknown) => (err instanceof ApiError || err instanceof Error ? err.message : "Something went wrong");
 
 // ── Page ────────────────────────────────────────────────────────────────────────────────────────
 export default function WhatsappPage() {
   const [status, setStatus] = useState<Status | null>(null);
   const [group, setGroup] = useState<Group>("all");
+  const [number, setNumber] = useState<NumberFilter>("");
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [assigned, setAssigned] = useState("");
@@ -147,11 +119,12 @@ export default function WhatsappPage() {
   const [listError, setListError] = useState("");
   const [loadingMore, setLoadingMore] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
+  const [newChat, setNewChat] = useState(false);
 
   // Selected chat in the address (?c=…), so a reload or a shared link opens the same chat.
   useEffect(() => {
     const c = new URLSearchParams(window.location.search).get("c");
-    if (c && /^\d{6,30}$/.test(c)) setSelected(c);
+    if (c && CHAT_ID.test(c)) setSelected(c);
   }, []);
   const select = useCallback((id: string | null) => {
     setSelected(id);
@@ -184,17 +157,23 @@ export default function WhatsappPage() {
       const p = new URLSearchParams({ group, limit: "50" });
       if (query) p.set("q", query);
       if (assigned) p.set("assigned", assigned);
+      if (number) p.set("number", number);
       if (before) p.set("before", before);
       return `/api/whatsapp/conversations?${p}`;
     },
-    [group, query, assigned],
+    [group, query, assigned, number],
   );
 
   const loadList = useCallback(() => {
     api
       .get<ListResponse>(listPath())
       .then((d) => {
-        setList(d);
+        // Keep "Load older chats" pages already shown when the first page refreshes.
+        setList((cur) => {
+          if (!cur || cur.conversations.length <= d.conversations.length) return d;
+          const fresh = new Set(d.conversations.map((c) => c.id));
+          return { ...d, conversations: [...d.conversations, ...cur.conversations.slice(d.conversations.length).filter((c) => !fresh.has(c.id))], next: cur.next };
+        });
         setListError("");
       })
       .catch((err) => setListError(errorText(err)));
@@ -223,62 +202,88 @@ export default function WhatsappPage() {
   }
 
   const teamName = useMemo(() => new Map((status?.team ?? []).map((t) => [t.id, t.name])), [status]);
+  const numbers = status?.numbers ?? [];
+  const dtReady = numbers.some((n) => n.channel === "doubletick" && n.configured);
+  const missing = numbers.filter((n) => !n.configured);
 
   return (
-    <div>
+    <div className="flex h-screen flex-col overflow-hidden">
       <NavBar />
-      <main className="mx-auto max-w-[1440px] px-6 py-6">
-        <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="heading-display text-[2.15rem] leading-[1.1] text-ink-950">WhatsApp</h1>
-            <p className="mt-1 text-[14px] text-ink-600">Chats on our WhatsApp business number, from Zoho SalesIQ. Replies go out from the same number.</p>
-          </div>
-          {status && (
-            <div className="flex flex-wrap gap-2 text-[13px]">
-              <Stat label="Waiting for a reply" value={String(status.stats.waitingNow)} alert={status.stats.waitingNow > 0} />
-              <Stat label="Avg. first response (7 days)" value={duration(status.stats.avgFirstResponseSec7d)} />
-              <Stat label="Chats answered (7 days)" value={String(status.stats.answered7d)} />
+      <main className="mx-auto flex min-h-0 w-full max-w-[1600px] flex-1 flex-col px-5 pb-5 pt-4">
+        {/* Header */}
+        <div className="mb-4 flex flex-wrap items-end justify-between gap-4">
+          <div className="min-w-0">
+            <p className="section-label">Customer conversations</p>
+            <h1 className="heading-display mt-1 text-[2.1rem] leading-none text-ink-950">WhatsApp</h1>
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-[12.5px] text-ink-600">
+              {numbers.map((n) => (
+                <span key={n.channel} className="inline-flex items-center gap-1.5">
+                  <NumberTag channel={n.channel} number={n.number} long />
+                  {!n.configured && <span className="text-red-600">not connected</span>}
+                </span>
+              ))}
+              <span className="text-ink-500">· every reply goes out from the number the chat came in on</span>
             </div>
-          )}
+          </div>
+          <div className="flex flex-wrap items-stretch gap-2">
+            {status && (
+              <>
+                <Kpi value={String(status.stats.waitingNow)} label="Waiting for a reply" alert={status.stats.waitingNow > 0} />
+                <Kpi value={duration(status.stats.avgFirstResponseSec7d)} label="Avg. first response · 7 days" />
+                <Kpi value={String(status.stats.answered7d)} label="Chats answered · 7 days" />
+              </>
+            )}
+            {dtReady && (
+              <button type="button" onClick={() => setNewChat(true)} className="btn btn-primary btn-md self-stretch px-5">
+                <IconPlus size={16} /> New chat
+              </button>
+            )}
+          </div>
         </div>
 
-        {status && !status.configured && (
-          <Banner>SalesIQ isn&apos;t connected on this server yet (its keys are missing), so no chats can be shown.</Banner>
+        {status && !status.configured && <Notice>WhatsApp isn&apos;t connected on this server yet (its keys are missing), so no chats can be shown.</Notice>}
+        {status?.configured && missing.length > 0 && (
+          <Notice>
+            {missing.map((n) => `${prettyPhone(n.number)} (${n.service})`).join(" and ")} isn&apos;t connected on this server, so its chats can&apos;t be shown.
+          </Notice>
         )}
-        {status?.lastRefresh && !status.lastRefresh.ok && (
-          <Banner>The last refresh from SalesIQ didn&apos;t work ({status.lastRefresh.note}). It tries again every few minutes.</Banner>
-        )}
+        {status?.lastRefresh && !status.lastRefresh.ok && <Notice>The last refresh didn&apos;t fully work ({status.lastRefresh.note}). It tries again every few minutes.</Notice>}
 
-        <div className="grid gap-0 border border-accent-500/20 bg-surface lg:grid-cols-[400px_1fr]" style={{ height: "calc(100vh - 13.5rem)", minHeight: 520 }}>
+        <div className="flex min-h-0 flex-1 border border-accent-500/20 bg-surface shadow-subtle">
           {/* Inbox */}
-          <section className={`flex min-h-0 flex-col border-accent-500/20 lg:border-r ${selected ? "hidden lg:flex" : "flex"}`} aria-label="Chats">
-            <div className="space-y-2 border-b border-accent-500/20 p-3">
-              <div className="flex flex-wrap gap-1" role="tablist">
-                {GROUPS.map((g) => (
+          <section className={`min-h-0 w-full flex-col border-accent-500/15 lg:flex lg:w-[380px] lg:shrink-0 lg:border-r ${selected ? "hidden" : "flex"}`} aria-label="Chats">
+            <div className="space-y-3 border-b border-ink-100 px-4 pb-0 pt-4">
+              {/* Number switch */}
+              <div className="grid grid-cols-3 border border-ink-150 bg-cream-100/60 p-0.5" role="radiogroup" aria-label="Business number">
+                {(
+                  [
+                    ["", "Both numbers"],
+                    ["salesiq", numbers.find((n) => n.channel === "salesiq")?.number ?? "SalesIQ"],
+                    ["doubletick", numbers.find((n) => n.channel === "doubletick")?.number ?? "DoubleTick"],
+                  ] as [NumberFilter, string][]
+                ).map(([key, label]) => (
                   <button
-                    key={g.key}
-                    role="tab"
-                    aria-selected={group === g.key}
-                    title={g.hint}
-                    onClick={() => setGroup(g.key)}
-                    className={`border px-2 py-1 font-display text-[12px] transition-colors ${
-                      group === g.key ? "border-accent-500 bg-accent-500 text-on-accent" : "border-ink-200 text-ink-600 hover:border-accent-500 hover:text-accent-500"
+                    key={key || "both"}
+                    type="button"
+                    role="radio"
+                    aria-checked={number === key}
+                    onClick={() => setNumber(key)}
+                    className={`flex items-center justify-center gap-1.5 px-2 py-1.5 font-display text-[12px] transition-colors ${
+                      number === key ? "bg-surface text-ink-950 shadow-subtle" : "text-ink-500 hover:text-ink-900"
                     }`}
                   >
-                    {g.label}
-                    {list?.counts?.[g.key] !== undefined && <span className="ml-1 opacity-75">{list.counts[g.key]}</span>}
+                    {key && <span className={`h-1.5 w-1.5 rounded-full ${key === "doubletick" ? "bg-gold-500" : "bg-cobalt-500"}`} />}
+                    {key ? `···${label.replace(/\D/g, "").slice(-4)}` : label}
                   </button>
                 ))}
               </div>
+
               <div className="flex gap-2">
-                <input
-                  className="field-input"
-                  placeholder="Search name or number"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  aria-label="Search by name or number"
-                />
-                <select className="field-input w-36 shrink-0" value={assigned} onChange={(e) => setAssigned(e.target.value)} aria-label="Assigned to">
+                <label className="relative block flex-1">
+                  <IconSearch size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-400" />
+                  <input className="field-input pl-9" placeholder="Search name or number" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search by name or number" />
+                </label>
+                <select className="field-input w-[7.5rem] shrink-0" value={assigned} onChange={(e) => setAssigned(e.target.value)} aria-label="Assigned to">
                   <option value="">Everyone</option>
                   <option value="me">Mine</option>
                   <option value="none">Unassigned</option>
@@ -286,68 +291,63 @@ export default function WhatsappPage() {
                     .filter((t) => t.id !== status?.me)
                     .map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.name}
+                        {t.name.split(" ")[0]}
                       </option>
                     ))}
                 </select>
               </div>
+
+              <div className="-mx-4 flex gap-0 overflow-x-auto px-2" role="tablist">
+                {GROUPS.map((g) => (
+                  <button
+                    key={g.key}
+                    role="tab"
+                    aria-selected={group === g.key}
+                    title={g.hint}
+                    onClick={() => setGroup(g.key)}
+                    className={`relative shrink-0 px-2.5 pb-2.5 pt-1 font-display text-[12.5px] transition-colors ${group === g.key ? "text-ink-950" : "text-ink-500 hover:text-ink-900"}`}
+                  >
+                    {g.label}
+                    {list?.counts?.[g.key] !== undefined && (
+                      <span className={`ml-1.5 px-1.5 py-px text-[10.5px] ${group === g.key ? "bg-block text-on-block" : "bg-ink-50 text-ink-500"}`}>{list.counts[g.key]}</span>
+                    )}
+                    {group === g.key && <span className="absolute inset-x-2 bottom-0 h-[2px] bg-terra-500" />}
+                  </button>
+                ))}
+              </div>
             </div>
+
             <div className="min-h-0 flex-1 overflow-y-auto" data-mx-noreveal="">
               {listError && <p className="p-4 text-sm text-red-600">{listError}</p>}
               {!list ? (
-                <EmptyState>Loading…</EmptyState>
+                <RowSkeletons />
               ) : list.conversations.length === 0 ? (
-                <EmptyState>{query ? "No chat matches that search." : "No chats here."}</EmptyState>
+                <div className="flex flex-col items-center px-6 py-16 text-center">
+                  <span className="flex h-12 w-12 items-center justify-center rounded-full bg-accent-100 text-accent-500">
+                    <IconChat size={22} />
+                  </span>
+                  <p className="mt-3 font-display text-[15px] text-ink-900">{query ? "No chat matches that search" : "Nothing here"}</p>
+                  <p className="mt-1 text-[12.5px] text-ink-500">{query ? "Try a name, or the last digits of the number." : "Chats in this view will appear here."}</p>
+                </div>
               ) : (
                 <ul>
                   {list.conversations.map((c) => (
-                    <li key={c.id}>
-                      <button
-                        onClick={() => select(c.id)}
-                        className={`flex w-full gap-3 border-b border-ink-100 px-3 py-3 text-left transition-colors ${
-                          selected === c.id ? "bg-accent-100" : "hover:bg-cream-100"
-                        }`}
-                      >
-                        <span className="flex h-9 w-9 shrink-0 items-center justify-center bg-block font-display text-[12px] text-on-block">{initials(c.name)}</span>
-                        <span className="min-w-0 flex-1">
-                          <span className="flex items-baseline justify-between gap-2">
-                            <span className="truncate font-medium text-ink-950">{c.name || c.phone || "Unknown"}</span>
-                            <span className="shrink-0 text-[11px] text-ink-500">{shortWhen(c.lastMessageAt)}</span>
-                          </span>
-                          <span className="mt-0.5 flex items-center justify-between gap-2">
-                            <span className="truncate text-[13px] text-ink-600">
-                              {c.lastMessageFrom === "operator" && <span className="text-ink-400">Us: </span>}
-                              {c.lastMessageText || "—"}
-                            </span>
-                            {c.waiting > 0 && c.group !== "resolved" && (
-                              <span className="shrink-0 bg-terra-500 px-1.5 text-[11px] font-semibold text-on-terra" title="Customer messages since our last reply">
-                                {c.waiting}
-                              </span>
-                            )}
-                          </span>
-                          <span className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-500">
-                            <span className={`px-1.5 py-px font-display text-[10px] uppercase tracking-[0.06em] ${GROUP_CHIP[c.group] ?? ""}`}>{c.group}</span>
-                            {c.phone && <span>{c.phone}</span>}
-                            {c.assignedTo && <span>· {teamName.get(c.assignedTo) ?? "Assigned"}</span>}
-                          </span>
-                        </span>
-                      </button>
-                    </li>
+                    <InboxRow key={c.id} c={c} active={selected === c.id} assignee={c.assignedTo ? teamName.get(c.assignedTo) ?? "Assigned" : null} onClick={() => select(c.id)} />
                   ))}
                 </ul>
               )}
               {list?.next && (
                 <div className="p-3 text-center">
-                  <Button onClick={loadMore} busy={loadingMore}>
-                    Load older chats
-                  </Button>
+                  <button type="button" onClick={() => void loadMore()} disabled={loadingMore} className="btn btn-ghost btn-sm">
+                    {loadingMore ? "Loading…" : "Load older chats"}
+                  </button>
                 </div>
               )}
             </div>
           </section>
 
           {/* Chat */}
-          <section className={`min-h-0 flex-col ${selected ? "flex" : "hidden lg:flex"}`} aria-label="Chat">
+          <section className={`relative min-h-0 min-w-0 flex-1 flex-col ${selected ? "flex" : "hidden lg:flex"}`} aria-label="Chat">
             {selected ? (
               <ChatView
                 key={selected}
@@ -360,21 +360,110 @@ export default function WhatsappPage() {
                 }}
               />
             ) : (
-              <div className="flex flex-1 items-center justify-center p-8 text-center text-sm text-ink-500">Pick a chat on the left to read it and reply.</div>
+              <div className="wa-wall flex flex-1 flex-col items-center justify-center p-8 text-center">
+                <span className="flex h-16 w-16 items-center justify-center rounded-full bg-surface text-accent-500 shadow-subtle">
+                  <IconChat size={28} />
+                </span>
+                <p className="mt-4 font-display text-[18px] text-ink-950">Pick a chat to read it and reply</p>
+                <p className="mt-1 max-w-sm text-[13px] text-ink-600">Both business numbers are in this one inbox; a reply always goes out from the chat&apos;s own number.</p>
+                {dtReady && (
+                  <button type="button" onClick={() => setNewChat(true)} className="btn btn-secondary btn-sm mt-5">
+                    <IconPlus size={14} /> Start a new chat
+                  </button>
+                )}
+              </div>
             )}
           </section>
         </div>
       </main>
+
+      {newChat && (
+        <TemplateDialog
+          onClose={() => setNewChat(false)}
+          onOpenChat={(id) => {
+            setNewChat(false);
+            select(id);
+          }}
+          onSent={(id) => {
+            setNewChat(false);
+            select(id);
+            loadList();
+          }}
+        />
+      )}
     </div>
   );
 }
 
-function Stat({ label, value, alert }: { label: string; value: string; alert?: boolean }) {
+function Kpi({ value, label, alert }: { value: string; label: string; alert?: boolean }) {
   return (
-    <div className={`px-4 py-2 ${alert ? "bg-terra-500 text-on-terra" : "bg-block text-on-block"}`}>
-      <p className="font-display text-[1.25rem] leading-none">{value}</p>
-      <p className="mt-1 text-[11.5px] opacity-90">{label}</p>
+    <div className={`min-w-[8.5rem] px-4 py-2.5 ${alert ? "bg-terra-500 text-on-terra" : "bg-block text-on-block"}`}>
+      <p className="font-display text-[1.35rem] leading-none tracking-[-0.02em]">{value}</p>
+      <p className="mt-1.5 text-[11.5px] opacity-90">{label}</p>
     </div>
+  );
+}
+
+function Notice({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="mb-3 flex items-start gap-2 border-l-4 border-red-600 bg-red-50 px-4 py-2.5 text-[13px] text-red-700">
+      <IconInfo size={15} className="mt-0.5 shrink-0" />
+      <span>{children}</span>
+    </div>
+  );
+}
+
+function RowSkeletons() {
+  return (
+    <ul aria-hidden="true">
+      {Array.from({ length: 7 }, (_, i) => (
+        <li key={i} className="flex gap-3 border-b border-ink-100 px-4 py-3.5">
+          <span className="h-10 w-10 shrink-0 animate-pulse rounded-full bg-ink-100" />
+          <span className="flex-1 space-y-2 pt-1">
+            <span className="block h-3 w-2/5 animate-pulse bg-ink-100" />
+            <span className="block h-3 w-4/5 animate-pulse bg-ink-50" />
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function InboxRow({ c, active, assignee, onClick }: { c: Row; active: boolean; assignee: string | null; onClick: () => void }) {
+  const waiting = c.waiting > 0 && c.group !== "resolved";
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={onClick}
+        className={`relative flex w-full gap-3 border-b border-ink-100 px-4 py-3 text-left transition-colors ${active ? "bg-accent-100/70" : "hover:bg-cream-100/70"}`}
+      >
+        {active && <span className="absolute inset-y-0 left-0 w-[3px] bg-accent-500" />}
+        <Avatar name={c.name} phone={c.phone} channel={c.channel} />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-baseline justify-between gap-2">
+            <span className={`truncate text-[14px] ${waiting ? "font-semibold text-ink-950" : "font-medium text-ink-900"}`}>{c.name || prettyPhone(c.phone) || "Unknown"}</span>
+            <span className={`shrink-0 text-[11px] ${waiting ? "font-semibold text-terra-500" : "text-ink-500"}`}>{shortWhen(c.lastMessageAt)}</span>
+          </span>
+          <span className="mt-0.5 flex items-center justify-between gap-2">
+            <span className={`truncate text-[13px] ${waiting ? "text-ink-800" : "text-ink-500"}`}>
+              {c.lastMessageFrom === "operator" && <span className="text-ink-400">You: </span>}
+              {c.lastMessageText || "—"}
+            </span>
+            {waiting && (
+              <span className="flex h-5 min-w-[1.25rem] shrink-0 items-center justify-center rounded-full bg-terra-500 px-1.5 text-[11px] font-semibold text-on-terra" title="Customer messages since our last reply">
+                {c.waiting}
+              </span>
+            )}
+          </span>
+          <span className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-500">
+            <GroupChip group={c.group} />
+            <NumberTag channel={c.channel} number={c.number} />
+            {assignee && <span className="truncate">· {assignee.split(" ")[0]}</span>}
+          </span>
+        </span>
+      </button>
+    </li>
   );
 }
 
@@ -385,14 +474,19 @@ function ChatView({ id, team, onBack, onChanged }: { id: string; team: { id: str
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
+  const [showDetails, setShowDetails] = useState(false);
+  const [templateOpen, setTemplateOpen] = useState(false);
+  const [image, setImage] = useState<{ src: string; name: string } | null>(null);
+  const [newBelow, setNewBelow] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
   const atBottom = useRef(true);
   const lastCount = useRef(0);
 
   const load = useCallback(
     (refresh: boolean) =>
       api
-        .get<Chat>(`/api/whatsapp/conversations/${id}${refresh ? "?refresh=1" : ""}`)
+        .get<Chat>(`/api/whatsapp/conversations/${encodeURIComponent(id)}${refresh ? "?refresh=1" : ""}`)
         .then((d) => {
           setChat(d);
           setError("");
@@ -401,24 +495,34 @@ function ChatView({ id, team, onBack, onChanged }: { id: string; team: { id: str
     [id],
   );
   useEffect(() => {
-    // Saved messages at once, then anything new from SalesIQ (that can take a few seconds).
+    // Saved messages at once, then anything new from SalesIQ / DoubleTick (that can take a few seconds).
     void load(false).then(() => load(true));
-    // While the chat is open: pick up new messages (the server asks SalesIQ at most every 15 s).
+    // While the chat is open: pick up new messages (the server asks at most every 15 s).
     const t = setInterval(() => document.visibilityState === "visible" && void load(true), 10_000);
     return () => clearInterval(t);
   }, [load]);
 
   // Stay at the newest message when new ones arrive, unless the person scrolled up to read.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = scroller.current;
     const n = chat?.messages.length ?? 0;
-    if (el && n !== lastCount.current && (atBottom.current || lastCount.current === 0)) el.scrollTop = el.scrollHeight;
+    if (el && n !== lastCount.current) {
+      if (atBottom.current || lastCount.current === 0) el.scrollTop = el.scrollHeight;
+      else if (n > lastCount.current) setNewBelow(true);
+    }
     lastCount.current = n;
   }, [chat]);
 
+  // The reply box grows with its text (up to about 7 lines).
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  }, [text]);
+
   const c = chat?.conversation;
-  const until = c?.canReplyUntil ?? null;
-  const left = windowLeft(until);
+  const window24 = windowLeft(c?.canReplyUntil ?? null);
 
   async function send() {
     const body = text.trim();
@@ -426,7 +530,7 @@ function ChatView({ id, team, onBack, onChanged }: { id: string; team: { id: str
     setSending(true);
     setSendError("");
     try {
-      const d = await api.post<Chat>(`/api/whatsapp/conversations/${id}/reply`, { text: body });
+      const d = await api.post<Chat>(`/api/whatsapp/conversations/${encodeURIComponent(id)}/reply`, { text: body });
       setChat(d);
       setText("");
       atBottom.current = true;
@@ -447,7 +551,7 @@ function ChatView({ id, team, onBack, onChanged }: { id: string; team: { id: str
 
   async function assign(userId: string) {
     try {
-      await api.post(`/api/whatsapp/conversations/${id}/assign`, { userId: userId || null });
+      await api.post(`/api/whatsapp/conversations/${encodeURIComponent(id)}/assign`, { userId: userId || null });
       await load(false);
       onChanged();
     } catch (err) {
@@ -455,151 +559,277 @@ function ChatView({ id, team, onBack, onChanged }: { id: string; team: { id: str
     }
   }
 
+  function jumpDown() {
+    const el = scroller.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    setNewBelow(false);
+  }
+
   const visible = (chat?.messages ?? []).filter((m) => m.kind !== "info" || m.text);
+  const channel: Channel = c?.channel ?? (id.startsWith("dt-") ? "doubletick" : "salesiq");
 
   return (
-    <>
-      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-accent-500/20 px-4 py-3">
-        <div className="flex min-w-0 items-start gap-3">
-          <button onClick={onBack} className="btn btn-ghost btn-sm lg:hidden" aria-label="Back to chats">
-            ←
-          </button>
-          <div className="min-w-0">
-            <p className="truncate font-display text-[17px] text-ink-950">{c?.name || c?.phone || "…"}</p>
-            <p className="mt-0.5 flex flex-wrap gap-x-3 text-[12.5px] text-ink-600">
-              {c?.phone && <span>{c.phone}</span>}
-              {c?.email && <span>{c.email}</span>}
-              {c?.statusLabel && <span>{c.statusLabel}</span>}
-              {c?.attender && <span>SalesIQ agent: {c.attender}</span>}
-              {c && <span>First response: {duration(c.firstResponseSec)}</span>}
-            </p>
-          </div>
-        </div>
-        {c && (
-          <label className="flex items-center gap-2 text-[12.5px] text-ink-600">
-            Assigned to
-            <select className="field-input w-36 py-1" value={c.assignedTo ?? ""} onChange={(e) => void assign(e.target.value)}>
-              <option value="">Nobody</option>
-              {team.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-      </header>
-
-      <div
-        ref={scroller}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-        }}
-        className="min-h-0 flex-1 overflow-y-auto bg-cream-50 px-4 py-4"
-        data-mx-noreveal=""
-      >
-        {error && <Banner>{error}</Banner>}
-        {chat?.note && <p className="mb-3 text-center text-[12px] text-ink-500">{chat.note}</p>}
-        {!chat ? (
-          <EmptyState>Loading…</EmptyState>
-        ) : visible.length === 0 ? (
-          <EmptyState>No messages in this chat yet.</EmptyState>
-        ) : (
-          visible.map((m, i) => {
-            const prev = visible[i - 1];
-            const newDay = !prev || dayKey(new Date(prev.at)) !== dayKey(new Date(m.at));
-            return (
-              <div key={m.id}>
-                {newDay && (
-                  <p className="my-3 text-center">
-                    <span className="bg-surface px-2 py-0.5 text-[11px] text-ink-500">{dayLabel(m.at)}</span>
-                  </p>
+    <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* Chat header */}
+        <header className="flex items-center justify-between gap-3 border-b border-ink-100 bg-surface px-4 py-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <button type="button" onClick={onBack} className="-ml-1 p-1 text-accent-500 lg:hidden" aria-label="Back to chats">
+              <IconBack size={20} />
+            </button>
+            <Avatar name={c?.name ?? null} phone={c?.phone ?? null} size={42} channel={channel} />
+            <div className="min-w-0">
+              <p className="truncate font-display text-[17px] leading-tight text-ink-950">{c ? c.name || prettyPhone(c.phone) || "Unknown" : "…"}</p>
+              <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink-600">
+                {c?.name && c.phone && <span>{prettyPhone(c.phone)}</span>}
+                {c && (
+                  <span className="inline-flex items-center gap-1">
+                    on <NumberTag channel={c.channel} number={c.number} long />
+                  </span>
                 )}
-                <Bubble chatId={id} m={m} />
+                {c?.suppressed && (
+                  <span className="inline-flex items-center gap-1 bg-red-50 px-1.5 text-red-700">
+                    <IconShield size={11} /> Suppression list
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {c?.statusLabel && (
+              <span className={`hidden px-2 py-0.5 font-display text-[11px] sm:inline ${c.stateKey === "end" ? "bg-ink-100 text-ink-600" : "bg-accent-100 text-accent-700"}`}>{c.statusLabel}</span>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowDetails((v) => !v)}
+              className={`p-2 transition-colors xl:hidden ${showDetails ? "bg-accent-100 text-accent-700" : "text-ink-500 hover:text-accent-500"}`}
+              aria-label="Contact details"
+              aria-pressed={showDetails}
+            >
+              <IconInfo size={18} />
+            </button>
+          </div>
+        </header>
+
+        {/* Messages */}
+        <div className="relative min-h-0 flex-1">
+          <div
+            ref={scroller}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+              if (atBottom.current) setNewBelow(false);
+            }}
+            className="wa-wall h-full overflow-y-auto px-4 pb-5 pt-2 sm:px-8"
+            data-mx-noreveal=""
+          >
+            {error && <p className="mx-auto mt-3 max-w-md bg-red-50 px-3 py-2 text-center text-[12.5px] text-red-700">{error}</p>}
+            {chat?.note && <p className="mt-3 text-center text-[12px] text-ink-500">{chat.note}</p>}
+            {!chat ? (
+              <div className="space-y-3 pt-6" aria-hidden="true">
+                {[52, 38, 64, 30].map((w, i) => (
+                  <div key={i} className={`flex ${i % 2 ? "justify-end" : ""}`}>
+                    <div className="h-12 animate-pulse bg-surface/80" style={{ width: `${w}%` }} />
+                  </div>
+                ))}
               </div>
-            );
-          })
-        )}
+            ) : visible.length === 0 ? (
+              <p className="pt-16 text-center text-[13px] text-ink-500">No messages in this chat yet.</p>
+            ) : (
+              visible.map((m, i) => {
+                const prev = visible[i - 1];
+                const newDay = !prev || dayKey(new Date(prev.at)) !== dayKey(new Date(m.at));
+                const side = (x: Message) => (x.from === "visitor" ? "them" : x.kind === "auto" ? "auto" : "us");
+                const first =
+                  newDay || !prev || prev.kind === "info" || prev.from === "system" || side(prev) !== side(m) || (prev.name ?? "") !== (m.name ?? "") || new Date(m.at).getTime() - new Date(prev.at).getTime() > 5 * 60_000;
+                return (
+                  <div key={m.id}>
+                    {newDay && (
+                      <div className="sticky top-2 z-[1] my-4 flex justify-center">
+                        <span className="bg-surface px-3 py-1 font-display text-[11px] text-ink-600 shadow-subtle">{dayLabel(m.at)}</span>
+                      </div>
+                    )}
+                    {m.kind === "info" || m.from === "system" ? (
+                      <SystemLine m={m} />
+                    ) : (
+                      <Bubble chatId={id} channel={channel} m={m} first={first} onImage={(src, name) => setImage({ src, name })} />
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+          {newBelow && (
+            <button type="button" onClick={jumpDown} className="absolute bottom-4 left-1/2 inline-flex -translate-x-1/2 items-center gap-1.5 bg-block px-3 py-1.5 font-display text-[12px] text-on-block shadow-lg">
+              <IconArrowDown size={14} /> New messages
+            </button>
+          )}
+        </div>
+
+        {/* Composer */}
+        <footer className="border-t border-ink-100 bg-surface px-4 pb-3 pt-2.5">
+          {sendError && <p className="mb-2 text-[12.5px] text-red-600">{sendError}</p>}
+          {c && !window24 ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-cream-100/70 px-4 py-3">
+              <p className="flex max-w-xl items-start gap-2 text-[13px] text-ink-700">
+                <IconClock size={16} className="mt-0.5 shrink-0 text-ink-500" />
+                <span>
+                  <span className="font-medium text-ink-900">Reply window closed.</span> WhatsApp allows free replies only within 24 hours of the customer&apos;s last message.
+                  {c.canSendTemplate ? " You can still send an approved template." : " It opens again when they write."}
+                </span>
+              </p>
+              {c.canSendTemplate && (
+                <button type="button" onClick={() => setTemplateOpen(true)} className="btn btn-primary btn-sm" disabled={c.suppressed}>
+                  <IconTemplate size={14} /> Send a template
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              {window24 && (
+                <div className="mb-2 flex items-center gap-2 text-[11.5px] text-ink-500">
+                  <span className="relative h-1 w-24 overflow-hidden bg-ink-100">
+                    <span className={`absolute inset-y-0 left-0 ${window24.share < 0.15 ? "bg-terra-500" : "bg-accent-500"}`} style={{ width: `${window24.share * 100}%` }} />
+                  </span>
+                  Reply window · {window24.label} left
+                  <span className="hidden sm:inline">· goes out from {c ? prettyPhone(c.number) : "the business number"}; the chat shows who typed it</span>
+                </div>
+              )}
+              <div className="flex items-end gap-2">
+                {c?.canSendTemplate && (
+                  <button type="button" onClick={() => setTemplateOpen(true)} className="p-2.5 text-ink-500 transition-colors hover:bg-accent-100 hover:text-accent-700" title="Send a template" aria-label="Send a template">
+                    <IconTemplate size={19} />
+                  </button>
+                )}
+                <div className="relative flex-1">
+                  <textarea
+                    ref={box}
+                    className="field-input block resize-none py-2.5 pr-14 leading-[1.45]"
+                    rows={1}
+                    placeholder="Write a reply…"
+                    value={text}
+                    maxLength={4000}
+                    onChange={(e) => setText(e.target.value)}
+                    onKeyDown={onKey}
+                    disabled={!c || sending}
+                    aria-label="Reply"
+                  />
+                  {text.length > 3500 && <span className="absolute bottom-2 right-3 text-[10.5px] text-ink-500">{4000 - text.length}</span>}
+                </div>
+                <button type="button" onClick={() => void send()} disabled={!text.trim() || sending} className="btn btn-primary btn-md h-[2.75rem] px-4" aria-label="Send">
+                  <IconSend size={16} />
+                  <span className="hidden sm:inline">{sending ? "Sending…" : "Send"}</span>
+                </button>
+              </div>
+              <p className="mt-1.5 text-[11px] text-ink-400">Enter to send · Shift + Enter for a new line</p>
+            </>
+          )}
+        </footer>
       </div>
 
-      <footer className="border-t border-accent-500/20 p-3">
-        {sendError && <p className="mb-2 text-[13px] text-red-600">{sendError}</p>}
-        {c && !until ? (
-          <p className="text-[13px] text-ink-600">
-            The reply box is closed: WhatsApp only allows a reply within 24 hours of the customer&apos;s last message. It opens again when they write.
-          </p>
-        ) : (
-          <div className="flex items-end gap-2">
-            <textarea
-              className="field-input max-h-40 min-h-[2.75rem] resize-y"
-              rows={2}
-              placeholder="Type a reply — Enter to send, Shift+Enter for a new line"
-              value={text}
-              maxLength={4000}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={onKey}
-              disabled={!c || sending}
-              aria-label="Reply"
-            />
-            <Button variant="primary" size="md" onClick={() => void send()} busy={sending} disabled={!text.trim()}>
-              Send
-            </Button>
-          </div>
-        )}
-        {left && <p className="mt-1.5 text-[11.5px] text-ink-500">Reply window open for {left} more. Replies go out from the business number; the chat shows who typed them.</p>}
-      </footer>
-    </>
+      {/* Details */}
+      {c && (
+        <aside
+          className={`min-h-0 w-[300px] shrink-0 flex-col overflow-y-auto border-l border-ink-100 bg-surface ${
+            showDetails ? "absolute inset-y-0 right-0 z-10 flex shadow-2xl xl:static xl:shadow-none" : "hidden xl:flex"
+          }`}
+          aria-label="Contact details"
+          data-mx-noreveal=""
+        >
+          <Details chat={chat!} team={team} onAssign={(v) => void assign(v)} />
+        </aside>
+      )}
+
+      {templateOpen && c && (
+        <TemplateDialog
+          chat={{ id: c.id, phone: c.phone, name: c.name }}
+          onClose={() => setTemplateOpen(false)}
+          onSent={() => {
+            setTemplateOpen(false);
+            atBottom.current = true;
+            void load(false);
+            onChanged();
+          }}
+        />
+      )}
+      {image && <Lightbox src={image.src} name={image.name} onClose={() => setImage(null)} />}
+    </div>
   );
 }
 
-function Bubble({ chatId, m }: { chatId: string; m: Message }) {
-  if (m.kind === "info" || m.from === "system") {
-    return (
-      <p className="my-2 text-center text-[11.5px] text-ink-500">
-        {m.text} · {timeOf(m.at)}
-      </p>
-    );
-  }
-  const ours = m.from === "operator" || m.from === "bot";
-  const fileUrl = `${API_URL}/api/whatsapp/conversations/${chatId}/files/${encodeURIComponent(m.id)}`;
-  const isImage = m.kind === "file" && /^image\//.test(m.file?.type ?? "");
+function Details({ chat, team, onAssign }: { chat: Chat; team: { id: string; name: string }[]; onAssign: (userId: string) => void }) {
+  const c = chat.conversation;
+  const [copied, setCopied] = useState(false);
+  const w = windowLeft(c.canReplyUntil);
+  const files = chat.messages.filter((m) => m.kind === "file").length;
   return (
-    <div className={`my-1.5 flex ${ours ? "justify-end" : "justify-start"}`}>
-      <div className={`max-w-[75%] px-3 py-2 text-[14px] leading-snug ${ours ? "bg-accent-100 text-ink-950" : "border border-ink-100 bg-surface text-ink-950"}`}>
-        {ours && (
-          <p className="mb-0.5 text-[11px] font-medium text-accent-700">
-            {m.from === "bot" ? "Bot" : m.name || "Agent"}
-            {m.typedBy && <span className="font-normal text-ink-500"> · typed by {m.typedBy} on the dashboard</span>}
+    <div className="flex flex-col">
+      <div className="flex flex-col items-center border-b border-ink-100 px-5 pb-5 pt-6 text-center">
+        <Avatar name={c.name} phone={c.phone} size={72} />
+        <p className="mt-3 font-display text-[17px] text-ink-950">{c.name || "No name on WhatsApp"}</p>
+        {c.phone && (
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard?.writeText(c.phone!).then(() => {
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1500);
+              });
+            }}
+            className="mt-1 inline-flex items-center gap-1.5 text-[13px] text-ink-600 hover:text-accent-500"
+            title="Copy number"
+          >
+            {prettyPhone(c.phone)} <IconCopy size={12} />
+            {copied && <span className="text-[11px] text-accent-500">copied</span>}
+          </button>
+        )}
+        {c.email && <p className="mt-0.5 break-all text-[12.5px] text-ink-500">{c.email}</p>}
+        {c.suppressed && (
+          <p className="mt-3 flex items-start gap-1.5 bg-red-50 px-3 py-2 text-left text-[12px] text-red-700">
+            <IconShield size={14} className="mt-0.5 shrink-0" /> On the suppression list (no WhatsApp): templates can&apos;t be sent to this number.
           </p>
         )}
-        {m.kind === "file" &&
-          (isImage ? (
-            <a href={fileUrl} target="_blank" rel="noopener noreferrer">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={fileUrl} alt={m.file?.name ?? "Image"} loading="lazy" className="mb-1 max-h-72 max-w-full object-contain" />
-            </a>
-          ) : (
-            <a href={fileUrl} className="underline" target="_blank" rel="noopener noreferrer">
-              📎 {m.file?.name || "File"}
-            </a>
-          ))}
-        {m.text && <p className="whitespace-pre-wrap break-words">{m.text}</p>}
-        <p className="mt-0.5 text-right text-[10.5px] text-ink-500">
-          {timeOf(m.at)}
-          {/* SalesIQ says whether WhatsApp has the message (its WhatsApp id), not whether the
-              customer read it — so one tick only. */}
-          {ours &&
-            (m.delivered ? (
-              <span title="Sent to WhatsApp"> ✓</span>
-            ) : !m.typedBy ? null : (
-              <span className="text-red-600" title="SalesIQ kept this message; it was not passed to WhatsApp">
-                {" "}
-                ! not sent to WhatsApp
-              </span>
+      </div>
+
+      <div className="space-y-4 px-5 py-5">
+        <label className="block">
+          <span className="section-label">Assigned to</span>
+          <select className="field-input mt-1.5" value={c.assignedTo ?? ""} onChange={(e) => onAssign(e.target.value)}>
+            <option value="">Nobody</option>
+            {team.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
             ))}
+          </select>
+        </label>
+
+        <dl className="space-y-3 text-[13px]">
+          <Fact label="Business number">
+            <NumberTag channel={c.channel} number={c.number} long />
+          </Fact>
+          <Fact label="Status">{c.statusLabel || "—"}</Fact>
+          <Fact label={`${c.service} agent`}>{c.attender || "—"}</Fact>
+          {c.department && <Fact label="Department">{c.department}</Fact>}
+          <Fact label="Reply window">{w ? `${w.label} left` : "Closed"}</Fact>
+          <Fact label="First response">{duration(c.firstResponseSec)}</Fact>
+          <Fact label="Customer's last message">{fullWhen(c.lastVisitorAt)}</Fact>
+          <Fact label="Chat started">{fullWhen(c.startedAt)}</Fact>
+          {files > 0 && <Fact label="Photos and files">{files}</Fact>}
+        </dl>
+        <p className="border-t border-ink-100 pt-3 text-[11px] leading-relaxed text-ink-400">
+          Photos, voice notes and videos aren&apos;t stored here: each opens straight from {c.service}. Updated {fullWhen(c.refreshedAt)}.
         </p>
       </div>
+    </div>
+  );
+}
+
+function Fact({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <dt className="shrink-0 text-ink-500">{label}</dt>
+      <dd className="min-w-0 text-right text-ink-900">{children}</dd>
     </div>
   );
 }
