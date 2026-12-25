@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { NavBar } from "@/components/NavBar";
 import { api, ApiError } from "@/lib/apiClient";
-import { IconArrowDown, IconBack, IconChat, IconClock, IconCopy, IconInfo, IconPlus, IconSearch, IconSend, IconShield, IconTemplate } from "@/components/whatsapp/icons";
+import { IconArrowDown, IconBack, IconChat, IconCheck, IconClock, IconCopy, IconInfo, IconPlus, IconSearch, IconSend, IconShield, IconTemplate } from "@/components/whatsapp/icons";
 import {
   Avatar,
   Bubble,
@@ -30,13 +30,12 @@ import { TemplateDialog } from "@/components/whatsapp/TemplateDialog";
  * else, so nothing on this page is protected by the page itself.
  */
 
-type Group = "all" | "new" | "unanswered" | "pending" | "resolved";
+type Group = "all" | "pending" | "replied" | "resolved";
 const GROUPS: { key: Group; label: string; hint: string }[] = [
   { key: "all", label: "All", hint: "Every chat" },
-  { key: "new", label: "New", hint: "Open, nobody has replied yet" },
-  { key: "unanswered", label: "Unanswered", hint: "The customer is waiting: they wrote last, or the chat closed with no reply on WhatsApp" },
-  { key: "pending", label: "Pending", hint: "We replied last; waiting for the customer" },
-  { key: "resolved", label: "Resolved", hint: "Closed after an agent replied" },
+  { key: "pending", label: "Pending", hint: "Our reply is pending: the customer wrote last (new chats, and closed chats the customer wrote to again)" },
+  { key: "replied", label: "Replied", hint: "We replied last; waiting for the customer" },
+  { key: "resolved", label: "Resolved", hint: "Closed: nothing more needed until the customer writes again" },
 ];
 type NumberFilter = "" | Channel;
 
@@ -70,6 +69,7 @@ interface Row {
   firstResponseSec: number | null;
   assignedTo: string | null;
   group: string;
+  neverReplied: boolean;
   canReplyUntil: string | null;
 }
 interface ListResponse {
@@ -97,6 +97,8 @@ interface Chat {
     assignedTo: string | null;
     canReplyUntil: string | null;
     canSendTemplate: boolean;
+    canClose: boolean;
+    closedHere: { at: string; by: string | null } | null;
     suppressed: boolean;
     refreshedAt: string | null;
   };
@@ -430,7 +432,7 @@ function RowSkeletons() {
 }
 
 function InboxRow({ c, active, assignee, onClick }: { c: Row; active: boolean; assignee: string | null; onClick: () => void }) {
-  const waiting = c.waiting > 0 && c.group !== "resolved";
+  const waiting = c.group === "pending";
   return (
     <li>
       <button
@@ -450,7 +452,7 @@ function InboxRow({ c, active, assignee, onClick }: { c: Row; active: boolean; a
               {c.lastMessageFrom === "operator" && <span className="text-ink-400">You: </span>}
               {c.lastMessageText || "—"}
             </span>
-            {waiting && (
+            {waiting && c.waiting > 0 && (
               <span className="flex h-5 min-w-[1.25rem] shrink-0 items-center justify-center rounded-full bg-terra-500 px-1.5 text-[11px] font-semibold text-on-terra" title="Customer messages since our last reply">
                 {c.waiting}
               </span>
@@ -458,6 +460,7 @@ function InboxRow({ c, active, assignee, onClick }: { c: Row; active: boolean; a
           </span>
           <span className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-500">
             <GroupChip group={c.group} />
+            {waiting && c.neverReplied && <GroupChip group="new" />}
             <NumberTag channel={c.channel} number={c.number} />
             {assignee && <span className="truncate">· {assignee.split(" ")[0]}</span>}
           </span>
@@ -478,6 +481,7 @@ function ChatView({ id, team, onBack, onChanged }: { id: string; team: { id: str
   const [templateOpen, setTemplateOpen] = useState(false);
   const [image, setImage] = useState<{ src: string; name: string } | null>(null);
   const [newBelow, setNewBelow] = useState(false);
+  const [closing, setClosing] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const atBottom = useRef(true);
@@ -549,6 +553,21 @@ function ChatView({ id, team, onBack, onChanged }: { id: string; team: { id: str
     }
   }
 
+  async function setClosed(close: boolean) {
+    if (closing) return;
+    setClosing(true);
+    setError("");
+    try {
+      const d = await api.post<Chat>(`/api/whatsapp/conversations/${encodeURIComponent(id)}/${close ? "close" : "reopen"}`, {});
+      setChat(d);
+      onChanged();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setClosing(false);
+    }
+  }
+
   async function assign(userId: string) {
     try {
       await api.post(`/api/whatsapp/conversations/${encodeURIComponent(id)}/assign`, { userId: userId || null });
@@ -598,6 +617,16 @@ function ChatView({ id, team, onBack, onChanged }: { id: string; team: { id: str
           <div className="flex shrink-0 items-center gap-2">
             {c?.statusLabel && (
               <span className={`hidden px-2 py-0.5 font-display text-[11px] sm:inline ${c.stateKey === "end" ? "bg-ink-100 text-ink-600" : "bg-accent-100 text-accent-700"}`}>{c.statusLabel}</span>
+            )}
+            {c?.canClose && (
+              <button type="button" onClick={() => void setClosed(true)} disabled={closing} className="btn btn-secondary btn-sm" title="Close on the dashboard only: the chat moves to Resolved, and comes back to Pending when the customer writes again">
+                <IconCheck size={14} /> {closing ? "Closing…" : "Close chat"}
+              </button>
+            )}
+            {c?.closedHere && (
+              <button type="button" onClick={() => void setClosed(false)} disabled={closing} className="btn btn-ghost btn-sm" title="Move this chat back to the open chats">
+                {closing ? "Reopening…" : "Reopen"}
+              </button>
             )}
             <button
               type="button"
@@ -668,6 +697,12 @@ function ChatView({ id, team, onBack, onChanged }: { id: string; team: { id: str
 
         {/* Composer */}
         <footer className="border-t border-ink-100 bg-surface px-4 pb-3 pt-2.5">
+          {c?.closedHere && (
+            <p className="mb-2 flex items-center gap-1.5 text-[12px] text-ink-600">
+              <IconCheck size={13} className="text-accent-500" />
+              Closed{c.closedHere.by ? ` by ${c.closedHere.by.split(" ")[0]}` : ""} · {fullWhen(c.closedHere.at)} — it reopens when the customer writes, or when you send a message.
+            </p>
+          )}
           {sendError && <p className="mb-2 text-[12.5px] text-red-600">{sendError}</p>}
           {c && !window24 ? (
             <div className="flex flex-wrap items-center justify-between gap-3 bg-cream-100/70 px-4 py-3">

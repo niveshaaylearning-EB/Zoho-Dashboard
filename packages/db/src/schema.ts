@@ -619,6 +619,11 @@ export const waConversations = pgTable(
     // Who looks after the chat on the dashboard (Jay or Pari) — the dashboard's own assignment.
     assignedTo: uuid("assigned_to").references(() => users.id),
     assignedAt: timestamp("assigned_at", { withTimezone: true }),
+    // Closed from the dashboard (DoubleTick chats): counts as closed until the customer writes again
+    // (a message after closed_at reopens it, as in DoubleTick). Cleared by Reopen or a reply/template.
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    closedBy: uuid("closed_by").references(() => users.id),
+    closedByName: text("closed_by_name"),
     // Time (ms) of the newest message stored: the next refresh asks SalesIQ only for later ones.
     messageCursorMs: bigint("message_cursor_ms", { mode: "number" }),
     messagesSyncedAt: timestamp("messages_synced_at", { withTimezone: true }),

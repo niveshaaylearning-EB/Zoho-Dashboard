@@ -141,9 +141,9 @@ export function NumberTag({ channel, number, long = false }: { channel: Channel;
 }
 
 export const GROUP_META: Record<string, { label: string; tone: string }> = {
-  new: { label: "New", tone: "bg-terra-500 text-on-terra" },
-  unanswered: { label: "Unanswered", tone: "bg-gold-500 text-ink-950" },
-  pending: { label: "Pending", tone: "bg-accent-100 text-accent-700" },
+  pending: { label: "Pending", tone: "bg-terra-500 text-on-terra" },
+  new: { label: "New", tone: "bg-gold-500 text-ink-950" },
+  replied: { label: "Replied", tone: "bg-accent-100 text-accent-700" },
   resolved: { label: "Resolved", tone: "bg-ink-100 text-ink-600" },
 };
 export function GroupChip({ group }: { group: string }) {

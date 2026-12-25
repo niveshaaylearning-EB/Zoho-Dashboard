@@ -30,12 +30,13 @@ import { whatsappSyncStatus } from "../whatsapp/scheduler.js";
  * Mounted behind requireAuth + requireWhatsappUser (config/whatsappAccess.ts): two people only, 404
  * for everyone else.
  *
- * Inbox groups (each chat is in exactly one):
- *   new        — open, and no agent has replied yet
- *   unanswered — open, the customer wrote last after an agent had replied; or closed without any
- *                agent reply on WhatsApp (missed, "Converted As Request", …)
- *   pending    — open, an agent replied last (waiting for the customer)
- *   resolved   — closed after an agent replied (a closing "thank you" from the customer included)
+ * Inbox groups (each chat is in exactly one; first match wins):
+ *   resolved — closed on the dashboard (either number), and the customer hasn't written since
+ *   pending  — OUR REPLY IS PENDING: the customer wrote last in an open chat; or wrote again after we
+ *              closed it here; or wrote and nobody ever replied (also when SalesIQ/DoubleTick ended it)
+ *   replied  — open, and we wrote last: waiting for the customer
+ *   resolved — ended in SalesIQ/DoubleTick after we had replied (a closing "thank you" included)
+ * Automated messages (login codes, daily updates) never count: "who wrote last" is real messages only.
  */
 export const whatsappRouter = Router();
 
@@ -49,18 +50,25 @@ const NUMBERS: Record<Channel, { number: () => string; service: string; configur
 };
 const channelOf = (c: string | null | undefined): Channel => (c === "doubletick" ? "doubletick" : "salesiq");
 
-const open = sql`coalesce(${waConversations.stateKey}, '') <> 'end'`;
+// Closed from the dashboard, and the customer hasn't written since (a new message reopens it).
+const closedHere = sql`(${waConversations.closedAt} is not null and (${waConversations.lastVisitorAt} is null or ${waConversations.lastVisitorAt} <= ${waConversations.closedAt}))`;
+// Open in SalesIQ / DoubleTick themselves.
+const serviceOpen = sql`(coalesce(${waConversations.stateKey}, '') <> 'end')`;
 const answered = sql`(${waConversations.lastAgentAt} is not null)`;
-const GROUPS: Record<string, SQL> = {
-  new: sql`(${open} and not ${answered})`,
-  unanswered: sql`((${open} and ${answered} and ${waConversations.lastMessageFrom} = 'visitor') or (not ${open} and not ${answered} and ${waConversations.lastVisitorAt} is not null))`,
-  pending: sql`(${open} and ${answered} and coalesce(${waConversations.lastMessageFrom}, '') <> 'visitor')`,
-  resolved: sql`(not ${open} and (${answered} or ${waConversations.lastVisitorAt} is null))`,
-};
-type Group = keyof typeof GROUPS;
-const groupCase = sql<string>`case
-  when ${GROUPS.new} then 'new' when ${GROUPS.unanswered} then 'unanswered'
-  when ${GROUPS.pending} then 'pending' else 'resolved' end`;
+const customerLast = sql`(${waConversations.lastMessageFrom} = 'visitor')`;
+// The one group of each chat — first match wins (see the comment at the top of this file).
+const groupCase = sql<string>`(case
+  when ${closedHere} then 'resolved'
+  when ${customerLast} and (${serviceOpen} or ${waConversations.closedAt} is not null or not ${answered}) then 'pending'
+  when not ${answered} and ${waConversations.lastVisitorAt} is not null then 'pending'
+  when ${serviceOpen} then 'replied'
+  else 'resolved' end)`;
+const GROUP_KEYS = ["pending", "replied", "resolved"] as const;
+type Group = (typeof GROUP_KEYS)[number];
+const GROUPS = Object.fromEntries(GROUP_KEYS.map((g) => [g, sql`(${groupCase} = ${g})`])) as Record<Group, SQL>;
+/** Same rule as closedHere, for one loaded row. */
+const isClosedHere = (c: { closedAt: Date | null; lastVisitorAt: Date | null }) =>
+  Boolean(c.closedAt && (!c.lastVisitorAt || c.lastVisitorAt.getTime() <= c.closedAt.getTime()));
 
 function canReplyUntil(lastVisitorAt: Date | null): Date | null {
   if (!lastVisitorAt) return null;
@@ -82,7 +90,7 @@ whatsappRouter.get(
              where first_response_sec is not null and started_at > now() - interval '7 days') as avg7,
           (select count(*)::int from ${waConversations}
              where first_response_sec is not null and started_at > now() - interval '7 days') as answered7,
-          (select count(*)::int from ${waConversations} where ${GROUPS.new} or ${GROUPS.unanswered}) as waiting
+          (select count(*)::int from ${waConversations} where ${GROUPS.pending}) as waiting
       `)
     ).rows;
     res.json({
@@ -103,7 +111,7 @@ whatsappRouter.get(
 
 // ── Inbox ───────────────────────────────────────────────────────────────────────────────────────
 const listQuery = z.object({
-  group: z.enum(["all", "new", "unanswered", "pending", "resolved"]).default("all"),
+  group: z.enum(["all", ...GROUP_KEYS]).default("all"),
   q: z.string().trim().max(100).default(""),
   assigned: z.string().trim().max(40).default(""), // "" all | "me" | "none" | user id
   number: z.enum(["", "salesiq", "doubletick"]).default(""), // "" both numbers
@@ -137,14 +145,13 @@ whatsappRouter.get(
     const [counts] = (
       await db.execute<Record<string, number>>(sql`
         select count(*)::int as "all",
-          count(*) filter (where ${GROUPS.new})::int as "new",
-          count(*) filter (where ${GROUPS.unanswered})::int as unanswered,
           count(*) filter (where ${GROUPS.pending})::int as pending,
+          count(*) filter (where ${GROUPS.replied})::int as replied,
           count(*) filter (where ${GROUPS.resolved})::int as resolved
         from ${waConversations} ${base ? sql`where ${base}` : sql``}
       `)
     ).rows;
-    if (p.group !== "all") where.push(GROUPS[p.group as Group]!);
+    if (p.group !== "all") where.push(GROUPS[p.group]);
     if (p.before) {
       const [t, id] = p.before.split("|");
       const time = new Date(t ?? "");
@@ -160,8 +167,8 @@ whatsappRouter.get(
         channel: waConversations.channel,
         name: waConversations.visitorName,
         phone: waConversations.phone,
-        stateKey: waConversations.stateKey,
-        statusLabel: waConversations.statusLabel,
+        stateKey: sql<string | null>`case when ${closedHere} then 'end' else ${waConversations.stateKey} end`,
+        statusLabel: sql<string | null>`case when ${closedHere} then 'Closed' else ${waConversations.statusLabel} end`,
         attender: waConversations.attenderName,
         lastMessageAt: waConversations.lastMessageAt,
         lastMessageText: waConversations.lastMessageText,
@@ -171,6 +178,7 @@ whatsappRouter.get(
         firstResponseSec: waConversations.firstResponseSec,
         assignedTo: waConversations.assignedTo,
         group: groupCase,
+        neverReplied: sql<boolean>`(${waConversations.lastAgentAt} is null)`,
         sortAt: sql<Date>`${sortTime}`,
       })
       .from(waConversations)
@@ -230,6 +238,7 @@ async function chatPayload(id: string, note?: string) {
     // A file's own address stays on the server: the page asks for it through /files/:messageId.
     .map((m) => ({ ...m, file: m.file ? { ...m.file, url: undefined } : null }));
   const blocker = await loadContactBlocker().catch(() => null);
+  const closed = isClosedHere(c);
   return {
     conversation: {
       id: c.id,
@@ -239,8 +248,11 @@ async function chatPayload(id: string, note?: string) {
       name: c.visitorName,
       phone: c.phone,
       email: c.email,
-      stateKey: c.stateKey,
-      statusLabel: c.statusLabel,
+      stateKey: closed ? "end" : c.stateKey,
+      statusLabel: closed ? "Closed" : c.statusLabel,
+      // Close / Reopen on the dashboard (either number; SalesIQ and DoubleTick themselves are unchanged).
+      canClose: !closed,
+      closedHere: closed ? { at: c.closedAt, by: c.closedByName } : null,
       attender: c.attenderName,
       department: c.departmentName,
       startedAt: c.startedAt,
@@ -332,6 +344,7 @@ whatsappRouter.post(
       throw new HttpError(502, `${service} didn't take the reply: ${msg}`);
     }
     await db.insert(waSends).values({ conversationId: id, text, userId: req.user!.id, userName, status: "SENT", messageId });
+    await clearClosed(id);
     // Pick the new message up (and who typed it); it is usually there within a second or two.
     await new Promise((r) => setTimeout(r, 1500));
     await fetchMessages(id).catch(() => undefined);
@@ -351,6 +364,41 @@ whatsappRouter.post(
       .set({ assignedTo: userId, assignedAt: userId ? new Date() : null, updatedAt: new Date() })
       .where(eq(waConversations.id, id));
     res.json({ ok: true });
+  }),
+);
+
+/** A dashboard close ends when we write again (reply or template) — the chat is active once more. */
+async function clearClosed(id: string) {
+  await db
+    .update(waConversations)
+    .set({ closedAt: null, closedBy: null, closedByName: null, updatedAt: new Date() })
+    .where(and(eq(waConversations.id, id), sql`${waConversations.closedAt} is not null`));
+}
+
+// Close / Reopen a chat on the dashboard only (either number). Nothing is changed in SalesIQ or
+// DoubleTick (DoubleTick's public API has no call to mark a chat done). A closed chat is in Resolved
+// until the customer writes again; then it is back in Pending (our reply is pending).
+whatsappRouter.post(
+  "/conversations/:id/close",
+  asyncHandler(async (req, res) => {
+    const id = idParam.parse(req.params.id);
+    await loadChat(id);
+    const userName = await myName(req.user!.id, req.user!.name);
+    await db
+      .update(waConversations)
+      .set({ closedAt: new Date(), closedBy: req.user!.id, closedByName: userName, updatedAt: new Date() })
+      .where(eq(waConversations.id, id));
+    res.json(await chatPayload(id));
+  }),
+);
+
+whatsappRouter.post(
+  "/conversations/:id/reopen",
+  asyncHandler(async (req, res) => {
+    const id = idParam.parse(req.params.id);
+    await loadChat(id);
+    await clearClosed(id);
+    res.json(await chatPayload(id));
   }),
 );
 
@@ -433,6 +481,7 @@ async function sendTemplateTo(customer: string, body: z.infer<typeof templateBod
     throw new HttpError(502, `DoubleTick didn't take the template: ${msg}`);
   }
   await db.insert(waSends).values({ conversationId: id, text: preview, kind: "template", templateName: t.name, userId, userName, status: "SENT", messageId: `dt-${remote}` });
+  await clearClosed(id);
   await new Promise((r) => setTimeout(r, 1500));
   await fetchMessages(id).catch(() => undefined);
   return id;
