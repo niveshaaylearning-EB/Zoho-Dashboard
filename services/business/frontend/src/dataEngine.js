@@ -810,6 +810,14 @@ export function getMonthlyMovement(rawData) {
   const monthExitSubs         = new Map(); // `YYYY-M` → Set<bk>
   const monthEligibleSubs     = new Map(); // `YYYY-M` → Set<bk>  (cycle ended this month — due to renew)
   const monthRenewedEligible  = new Map(); // `YYYY-M` → Set<bk>  (eligible AND actually renewed)
+  // The same New and Exited sets split by basket: `YYYY-M` → Map<Smallcase Name, count>.
+  const monthBasketNew        = new Map();
+  const monthBasketExit       = new Map();
+  const bump = (byMonth, mk, product) => {
+    let byP = byMonth.get(mk);
+    if (byP === undefined) { byP = new Map(); byMonth.set(mk, byP); }
+    byP.set(product, (byP.get(product) || 0) + 1);
+  };
 
   const getBK = (r) => rowKeys(r).bk;
 
@@ -846,7 +854,9 @@ export function getMonthlyMovement(rawData) {
     if (cycle === 1) {
       const mk = `${s.getFullYear()}-${s.getMonth()}`;
       if (!monthNewSubs.has(mk)) monthNewSubs.set(mk, new Set());
-      monthNewSubs.get(mk).add(bk);
+      const newSet = monthNewSubs.get(mk), before = newSet.size;
+      newSet.add(bk);
+      if (newSet.size !== before) bump(monthBasketNew, mk, rowKeys(r).sc || '—');
     }
 
     // Renewals — Cycle 2+ starts
@@ -873,7 +883,7 @@ export function getMonthlyMovement(rawData) {
         if (!cycleEndEvents.has(mk)) cycleEndEvents.set(mk, new Map());
         const bkEvents = cycleEndEvents.get(mk);
         if (!bkEvents.has(bk)) bkEvents.set(bk, []);
-        bkEvents.get(bk).push({ t: exitDate.getTime(), stillActive });
+        bkEvents.get(bk).push({ t: exitDate.getTime(), stillActive, product: rowKeys(r).sc || '—' });
       }
     }
   }
@@ -895,6 +905,7 @@ export function getMonthlyMovement(rawData) {
       } else {
         if (!monthExitSubs.has(mk)) monthExitSubs.set(mk, new Set());
         monthExitSubs.get(mk).add(bk);
+        bump(monthBasketExit, mk, last.product);
       }
     }
   }
@@ -938,6 +949,16 @@ export function getMonthlyMovement(rawData) {
   };
   const countActive = (T) => countAtOrBefore(sortedStarts, T) - countAtOrBefore(sortedEnds, T);
 
+  const basketSplit = (newByP, exitByP) => {
+    const out = new Map();
+    for (const [product, n] of newByP || []) out.set(product, { product, new: n, exited: 0 });
+    for (const [product, n] of exitByP || []) {
+      const c = out.get(product);
+      if (c) c.exited = n; else out.set(product, { product, new: 0, exited: n });
+    }
+    return [...out.values()];
+  };
+
   return months.map((mStart, i) => {
     const mEnd = new Date(mStart.getFullYear(), mStart.getMonth() + 1, 0, 23, 59, 59);
     const prevEnd = i > 0
@@ -968,6 +989,8 @@ export function getMonthlyMovement(rawData) {
       eligibleRenewalRate: eligible > 0 ? +(renewedEligible / eligible * 100).toFixed(1) : 0,
       churnRate:  opening > 0 ? +(exitedSubs / opening * 100).toFixed(2) : 0,
       growthRate: opening > 0 ? +((closing - opening) / opening * 100).toFixed(2) : 0,
+      // New and Exited split by basket; per month the baskets add up exactly to `new` and `exited`.
+      byBasket:   basketSplit(monthBasketNew.get(mk), monthBasketExit.get(mk)),
     };
   });
 }

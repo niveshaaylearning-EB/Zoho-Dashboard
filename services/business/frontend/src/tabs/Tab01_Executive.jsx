@@ -62,6 +62,7 @@ const toRow = r => ({
 export default memo(function Tab01Executive({ kpis, prevKpis, monthly, retentionMetrics, products, insights, goal, setGoal, currentUser, filters, setFilters, currentMaster, totalAUMAllTime }) {
   const [editingGoal, setEditingGoal] = useState(false);
   const [goalInput, setGoalInput] = useState('');
+  const [basketPeriod, setBasketPeriod] = useState('latest');
   const { drilldown, open: openDrilldown, close: closeDrilldown } = useDrilldown();
 
   if (!kpis) return <div className="empty-state"><span className="empty-state-icon">📊</span><div>No data loaded</div></div>;
@@ -451,6 +452,75 @@ export default memo(function Tab01Executive({ kpis, prevKpis, monthly, retention
           <div className="chart-clickable-hint">💡 Click any bar to see subscriber details</div>
         </ChartCard>
       </div>
+
+      {/* New vs Unsubscribed by basket — the per-basket split behind the net figures above */}
+      {last12.length > 0 && (() => {
+        const choices = [
+          ...last12.map((m, i) => ({ key: i === last12.length - 1 ? 'latest' : m.month, label: m.monthFull || m.month, months: [m] })).reverse(),
+          { key: 'last3', label: 'Last 3 months', months: last12.slice(-3) },
+          { key: 'last12', label: 'Last 12 months', months: last12 },
+        ];
+        const choice = choices.find(c => c.key === basketPeriod) || choices[0];
+        const byProduct = new Map();
+        for (const m of choice.months) {
+          for (const b of (m.byBasket || [])) {
+            const cur = byProduct.get(b.product) || { product: b.product, new: 0, exited: 0 };
+            cur.new += b.new; cur.exited += b.exited;
+            byProduct.set(b.product, cur);
+          }
+        }
+        const rows = [...byProduct.values()].sort((a, b) => (b.new - a.new) || (b.exited - a.exited) || a.product.localeCompare(b.product));
+        const totNew = rows.reduce((s, r) => s + r.new, 0);
+        const totExit = rows.reduce((s, r) => s + r.exited, 0);
+        const signed = v => `${v > 0 ? '+' : ''}${formatExact(v)}`;
+        return (
+          <div className="charts-grid charts-grid-1" style={{ marginBottom: '1rem' }}>
+            <ChartCard title="New vs Unsubscribed by Basket" subtitle="How many new subscribers and unsubscribers each basket had — the split behind the net numbers above" badge="Basket-wise"
+              tooltip="New = Cycle 1 subscriptions that started in the chosen month(s). Unsubscribed = subscriptions whose cycle ended in the chosen month(s) without a renewal within the 15-day grace window. Counted the same way as the New and Exited bars in Monthly Net Additions, so the Total row matches those bars. Net = New − Unsubscribed.">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, fontSize: 12, color: 'var(--text-muted)' }}>
+                <span>Period:</span>
+                <select value={choice.key} onChange={e => setBasketPeriod(e.target.value)}
+                  style={{ padding: '4px 8px', fontSize: 12, borderRadius: 6, background: 'var(--bg-elevated)',
+                    border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}>
+                  {choices.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
+                </select>
+              </div>
+              {rows.length === 0 ? (
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '8px 0' }}>No new subscribers or unsubscribers in this period.</div>
+              ) : (
+                <div className="data-table-wrap" style={{ maxHeight: 420, overflowY: 'auto' }}>
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Basket</th>
+                        <th style={{ textAlign: 'right' }}>New Subscribers</th>
+                        <th style={{ textAlign: 'right' }}>Unsubscribed</th>
+                        <th style={{ textAlign: 'right' }}>Net</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map(r => (
+                        <tr key={r.product}>
+                          <td className="td-name">{r.product}</td>
+                          <td className="td-good">+{formatExact(r.new)}</td>
+                          <td className="td-bad">{formatExact(r.exited)}</td>
+                          <td className={r.new - r.exited >= 0 ? 'td-good' : 'td-bad'}>{signed(r.new - r.exited)}</td>
+                        </tr>
+                      ))}
+                      <tr style={{ fontWeight: 700 }}>
+                        <td className="td-name">Total</td>
+                        <td className="td-good">+{formatExact(totNew)}</td>
+                        <td className="td-bad">{formatExact(totExit)}</td>
+                        <td className={totNew - totExit >= 0 ? 'td-good' : 'td-bad'}>{signed(totNew - totExit)}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </ChartCard>
+          </div>
+        );
+      })()}
 
       {/* Subscriber growth */}
       <div className="charts-grid charts-grid-1" style={{ marginBottom: '1rem' }}>

@@ -67,7 +67,8 @@ export default function HomePage() {
   // when the server says this is that person (user.jobs), and /jobs-app refuses everyone else.
   if (user?.jobs) visible.push(JOBS_CARD);
   // WhatsApp: the same, for its two people (user.whatsapp); /api/whatsapp refuses everyone else.
-  if (user?.whatsapp) visible.push(WHATSAPP_CARD);
+  // For them it is the first card (asked 2026-12-25).
+  if (user?.whatsapp) visible.unshift(WHATSAPP_CARD);
   const firstName = user?.name?.split(" ")[0];
   // Older version (default) or newer version with motion: picked with the switch at the top right.
   // The newer version is a preview for one person only (user.newVersion, from the server); anyone
