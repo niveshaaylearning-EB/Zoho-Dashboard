@@ -42,6 +42,10 @@ export const whatsappRouter = Router();
 
 const WINDOW_MS = 24 * 3600_000; // WhatsApp: free-form replies only within 24 h of the customer's last message
 const MAX_TEXT = 4000;
+// When SalesIQ or DoubleTick fails or refuses. Not 502/503: the hosting proxy (Easypanel) swaps those
+// answers for its own HTML error page, so the dashboard showed "Unexpected token '<' … is not valid
+// JSON" instead of the real reason. 424 (Failed Dependency) reaches the browser as it is.
+const UPSTREAM = 424;
 
 type Channel = "salesiq" | "doubletick";
 const NUMBERS: Record<Channel, { number: () => string; service: string; configured: () => boolean }> = {
@@ -319,7 +323,7 @@ whatsappRouter.post(
     try {
       await refreshConversation(id);
     } catch (err) {
-      throw new HttpError(502, `Couldn't reach ${service}: ${errorMessage(err)}`);
+      throw new HttpError(UPSTREAM, `Couldn't reach ${service}: ${errorMessage(err)}`);
     }
     const c = await loadChat(id);
     if (!canReplyUntil(c.lastVisitorAt)) {
@@ -341,7 +345,13 @@ whatsappRouter.post(
     } catch (err) {
       const msg = errorMessage(err);
       await db.insert(waSends).values({ conversationId: id, text, userId: req.user!.id, userName, status: "FAILED", error: msg.slice(0, 500) });
-      throw new HttpError(502, `${service} didn't take the reply: ${msg}`);
+      if (channelOf(c.channel) === "salesiq" && /already ended/i.test(msg)) {
+        throw new HttpError(
+          409,
+          `SalesIQ has ended this chat${c.statusLabel ? ` (${c.statusLabel})` : ""}, so it no longer takes replies from here. To reach the customer, start a chat from the DoubleTick number with a template.`,
+        );
+      }
+      throw new HttpError(UPSTREAM, `${service} didn't take the reply: ${msg}`);
     }
     await db.insert(waSends).values({ conversationId: id, text, userId: req.user!.id, userName, status: "SENT", messageId });
     await clearClosed(id);
@@ -413,7 +423,7 @@ whatsappRouter.get(
     try {
       res.json({ templates: await sendableTemplates(), number: NUMBERS.doubletick.number() });
     } catch (err) {
-      throw new HttpError(502, `Couldn't load the templates from DoubleTick: ${errorMessage(err)}`);
+      throw new HttpError(UPSTREAM, `Couldn't load the templates from DoubleTick: ${errorMessage(err)}`);
     }
   }),
 );
@@ -455,12 +465,12 @@ const templateDay = rateLimit({
 });
 
 async function sendTemplateTo(customer: string, body: z.infer<typeof templateBody>, userId: string, userFallback: string): Promise<string> {
-  if (!doubletickConfigured()) throw new HttpError(503, "DoubleTick isn't connected on this server");
+  if (!doubletickConfigured()) throw new HttpError(UPSTREAM, "DoubleTick isn't connected on this server");
   let templates: Template[];
   try {
     templates = await sendableTemplates();
   } catch (err) {
-    throw new HttpError(502, `Couldn't load the templates from DoubleTick: ${errorMessage(err)}`);
+    throw new HttpError(UPSTREAM, `Couldn't load the templates from DoubleTick: ${errorMessage(err)}`);
   }
   const t = templates.find((x) => x.name === body.template);
   if (!t) throw new HttpError(400, "That template isn't an approved utility template on the DoubleTick number");
@@ -478,7 +488,7 @@ async function sendTemplateTo(customer: string, body: z.infer<typeof templateBod
   } catch (err) {
     const msg = errorMessage(err);
     await db.insert(waSends).values({ conversationId: id, text: preview, kind: "template", templateName: t.name, userId, userName, status: "FAILED", error: msg.slice(0, 500) });
-    throw new HttpError(502, `DoubleTick didn't take the template: ${msg}`);
+    throw new HttpError(UPSTREAM, `DoubleTick didn't take the template: ${msg}`);
   }
   await db.insert(waSends).values({ conversationId: id, text: preview, kind: "template", templateName: t.name, userId, userName, status: "SENT", messageId: `dt-${remote}` });
   await clearClosed(id);
@@ -568,7 +578,7 @@ whatsappRouter.get(
       if (!f.attachmentId || !/^\d{1,30}$/.test(f.attachmentId)) throw new HttpError(404, "File not found");
       r = await fetchAttachment(id, f.attachmentId);
     }
-    if (!(r.ok || r.status === 206) || !r.body) throw new HttpError(502, "The file is no longer available");
+    if (!(r.ok || r.status === 206) || !r.body) throw new HttpError(UPSTREAM, "The file is no longer available");
     const type = String(f.type ?? "");
     const name = String(f.name ?? "file").replace(/[^\w.\- ]+/g, "_").slice(0, 120);
     const inline = SAFE_INLINE.test(type);

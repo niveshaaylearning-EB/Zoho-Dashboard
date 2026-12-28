@@ -127,6 +127,25 @@ export function messageRow(conversationId: string, m: DtMessage, ours: Map<strin
   };
 }
 
+/**
+ * DoubleTick's away message ("Thank you for reaching out…", sent by itself outside working hours) is
+ * not an agent's reply: it is the outgoing message DoubleTick follows with its "Away message sent"
+ * note. It is stored as kind "auto", so the chat stays Pending until someone really answers.
+ * (Migration 0023 did the same for messages stored before this.)
+ */
+const AWAY_NOTE = /^Away message sent/i;
+function markAwayMessages<T extends { senderType: string; kind: string; text: string | null; timeMs: number; sentByUserId: string | null; senderName: string | null }>(rows: T[]): T[] {
+  const notes = rows.filter((r) => r.senderType === "system" && AWAY_NOTE.test(r.text ?? "")).map((r) => r.timeMs);
+  if (!notes.length) return rows;
+  for (const r of rows) {
+    if (r.senderType === "operator" && r.kind === "text" && !r.sentByUserId && notes.some((t) => t >= r.timeMs && t - r.timeMs <= 10_000)) {
+      r.kind = "auto";
+      r.senderName = "Automated";
+    }
+  }
+  return rows;
+}
+
 /** One refresh of a chat's messages at a time. */
 const running = new Map<string, Promise<void>>();
 
@@ -153,7 +172,7 @@ async function doFetch(conversationId: string): Promise<void> {
     .from(waSends)
     .where(and(eq(waSends.conversationId, conversationId), isNotNull(waSends.messageId)));
   const ours = new Map(sends.map((s) => [s.messageId!, { userId: s.userId, userName: s.userName }]));
-  const rows = list.filter((m) => m?.id).map((m) => messageRow(conversationId, m, ours));
+  const rows = markAwayMessages(list.filter((m) => m?.id).map((m) => messageRow(conversationId, m, ours)));
   for (let i = 0; i < rows.length; i += 200) {
     await db
       .insert(waMessages)

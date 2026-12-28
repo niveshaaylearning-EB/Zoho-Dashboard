@@ -13,13 +13,30 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers: { "Content-Type": "application/json", ...options.headers },
   });
 
-  const text = await response.text();
-  const data = text ? JSON.parse(text) : null;
+  const data = parseBody(response, await response.text());
 
   if (!response.ok) {
     throw new ApiError(response.status, data?.error ?? response.statusText, data?.details);
   }
   return data as T;
+}
+
+/**
+ * The server answers in JSON. Anything else (a proxy's HTML error page while the app restarts or is
+ * unreachable) becomes a plain message instead of "Unexpected token '<' … is not valid JSON".
+ */
+function parseBody(response: Response, text: string) {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new ApiError(
+      response.status,
+      response.ok
+        ? "The server sent an unexpected answer. Refresh the page and try again."
+        : `The server couldn't be reached just now (error ${response.status}). Wait a moment and try again.`,
+    );
+  }
 }
 
 export const api = {
@@ -35,8 +52,7 @@ export const api = {
   // always forces application/json, so this bypasses that instead of reusing it.
   postFormData: async <T>(path: string, formData: FormData): Promise<T> => {
     const response = await fetch(`${API_URL}${path}`, { method: "POST", credentials: "include", body: formData });
-    const text = await response.text();
-    const data = text ? JSON.parse(text) : null;
+    const data = parseBody(response, await response.text());
     if (!response.ok) throw new ApiError(response.status, data?.error ?? response.statusText, data?.details);
     return data as T;
   },
