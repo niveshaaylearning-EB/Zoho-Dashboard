@@ -176,6 +176,16 @@ export async function joinConversation(id: string): Promise<void> {
   }
 }
 
+/** Accepts a chat that is waiting for an operator, as this login. SalesIQ refuses (code 6146) once it no longer waits. */
+export async function pickupConversation(id: string): Promise<void> {
+  const res = await call("PUT", `/conversations/${encodeURIComponent(id)}/pickup`, { body: {} });
+  const data = (await res.json().catch(() => null)) as { error?: { message?: string; code?: number } } | null;
+  // SalesIQ can answer 200 with an error in the body, so the body is checked too.
+  if (!res.ok || data?.error) {
+    throw new SalesiqError(res.status, data?.error?.message ?? `SalesIQ answered ${res.status}`, data?.error?.code);
+  }
+}
+
 export async function sendOperatorMessage(id: string, text: string): Promise<void> {
   const res = await call("POST", `/conversations/${encodeURIComponent(id)}/messages`, { body: { text } });
   if (!res.ok) {

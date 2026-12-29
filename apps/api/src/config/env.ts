@@ -83,6 +83,9 @@ const envSchema = z.object({
   SALESIQ_WHATSAPP_NUMBER: z.string().default("+917862966004"),
   // Minutes between background refreshes from SalesIQ (the webhook makes it instant); 0 = off.
   SALESIQ_SYNC_MINUTES: z.coerce.number().min(0).default(2),
+  // Seconds between checks for chats waiting to be accepted, which are then accepted at once
+  // (whatsapp/autoAccept.ts), around the clock; 0 = off.
+  SALESIQ_AUTO_ACCEPT_SECONDS: z.coerce.number().min(0).default(5),
   // How far back the first refresh copies chats from.
   SALESIQ_BACKFILL_DAYS: z.coerce.number().min(1).default(120),
   // The SalesIQ webhook (routes/salesiqWebhook.ts): its URL carries ?key=<this> (32+ characters);
