@@ -83,6 +83,80 @@ export function parseDob(value: unknown): string {
 
 const REQUIRED_COLUMNS = ["smallcase Name", "Cycle Level Status", "Latest Cycle?", "Email", "Contact", "Name"];
 
+/** One subscription-cycle row of the smallcase export, whichever way it was read. */
+interface SubRow {
+  smallcase: string;
+  email: string;
+  phone: string;
+  name: string;
+  pan: string;
+  /** As in the source: an Excel day number or a date text (see parseDob). */
+  dob: unknown;
+  cycleStatus: string;
+  latest: boolean;
+  cycleNo: number;
+  /** Any number that orders start dates (an Excel day number). */
+  start: number;
+}
+
+/**
+ * Every basket's contacts from the export's rows: each client's most recent cycle per basket. The
+ * rules are the same however the rows were read (the uploaded file, or the Business analysis data).
+ */
+function contactsFromSubRows(rows: Iterable<SubRow>): Record<PortfolioCode, ParsedContact[]> {
+  const byPortfolioByEmail: Record<string, Map<string, ParsedContact>> = {};
+  // Confirmed against the real 05-11-2026 file: clients who have unsubscribed have NO row with
+  // "Latest Cycle?" === true — all their rows are false (13,875 of 42,735 clients). Keeping only
+  // latest-cycle rows silently dropped every one of them, so "All clients" came out ~28k and
+  // "Unsubscribed" was always empty. For a client + basket with no latest-cycle row, fall back to
+  // their most recent row (highest Cycle No, then latest Start Date) and keep its status.
+  const fallbackByPortfolioByEmail: Record<string, Map<string, { rank: [number, number]; contact: ParsedContact }>> = {};
+  for (const p of PORTFOLIOS) {
+    byPortfolioByEmail[p.code] = new Map();
+    fallbackByPortfolioByEmail[p.code] = new Map();
+  }
+
+  for (const r of rows) {
+    const portfolioCode = SMALLCASE_NAME_TO_PORTFOLIO_CODE[r.smallcase];
+    if (!portfolioCode) continue;
+
+    const email = r.email.trim();
+    if (!email) continue;
+
+    const contact: ParsedContact = {
+      email,
+      firstName: toGreetingFirstName(r.name),
+      phone: r.phone.trim(),
+      pan: r.pan.trim().toUpperCase(),
+      dob: parseDob(r.dob),
+      cycleStatus: r.cycleStatus.trim(),
+    };
+
+    if (r.latest) {
+      byPortfolioByEmail[portfolioCode].set(email, contact);
+      continue;
+    }
+
+    const rank: [number, number] = [r.cycleNo, r.start];
+    const current = fallbackByPortfolioByEmail[portfolioCode].get(email);
+    if (!current || rank[0] > current.rank[0] || (rank[0] === current.rank[0] && rank[1] >= current.rank[1])) {
+      fallbackByPortfolioByEmail[portfolioCode].set(email, { rank, contact });
+    }
+  }
+
+  for (const p of PORTFOLIOS) {
+    const latest = byPortfolioByEmail[p.code];
+    for (const [email, { contact }] of fallbackByPortfolioByEmail[p.code]) {
+      if (!latest.has(email)) latest.set(email, contact);
+    }
+  }
+
+  return Object.fromEntries(Object.entries(byPortfolioByEmail).map(([code, m]) => [code, [...m.values()]])) as Record<
+    PortfolioCode,
+    ParsedContact[]
+  >;
+}
+
 /**
  * Parses the real subscription/billing-cycle export (confirmed structure, 2026-08-17 file) into
  * every basket at once — one row per billing cycle per client, so the same person can appear
@@ -141,62 +215,24 @@ export function parseAllActiveSubscribersFromWorkbook(buffer: Buffer): {
   // Optional as well: date of birth, for the birthday export.
   const iDob = idx("DOB");
 
-  const byPortfolioByEmail: Record<string, Map<string, ParsedContact>> = {};
-  // Confirmed against the real 05-11-2026 file: clients who have unsubscribed have NO row with
-  // "Latest Cycle?" === true — all their rows are false (13,875 of 42,735 clients). Keeping only
-  // latest-cycle rows silently dropped every one of them, so "All clients" came out ~28k and
-  // "Unsubscribed" was always empty. For a client + basket with no latest-cycle row, fall back to
-  // their most recent row (highest Cycle No, then latest Start Date) and keep its status.
-  const fallbackByPortfolioByEmail: Record<string, Map<string, { rank: [number, number]; contact: ParsedContact }>> = {};
-  for (const p of PORTFOLIOS) {
-    byPortfolioByEmail[p.code] = new Map();
-    fallbackByPortfolioByEmail[p.code] = new Map();
-  }
-
-  for (let i = 1; i < rows.length; i++) {
-    const r = rows[i];
-
-    const portfolioCode = SMALLCASE_NAME_TO_PORTFOLIO_CODE[String(r[iSmallcase])];
-    if (!portfolioCode) continue;
-
-    const email = String(r[iEmail] ?? "").trim();
-    const phone = String(r[iContact] ?? "").trim();
-    if (!email) continue;
-
-    const contact: ParsedContact = {
-      email,
-      firstName: toGreetingFirstName(String(r[iName] ?? "")),
-      phone,
-      pan: iPan === -1 ? "" : String(r[iPan] ?? "").trim().toUpperCase(),
-      dob: iDob === -1 ? "" : parseDob(r[iDob]),
-      cycleStatus: String(r[iCycleStatus] ?? "").trim(),
-    };
-
-    if (r[iLatestCycle] === true) {
-      byPortfolioByEmail[portfolioCode].set(email, contact);
-      continue;
-    }
-
-    const rank: [number, number] = [
-      iCycleNo === -1 ? 0 : Number(r[iCycleNo]) || 0,
-      iStartDate === -1 ? 0 : Number(r[iStartDate]) || 0,
-    ];
-    const current = fallbackByPortfolioByEmail[portfolioCode].get(email);
-    if (!current || rank[0] > current.rank[0] || (rank[0] === current.rank[0] && rank[1] >= current.rank[1])) {
-      fallbackByPortfolioByEmail[portfolioCode].set(email, { rank, contact });
+  function* subRows(): Generator<SubRow> {
+    for (let i = 1; i < rows.length; i++) {
+      const r = rows[i];
+      yield {
+        smallcase: String(r[iSmallcase]),
+        email: String(r[iEmail] ?? ""),
+        phone: String(r[iContact] ?? ""),
+        name: String(r[iName] ?? ""),
+        pan: iPan === -1 ? "" : String(r[iPan] ?? ""),
+        dob: iDob === -1 ? "" : r[iDob],
+        cycleStatus: String(r[iCycleStatus] ?? ""),
+        latest: r[iLatestCycle] === true,
+        cycleNo: iCycleNo === -1 ? 0 : Number(r[iCycleNo]) || 0,
+        start: iStartDate === -1 ? 0 : Number(r[iStartDate]) || 0,
+      };
     }
   }
-
-  for (const p of PORTFOLIOS) {
-    const latest = byPortfolioByEmail[p.code];
-    for (const [email, { contact }] of fallbackByPortfolioByEmail[p.code]) {
-      if (!latest.has(email)) latest.set(email, contact);
-    }
-  }
-
-  const contactsByPortfolio = Object.fromEntries(
-    Object.entries(byPortfolioByEmail).map(([code, m]) => [code, [...m.values()]]),
-  ) as Record<PortfolioCode, ParsedContact[]>;
+  const contactsByPortfolio = contactsFromSubRows(subRows());
 
   return { contactsByPortfolio, totalRowsInFile: Math.max(rows.length - 1, 0) };
 }
@@ -450,7 +486,18 @@ async function pushBasketToZoho(
  * progress to the server console rather than blocking whoever triggered the update. Never
  * throws — a failed basket is logged and the rest continue.
  */
+let zohoPushRunning = false;
+let zohoPushNext: Record<string, ParsedContact[]> | null = null;
+
 export function pushAllBasketsToZohoInBackground(contactsByPortfolio: Record<string, ParsedContact[]>): void {
+  // One push at a time: a file uploaded while a push is still going (Business analysis and Update
+  // Clients both start one) waits, and only the latest waiting file is pushed after it.
+  if (zohoPushRunning) {
+    zohoPushNext = contactsByPortfolio;
+    console.log("[audience-file] a Zoho push is still running; the new file's push will start after it.");
+    return;
+  }
+  zohoPushRunning = true;
   void (async () => {
     console.log("[audience-file] starting background Zoho push for all baskets...");
     const whatsAppOnlyDone = new Set<string>();
@@ -472,5 +519,10 @@ export function pushAllBasketsToZohoInBackground(contactsByPortfolio: Record<str
       }
     }
     console.log("[audience-file] background Zoho push for all baskets finished.");
-  })();
+  })().finally(() => {
+    zohoPushRunning = false;
+    const next = zohoPushNext;
+    zohoPushNext = null;
+    if (next) pushAllBasketsToZohoInBackground(next);
+  });
 }

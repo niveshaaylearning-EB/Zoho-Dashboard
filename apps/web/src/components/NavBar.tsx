@@ -31,6 +31,7 @@ function sectionOf(pathname: string): string | null {
   if (pathname === "/email-tracker" || pathname.startsWith("/email-tracker/")) return "EMAIL_TRACKER";
   if (pathname === "/distributor" || pathname.startsWith("/distributor/")) return "DISTRIBUTOR";
   if (pathname === "/expo" || pathname.startsWith("/expo/")) return "EXPO";
+  if (pathname === "/meet-greet" || pathname.startsWith("/meet-greet/")) return "MEET_GREET";
   if (pathname === "/crm" || pathname.startsWith("/crm/")) return "CRM";
   if (pathname === "/business-analysis" || pathname.startsWith("/business-analysis/")) return "BUSINESS_ANALYSIS";
   // Not a grantable section: only the Jobs owner (user.jobs) may be here.

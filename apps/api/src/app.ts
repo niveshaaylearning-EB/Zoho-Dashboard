@@ -24,6 +24,7 @@ import { zohoFormsRouter } from "./routes/zohoForms.js";
 import { framedSignIn, jobsRouter, requireJobsOwner } from "./routes/jobs.js";
 import { dataImportRouter } from "./routes/dataImport.js";
 import { expoRouter } from "./routes/expo.js";
+import { meetGreetRouter } from "./routes/meetGreet.js";
 import { whatsappRouter } from "./routes/whatsapp.js";
 import { salesiqWebhookRouter } from "./routes/salesiqWebhook.js";
 import { requireWhatsappUser } from "./config/whatsappAccess.js";
@@ -97,6 +98,9 @@ export function createApp() {
 
   // Expo section: event discovery, scoring and pipeline (routes/expo.ts, expo/*).
   app.use("/api/expo", requireAuth, requireSection("EXPO"), expoRouter);
+
+  // Meet & Greet section: our client meet-and-greet events, their costs and turnout (routes/meetGreet.ts).
+  app.use("/api/meet-greet", requireAuth, requireSection("MEET_GREET"), meetGreetRouter);
 
   // WhatsApp (SalesIQ chats): PRIVATE TO TWO PEOPLE (config/whatsappAccess.ts) — not a section,
   // never grantable; anyone else (other admins included) gets 404.

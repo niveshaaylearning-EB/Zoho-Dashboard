@@ -116,12 +116,29 @@ function ProgressBar({ pct, label }) {
 // ─── FILE PICK + UPLOAD (shared by the upload screen and the modal) ───────────
 // The engine worker reads the file, keeps an automatic backup of the current
 // data, merges, compresses and uploads — the page only shows progress.
+// The same file also refreshes the hub's client lists (Communication, its Birthday Export and CRM's
+// subscriber check), so one upload here covers every section. It runs alongside the upload above;
+// for anyone without Communication access the hub answers 403 and it is skipped quietly.
+function updateHubClientLists(file) {
+  const body = new FormData();
+  body.append('file', file);
+  return fetch('/api/audience-file/import', { method: 'POST', body, credentials: 'same-origin' })
+    .then(async (r) => {
+      if (r.status === 401 || r.status === 403) return null;
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) return { ok: false, text: `Communication and CRM were not updated: ${data.error || `error ${r.status}`}` };
+      return { ok: true };
+    })
+    .catch(() => ({ ok: false, text: 'Communication and CRM were not updated: the server could not be reached.' }));
+}
+
 function useUpload(onDone) {
   const [file, setFile] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [progress, setProgress] = useState(null);
   const [message, setMessage] = useState('');
+  const [notice, setNotice] = useState('');
 
   const pick = useCallback((f, invalidMsg) => {
     if (!f) return;
@@ -132,18 +149,34 @@ function useUpload(onDone) {
 
   const start = useCallback(() => {
     if (!file || loading) return;
-    setLoading(true); setError(''); setProgress(0); setMessage('Reading file…');
+    setLoading(true); setError(''); setNotice(''); setProgress(0); setMessage('Reading file…');
     uploadsInFlight.add(file);
+    const hub = updateHubClientLists(file);
+    let businessDone = false;
     engine.upload(file, (pct, msg) => { setProgress(pct); if (msg) setMessage(msg); })
-      .then(() => { setLoading(false); setProgress(null); onDone?.(); })
+      .then(() => {
+        businessDone = true;
+        setProgress(100); setMessage('Updating the Communication and CRM client lists…');
+        return hub;
+      })
+      .then((hubResult) => {
+        setLoading(false); setProgress(null);
+        // Business data is in; a hub problem is shown (modal stays open) rather than lost.
+        if (hubResult && !hubResult.ok) setNotice(`Business data updated. ${hubResult.text}`);
+        else onDone?.();
+      })
       .catch(err => {
         setError(err.message || 'Failed to process file.');
         setLoading(false); setProgress(null);
       })
-      .finally(() => uploadsInFlight.delete(file));
+      .finally(() => {
+        // Keep the close warning up until the hub step has finished as well.
+        hub.finally(() => uploadsInFlight.delete(file));
+        if (!businessDone) hub.then((r) => { if (r && !r.ok) setNotice(r.text); });
+      });
   }, [file, loading, onDone]);
 
-  return { file, loading, error, progress, message, pick, start };
+  return { file, loading, error, notice, progress, message, pick, start };
 }
 
 // Closing the page mid-upload would lose it — ask first.
@@ -305,7 +338,7 @@ function FilterBar({ filterOptions, filters, setFilters, filtersOpen }) {
 // ─── INLINE UPLOAD MODAL ──────────────────────────────────────────────────────
 function UploadModal({ onClose }) {
   const inputRef = useRef(null);
-  const { file, loading, error, progress, message, pick, start } = useUpload(onClose);
+  const { file, loading, error, notice, progress, message, pick, start } = useUpload(onClose);
   const handleFile = (f) => pick(f, 'Invalid file type.');
 
   return (
@@ -331,6 +364,7 @@ function UploadModal({ onClose }) {
           </div>
         </div>
         {error && <div className="error-banner" style={{ marginBottom: '0.75rem' }}><span>⚠️</span><span>{error}</span></div>}
+        {notice && <div className="error-banner" style={{ marginBottom: '0.75rem' }}><span>⚠️</span><span>{notice}</span></div>}
         {progress !== null && <div style={{ marginBottom: '0.75rem' }}><ProgressBar pct={progress} label={message} /></div>}
         <div style={{ display: 'flex', gap: 8 }}>
           <button className="btn-primary" onClick={start} disabled={!file || loading} style={{ flex: 1 }}>

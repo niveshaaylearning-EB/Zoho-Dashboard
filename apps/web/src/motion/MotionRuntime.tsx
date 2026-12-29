@@ -39,7 +39,7 @@ const EASE_OUT = "cubic-bezier(0.16, 1, 0.3, 1)";
 // the section apps) is left to the browser.
 const HUB_PAGES = new Set([
   "", "access-requests", "ai-budget", "analytics", "audience", "birthday-export", "business-analysis", "communication", "communications",
-  "content", "crm", "data-import", "distributor", "email-tracker", "expo", "jobs", "overview", "profile",
+  "content", "crm", "data-import", "distributor", "email-tracker", "expo", "jobs", "meet-greet", "overview", "profile",
   "subscriber-export", "suppression-list", "templates", "test-recipients", "update-clients", "whatsapp",
 ]);
 

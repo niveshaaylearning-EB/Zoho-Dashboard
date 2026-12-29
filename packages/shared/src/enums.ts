@@ -119,6 +119,7 @@ export const SECTIONS = [
   { key: "CRM", label: "CRM", description: "Prospective AIF clients: leads, follow-up calls and meetings, the journey of each lead, and conversion analytics." },
   { key: "BUSINESS_ANALYSIS", label: "Business analysis", description: "Equity subscription business from the subscriber export: subscribers, revenue, retention, renewals, products, pricing, investors, distribution and geography." },
   { key: "EXPO", label: "Expo", description: "Finance, fintech, wealth and distributor events across India: discovered, verified, scored and tracked through to follow-up." },
+  { key: "MEET_GREET", label: "Meet & Greet", description: "Our client meet-and-greet events: where and when each was held, what it cost, how many registered, how many actually came, and what came of it." },
 ] as const;
 export type SectionKey = (typeof SECTIONS)[number]["key"];
 export const SECTION_KEYS = SECTIONS.map((s) => s.key) as SectionKey[];

@@ -709,3 +709,28 @@ export const waEvents = pgTable("wa_events", {
   processedAt: timestamp("processed_at", { withTimezone: true }),
   error: text("error"),
 });
+
+// Meet & Greet section: the client meet-and-greet events held — where and when, what each cost
+// (one line per cost head), how many registered, how many actually came, and what came of it.
+export const meetGreetEvents = pgTable("meet_greet_events", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: text("name").notNull(),
+  city: text("city").notNull(),
+  venue: text("venue"),
+  eventDate: date("event_date").notNull(),
+  // PLANNED / COMPLETED / CANCELLED.
+  status: text("status").notNull().default("COMPLETED"),
+  registrations: integer("registrations"),
+  attendees: integer("attendees"),
+  // People who asked to be followed up, and clients who subscribed because of the event.
+  leads: integer("leads"),
+  conversions: integer("conversions"),
+  // [{ label, amount }] in rupees: venue, food, promotion, travel and so on.
+  costs: jsonb("costs").$type<{ label: string; amount: number }[]>().notNull().default([]),
+  hosts: text("hosts"),
+  notes: text("notes"),
+  createdBy: text("created_by"),
+  updatedBy: text("updated_by"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

@@ -52,6 +52,56 @@ audienceFileRouter.post(
   }),
 );
 
+/**
+ * One step for the Business analysis upload: the same subscription file it just loaded also
+ * refreshes every basket's client list here (Communication, the birthday export and CRM's
+ * subscriber check all read it), so the file is uploaded once for every section. There is no
+ * confirmation screen on this path, so a file that would shrink the active lists sharply (a partial
+ * or filtered export) is refused instead of wiping clients; Update Clients still takes it.
+ */
+let importRunning = false;
+const MIN_ACTIVE_SHARE = 0.8;
+
+audienceFileRouter.post(
+  "/import",
+  requirePermission("edit"),
+  upload.single("file"),
+  asyncHandler(async (req, res) => {
+    if (!req.file) throw new HttpError(400, "No file uploaded");
+    if (importRunning) throw new HttpError(409, "The client lists are already being updated from another upload.");
+    importRunning = true;
+    try {
+      let result;
+      try {
+        result = await parseAllActiveSubscribersInWorker(req.file.buffer);
+      } catch (err) {
+        throw new HttpError(400, err instanceof Error ? err.message : "Failed to read the file");
+      }
+      const { contactsByPortfolio } = result;
+
+      const oldCounts = await getCurrentFileImportCounts();
+      const oldActive = Object.values(oldCounts).reduce((a, b) => a + b, 0);
+      const newActive = PORTFOLIOS.reduce(
+        (sum, p) => sum + (contactsByPortfolio[p.code] ?? []).filter((c) => ACTIVE_CYCLE_STATUSES.has(c.cycleStatus)).length,
+        0,
+      );
+      if (oldActive > 0 && newActive < oldActive * MIN_ACTIVE_SHARE) {
+        throw new HttpError(
+          409,
+          `This file has ${newActive.toLocaleString("en-IN")} active subscribers against ${oldActive.toLocaleString("en-IN")} now, ` +
+            "so the client lists were left as they are. If it is the full export, upload it in Update Clients to confirm.",
+        );
+      }
+
+      await replaceAllPortfolioAudiences(contactsByPortfolio);
+      pushAllBasketsToZohoInBackground(contactsByPortfolio);
+      res.json({ updated: true, activeBefore: oldActive, activeNow: newActive });
+    } finally {
+      importRunning = false;
+    }
+  }),
+);
+
 interface ApplyBody {
   contactsByPortfolio?: unknown;
 }
