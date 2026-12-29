@@ -91,6 +91,10 @@ export const clients = pgTable("clients", {
   // From the subscription file's PAN column. Not unique: the same person can appear under more
   // than one email (286 PANs in the 05-11-2026 file) — the subscriber export dedupes on it.
   pan: text("pan"),
+  // Date of birth, from the subscription file's DOB column (Communication > Update clients). Blank
+  // until a file carrying it is uploaded; a blank DOB in a later file never clears one on file.
+  // Used by the birthday export.
+  dob: date("dob"),
   state: text("state"),
   riskProfile: text("risk_profile"),
   startDate: date("start_date"),

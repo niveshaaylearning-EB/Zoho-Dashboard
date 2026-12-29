@@ -12,6 +12,7 @@ import { templatesRouter } from "./routes/templates.js";
 import { audienceFileRouter } from "./routes/audienceFile.js";
 import { testRecipientsRouter } from "./routes/testRecipients.js";
 import { subscriberExportRouter } from "./routes/subscriberExport.js";
+import { birthdayExportRouter } from "./routes/birthdayExport.js";
 import { suppressionListRouter } from "./routes/suppressionList.js";
 import { emailTrackerRouter } from "./routes/emailTracker.js";
 import { internalRouter } from "./routes/internal.js";
@@ -61,6 +62,10 @@ export function createApp() {
   // Jobs: PRIVATE TO ONE PERSON (config/jobsOwner.ts) — not a section, never grantable; anyone
   // but the owner (other admins included) gets 404. Then streamed to its engine.
   app.use("/jobs-app", framedSignIn, requireAuth, requireJobsOwner, jobsRouter);
+  // Applying an uploaded subscription file sends every basket's parsed contacts back: 8.1 MB for the
+  // 25-12-2026 file once dates of birth were added, and growing, so this one path gets more room.
+  // Sign-in and the section check come first, so only Communication users can send a body this big.
+  app.use("/api/audience-file/apply", requireAuth, requireSection("COMMUNICATION"), express.json({ limit: "25mb" }));
   // 10mb covers a phone-number CSV import at real list sizes (tens of thousands of rows).
   app.use(express.json({ limit: "10mb" }));
 
@@ -84,6 +89,7 @@ export function createApp() {
   app.use("/api/audience-file", ...communication, audienceFileRouter);
   app.use("/api/test-recipients", ...communication, testRecipientsRouter);
   app.use("/api/subscriber-export", ...communication, subscriberExportRouter);
+  app.use("/api/birthday-export", ...communication, birthdayExportRouter);
   app.use("/api/suppression-list", ...communication, suppressionListRouter);
 
   // Email tracker section: login + section check here, then forwarded to its engine.

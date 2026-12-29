@@ -14,6 +14,8 @@ export interface ParsedContact {
   phone: string;
   /** PAN, uppercased — blank when the file has none. The subscriber export dedupes on it. */
   pan: string;
+  /** Date of birth as YYYY-MM-DD from the file's DOB column — blank when missing or unreadable. */
+  dob: string;
   /** Raw "Cycle Level Status" value from the file (SUBSCRIBED, GRACE PERIOD, UNSUBSCRIBED, etc.) */
   cycleStatus: string;
 }
@@ -47,6 +49,36 @@ export function toGreetingFirstName(fullName: string | null | undefined): string
   const words = String(fullName ?? "").trim().split(/\s+/).filter(Boolean);
   const firstWord = words.find((w) => !NAME_TITLES.has(lettersOnly(w).toLowerCase())) ?? "";
   return lettersOnly(firstWord).length > 1 ? toTitleCase(firstWord) : "Investor";
+}
+
+/**
+ * The file's DOB cell as YYYY-MM-DD, or "" when it's blank or doesn't read as a real birth date.
+ * The .xlsx export stores DOB as a date cell, which the raw read gives as an Excel day number
+ * (checked on the 25-12-2026 file: 99% date cells, the rest blank); text forms are accepted too:
+ * YYYY-MM-DD (with or without a time) and the .csv export's month-first M/D/YY or M/D/YYYY.
+ */
+export function parseDob(value: unknown): string {
+  let y: number, m: number, d: number;
+  if (typeof value === "number" && Number.isFinite(value)) {
+    // Excel day 25569 is 1970-01-01; whole days only (a time part is dropped).
+    const t = new Date((Math.floor(value) - 25569) * 86_400_000);
+    [y, m, d] = [t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate()];
+  } else {
+    const text = String(value ?? "").trim();
+    const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T].*)?$/.exec(text);
+    const mdy = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/.exec(text);
+    if (iso) [y, m, d] = [Number(iso[1]), Number(iso[2]), Number(iso[3])];
+    else if (mdy) {
+      [m, d, y] = [Number(mdy[1]), Number(mdy[2]), Number(mdy[3])];
+      // Two-digit years: 20xx when that is not in the future, otherwise 19xx.
+      if (mdy[3].length === 2) y += y > new Date().getUTCFullYear() % 100 ? 1900 : 2000;
+    } else return "";
+  }
+  const check = new Date(Date.UTC(y, m - 1, d));
+  const valid =
+    check.getUTCFullYear() === y && check.getUTCMonth() === m - 1 && check.getUTCDate() === d &&
+    y >= 1900 && check.getTime() <= Date.now();
+  return valid ? `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}` : "";
 }
 
 const REQUIRED_COLUMNS = ["smallcase Name", "Cycle Level Status", "Latest Cycle?", "Email", "Contact", "Name"];
@@ -106,6 +138,8 @@ export function parseAllActiveSubscribersFromWorkbook(buffer: Buffer): {
   const iStartDate = idx("Start Date");
   // Optional too, so an older file without it still imports (PAN just stays blank).
   const iPan = idx("PAN");
+  // Optional as well: date of birth, for the birthday export.
+  const iDob = idx("DOB");
 
   const byPortfolioByEmail: Record<string, Map<string, ParsedContact>> = {};
   // Confirmed against the real 05-11-2026 file: clients who have unsubscribed have NO row with
@@ -134,6 +168,7 @@ export function parseAllActiveSubscribersFromWorkbook(buffer: Buffer): {
       firstName: toGreetingFirstName(String(r[iName] ?? "")),
       phone,
       pan: iPan === -1 ? "" : String(r[iPan] ?? "").trim().toUpperCase(),
+      dob: iDob === -1 ? "" : parseDob(r[iDob]),
       cycleStatus: String(r[iCycleStatus] ?? "").trim(),
     };
 
@@ -255,16 +290,16 @@ const APPLY_CHUNK = 1000;
  * statements per basket. Being one transaction, nobody ever sees a basket half-replaced, and a
  * failure part-way leaves the previous audience untouched.
  *
- * Same rules as before: a contact's name always comes from the file; a blank phone/PAN never
+ * Same rules as before: a contact's name always comes from the file; a blank phone/PAN/DOB never
  * overwrites one already on file; if an email appears twice, the later row's name and non-blank
- * phone/PAN win and the first row's status is used for the basket link; a link the client already
+ * phone/PAN/DOB win and the first row's status is used for the basket link; a link the client already
  * has to this basket from another source is kept as it is.
  */
 export async function replacePortfolioAudience(portfolioCode: PortfolioCode, contacts: ParsedContact[]): Promise<ReplaceResult> {
   const portfolioName = portfolioCodeToName(portfolioCode);
 
   // One entry per email, folding repeats the way the old row-by-row loop did.
-  const byEmail = new Map<string, { firstName: string; phone: string | null; pan: string | null; cycleStatus: string }>();
+  const byEmail = new Map<string, { firstName: string; phone: string | null; pan: string | null; dob: string | null; cycleStatus: string }>();
   // The old loop counted every repeat of an email as an update (the client existed by then).
   let repeats = 0;
   for (const c of contacts) {
@@ -274,6 +309,7 @@ export async function replacePortfolioAudience(portfolioCode: PortfolioCode, con
       firstName: c.firstName,
       phone: c.phone || prev?.phone || null,
       pan: c.pan || prev?.pan || null,
+      dob: c.dob || prev?.dob || null,
       cycleStatus: prev ? prev.cycleStatus : c.cycleStatus || "ACTIVE",
     });
   }
@@ -300,6 +336,7 @@ export async function replacePortfolioAudience(portfolioCode: PortfolioCode, con
             email,
             phone: v.phone,
             pan: v.pan,
+            dob: v.dob,
           })),
         )
         .onConflictDoUpdate({
@@ -308,6 +345,7 @@ export async function replacePortfolioAudience(portfolioCode: PortfolioCode, con
             firstName: sql`excluded.first_name`,
             phone: sql`coalesce(excluded.phone, ${clients.phone})`,
             pan: sql`coalesce(excluded.pan, ${clients.pan})`,
+            dob: sql`coalesce(excluded.dob, ${clients.dob})`,
           },
         })
         // xmax = 0 only on a row this statement inserted (an updated row carries this transaction's id).

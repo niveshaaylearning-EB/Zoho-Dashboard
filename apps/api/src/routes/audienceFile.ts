@@ -8,6 +8,7 @@ import {
   getCurrentFileImportCounts,
   replaceAllPortfolioAudiences,
   pushAllBasketsToZohoInBackground,
+  parseDob,
   type ParsedContact,
 } from "../services/audienceFileImportService.js";
 import { ACTIVE_CYCLE_STATUSES } from "../config/smallcaseNameMap.js";
@@ -76,6 +77,8 @@ audienceFileRouter.post(
             firstName: typeof row.firstName === "string" ? row.firstName.trim() : "",
             phone: typeof row.phone === "string" ? row.phone.trim() : "",
             pan: typeof row.pan === "string" ? row.pan.trim().toUpperCase() : "",
+            // Checked again here: it comes back from the browser, so only a real past date is kept.
+            dob: typeof row.dob === "string" ? parseDob(row.dob) : "",
             cycleStatus: typeof row.cycleStatus === "string" ? row.cycleStatus.trim() : "",
           };
         })

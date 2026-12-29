@@ -169,6 +169,13 @@
       "when": 1798447229510,
       "tag": "0023_whatsapp_away_auto",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798463110578,
+      "tag": "0024_client_dob",
+      "breakpoints": true
     }
   ]
 }

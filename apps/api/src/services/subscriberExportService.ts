@@ -10,6 +10,40 @@ export const SUBSCRIBER_STATUS_FILTERS = ["ACTIVE", "UNSUB", "REQUESTED", "ALL"]
 export type SubscriberStatusFilter = (typeof SUBSCRIBER_STATUS_FILTERS)[number];
 
 /**
+ * The raw basket statuses that the picked filters stand for (not used with ALL, which takes every
+ * status). Shared with the birthday export.
+ */
+export function rawStatusesFor(statusFilters: SubscriberStatusFilter[]): string[] {
+  const statuses = new Set<string>();
+  if (statusFilters.includes("ACTIVE")) ACTIVE_CYCLE_STATUSES.forEach((s) => statuses.add(s));
+  // RENEWED (a cycle that ended and rolled into the next) counts as unsubscribed — the user, 2026-12-23.
+  if (statusFilters.includes("UNSUB")) ["UNSUBSCRIBED", "RENEWED"].forEach((s) => statuses.add(s));
+  if (statusFilters.includes("REQUESTED")) statuses.add("REQUESTED_ACCESS");
+  return [...statuses];
+}
+
+/** One person across their client records: PAN when we have one, otherwise email. */
+export const personKey = (r: { pan: string | null; email: string | null }) =>
+  r.pan ? `pan:${r.pan}` : `email:${(r.email ?? "").toLowerCase()}`;
+
+/**
+ * The suppression list, per person (see personKey): a match on ANY of their client records (same
+ * PAN — even one under another email that isn't part of the export) counts.
+ */
+export async function loadOptOutByPerson(): Promise<Map<string, OptOut>> {
+  const suppression = await loadSuppressionMatcher();
+  const optOutByPerson = new Map<string, OptOut>();
+  if (suppression.size > 0) {
+    const everyone = await db.select({ email: clients.email, phone: clients.phone, pan: clients.pan }).from(clients);
+    for (const c of everyone) {
+      const optOut = suppression.optOutFor(c.email, c.phone);
+      if (optOut) optOutByPerson.set(personKey(c), combineOptOut(optOutByPerson.get(personKey(c)), optOut)!);
+    }
+  }
+  return optOutByPerson;
+}
+
+/**
  * Builds an .xlsx workbook of subscribers for the given basket(s), filtered by one or more statuses
  * (a person is included when any of their basket rows matches any of the picked statuses):
  * ACTIVE (SUBSCRIBED / GRACE PERIOD / SUBSCRIBED_USER_CANCELLED — see ACTIVE_CYCLE_STATUSES,
@@ -32,14 +66,7 @@ export async function buildSubscriberExportWorkbook(
   const all = statusFilters.includes("ALL");
   const everyClient = all && portfolioCodes.length === 0;
   const conditions = everyClient ? [] : [inArray(clientPortfolios.portfolioCode, portfolioCodes)];
-  if (!all) {
-    const statuses = new Set<string>();
-    if (statusFilters.includes("ACTIVE")) ACTIVE_CYCLE_STATUSES.forEach((s) => statuses.add(s));
-    // RENEWED (a cycle that ended and rolled into the next) counts as unsubscribed — the user, 2026-12-23.
-    if (statusFilters.includes("UNSUB")) ["UNSUBSCRIBED", "RENEWED"].forEach((s) => statuses.add(s));
-    if (statusFilters.includes("REQUESTED")) statuses.add("REQUESTED_ACCESS");
-    conditions.push(inArray(clientPortfolios.subscriptionStatus, [...statuses]));
-  }
+  if (!all) conditions.push(inArray(clientPortfolios.subscriptionStatus, rawStatusesFor(statusFilters)));
 
   const rows = await db
     .select({
@@ -60,18 +87,7 @@ export async function buildSubscriberExportWorkbook(
   // appearing in several selected baskets. When a person has several rows, an active-status row
   // wins, so their kept email/phone is the one they're actually subscribed under.
   const byPerson = new Map<string, (typeof rows)[number]>();
-  const personKey = (r: { pan: string | null; email: string | null }) => (r.pan ? `pan:${r.pan}` : `email:${(r.email ?? "").toLowerCase()}`);
-  // The suppression list, per person: a match on ANY of their client records (same PAN — even one
-  // under another email that isn't part of this export) counts.
-  const suppression = await loadSuppressionMatcher();
-  const optOutByPerson = new Map<string, OptOut>();
-  if (suppression.size > 0) {
-    const everyone = await db.select({ email: clients.email, phone: clients.phone, pan: clients.pan }).from(clients);
-    for (const c of everyone) {
-      const optOut = suppression.optOutFor(c.email, c.phone);
-      if (optOut) optOutByPerson.set(personKey(c), combineOptOut(optOutByPerson.get(personKey(c)), optOut)!);
-    }
-  }
+  const optOutByPerson = await loadOptOutByPerson();
   for (const r of rows) {
     const key = personKey(r);
     const kept = byPerson.get(key);

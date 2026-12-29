@@ -10,6 +10,7 @@ interface ParsedContact {
   firstName: string;
   phone: string;
   pan: string;
+  dob: string;
   cycleStatus: string;
 }
 
