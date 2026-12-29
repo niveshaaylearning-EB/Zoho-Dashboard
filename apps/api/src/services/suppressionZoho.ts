@@ -379,10 +379,11 @@ export interface SuppressionChange {
 }
 
 /**
- * Marks the entries PENDING now and brings Zoho in step in the background (the returned promise
- * settles when that's done). Never rejects: the outcome is written to the entries and the log.
+ * Marks the entries PENDING now and brings Zoho in step in the background. Resolves as soon as the
+ * entries are marked, so the page gets its answer at once; the Zoho run (which reads every basket
+ * list and can take a minute) is not waited for. Its outcome is written to the entries and the log.
  */
-export async function syncSuppressionChange(change: SuppressionChange): Promise<Promise<void>> {
+export async function syncSuppressionChange(change: SuppressionChange): Promise<void> {
   if (change.entryIds.length) {
     await db
       .update(suppressionList)
@@ -390,7 +391,9 @@ export async function syncSuppressionChange(change: SuppressionChange): Promise<
       .where(inArray(suppressionList.id, change.entryIds));
   }
   pendingRuns++;
-  return enqueue(async () => {
+  // Not returned: an async function that returns a promise is settled only when that promise is,
+  // which made every Suppression List change wait for the whole Zoho run.
+  void enqueue(async () => {
     let status: "DONE" | "FAILED" = "DONE";
     let note: string;
     try {
