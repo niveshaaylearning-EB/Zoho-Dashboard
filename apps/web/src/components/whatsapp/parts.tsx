@@ -31,6 +31,8 @@ export interface Message {
   delivery: "sent" | "delivered" | "read" | "failed" | null;
   errorCode: string | null;
   typedBy: string | null;
+  /** On this page only: a reply just sent, shown before SalesIQ / DoubleTick have it back. */
+  pending?: boolean;
 }
 
 // ── Formatting (India time) ─────────────────────────────────────────────────────────────────────
@@ -153,6 +155,7 @@ export function GroupChip({ group }: { group: string }) {
 
 // ── Delivery ticks ──────────────────────────────────────────────────────────────────────────────
 export function Ticks({ m, channel }: { m: Message; channel: Channel }) {
+  if (m.pending) return <IconClock size={12} className="text-ink-400" aria-label="Sending" />;
   if (channel === "doubletick") {
     if (m.delivery === "failed")
       return (

@@ -179,8 +179,13 @@ async function doFetch(conversationId: string): Promise<void> {
       .values(rows.slice(i, i + 200))
       .onConflictDoUpdate({
         target: waMessages.id,
-        // What changes later: delivery / read ticks, an error, and (once) who typed it.
+        // What changes later: delivery / read ticks, an error, and (once) who typed it. A reply sent
+        // from the dashboard is stored at once with the time it was sent; DoubleTick's own details win.
         set: {
+          timeMs: sql`excluded.time_ms`,
+          sentAt: sql`excluded.sent_at`,
+          senderName: sql`excluded.sender_name`,
+          text: sql`excluded.text`,
           waMessageId: sql`coalesce(excluded.wa_message_id, ${waMessages.waMessageId})`,
           isRead: sql`coalesce(excluded.is_read, ${waMessages.isRead})`,
           delivery: sql`excluded.delivery`,

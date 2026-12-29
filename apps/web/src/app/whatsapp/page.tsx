@@ -97,6 +97,8 @@ interface Chat {
     assignedTo: string | null;
     canReplyUntil: string | null;
     canSendTemplate: boolean;
+    salesiqRequest: boolean;
+    canStartOnDoubleTick: boolean;
     canClose: boolean;
     closedHere: { at: string; by: string | null } | null;
     suppressed: boolean;
@@ -356,6 +358,10 @@ export default function WhatsappPage() {
                 id={selected}
                 team={status?.team ?? []}
                 onBack={() => select(null)}
+                onOpenChat={(chatId) => {
+                  select(chatId);
+                  loadList();
+                }}
                 onChanged={() => {
                   loadList();
                   loadStatus();
@@ -471,14 +477,30 @@ function InboxRow({ c, active, assignee, onClick }: { c: Row; active: boolean; a
 }
 
 // ── One chat ────────────────────────────────────────────────────────────────────────────────────
-function ChatView({ id, team, onBack, onChanged }: { id: string; team: { id: string; name: string }[]; onBack: () => void; onChanged: () => void }) {
+function ChatView({
+  id,
+  team,
+  onBack,
+  onOpenChat,
+  onChanged,
+}: {
+  id: string;
+  team: { id: string; name: string }[];
+  onBack: () => void;
+  onOpenChat: (chatId: string) => void;
+  onChanged: () => void;
+}) {
   const [chat, setChat] = useState<Chat | null>(null);
   const [error, setError] = useState("");
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  // Replies shown the moment Send is pressed, until the chat has them back (sentAt: when the server took it).
+  const [pending, setPending] = useState<{ id: string; text: string; at: string; sentAt?: number }[]>([]);
   const [sendError, setSendError] = useState("");
   const [showDetails, setShowDetails] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
+  // A SalesIQ chat that SalesIQ turned into a request: start on the DoubleTick number instead.
+  const [dtStart, setDtStart] = useState(false);
   const [image, setImage] = useState<{ src: string; name: string } | null>(null);
   const [newBelow, setNewBelow] = useState(false);
   const [closing, setClosing] = useState(false);
@@ -509,13 +531,13 @@ function ChatView({ id, team, onBack, onChanged }: { id: string; team: { id: str
   // Stay at the newest message when new ones arrive, unless the person scrolled up to read.
   useLayoutEffect(() => {
     const el = scroller.current;
-    const n = chat?.messages.length ?? 0;
+    const n = (chat?.messages.length ?? 0) + pending.length;
     if (el && n !== lastCount.current) {
       if (atBottom.current || lastCount.current === 0) el.scrollTop = el.scrollHeight;
       else if (n > lastCount.current) setNewBelow(true);
     }
     lastCount.current = n;
-  }, [chat]);
+  }, [chat, pending]);
 
   // The reply box grows with its text (up to about 7 lines).
   useLayoutEffect(() => {
@@ -528,18 +550,39 @@ function ChatView({ id, team, onBack, onChanged }: { id: string; team: { id: str
   const c = chat?.conversation;
   const window24 = windowLeft(c?.canReplyUntil ?? null);
 
+  // A pending reply goes once the chat has it (same text, sent since), or a minute after the server took it.
+  useEffect(() => {
+    if (!chat) return;
+    setPending((list) => {
+      const next = list.filter(
+        (p) =>
+          !chat.messages.some((m) => m.from === "operator" && (m.text ?? "").trim() === p.text && Date.parse(m.at) >= Date.parse(p.at) - 120_000) &&
+          !(p.sentAt && Date.now() - p.sentAt > 60_000),
+      );
+      return next.length === list.length ? list : next;
+    });
+  }, [chat]);
+
   async function send() {
     const body = text.trim();
     if (!body || sending) return;
+    // Shown at once, with a clock, while it goes out.
+    const key = `pending-${Date.now()}`;
+    setPending((list) => [...list, { id: key, text: body, at: new Date().toISOString() }]);
+    setText("");
+    atBottom.current = true;
     setSending(true);
     setSendError("");
     try {
       const d = await api.post<Chat>(`/api/whatsapp/conversations/${encodeURIComponent(id)}/reply`, { text: body });
+      setPending((list) => list.map((p) => (p.id === key ? { ...p, sentAt: Date.now() } : p)));
       setChat(d);
-      setText("");
-      atBottom.current = true;
       onChanged();
+      // SalesIQ returns no message id: its copy of the reply arrives with the server's refresh.
+      if (!id.startsWith("dt-")) setTimeout(() => void load(true), 2500);
     } catch (err) {
+      setPending((list) => list.filter((p) => p.id !== key));
+      setText((t) => t || body);
       setSendError(errorText(err));
     } finally {
       setSending(false);
@@ -584,7 +627,12 @@ function ChatView({ id, team, onBack, onChanged }: { id: string; team: { id: str
     setNewBelow(false);
   }
 
-  const visible = (chat?.messages ?? []).filter((m) => m.kind !== "info" || m.text);
+  const visible: Message[] = [
+    ...(chat?.messages ?? []).filter((m) => m.kind !== "info" || m.text),
+    ...pending.map(
+      (p): Message => ({ id: p.id, at: p.at, from: "operator", name: null, kind: "text", text: p.text, file: null, delivered: false, isRead: null, delivery: null, errorCode: null, typedBy: null, pending: true }),
+    ),
+  ];
   const channel: Channel = c?.channel ?? (id.startsWith("dt-") ? "doubletick" : "salesiq");
 
   return (
@@ -704,7 +752,23 @@ function ChatView({ id, team, onBack, onChanged }: { id: string; team: { id: str
             </p>
           )}
           {sendError && <p className="mb-2 text-[12.5px] text-red-600">{sendError}</p>}
-          {c && !window24 ? (
+          {c?.salesiqRequest ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-cream-100/70 px-4 py-3">
+              <p className="flex max-w-xl items-start gap-2 text-[13px] text-ink-700">
+                <IconClock size={16} className="mt-0.5 shrink-0 text-ink-500" />
+                <span>
+                  <span className="font-medium text-ink-900">SalesIQ no longer takes replies in this chat.</span> Nobody accepted it in SalesIQ in time, so
+                  SalesIQ turned it into a request. It opens again if the customer writes.
+                  {c.canStartOnDoubleTick && c.phone ? " To reach them now, send an approved template from the DoubleTick number." : ""}
+                </span>
+              </p>
+              {c.canStartOnDoubleTick && c.phone && (
+                <button type="button" onClick={() => setDtStart(true)} className="btn btn-primary btn-sm" disabled={c.suppressed}>
+                  <IconTemplate size={14} /> Send from DoubleTick
+                </button>
+              )}
+            </div>
+          ) : c && !window24 ? (
             <div className="flex flex-wrap items-center justify-between gap-3 bg-cream-100/70 px-4 py-3">
               <p className="flex max-w-xl items-start gap-2 text-[13px] text-ink-700">
                 <IconClock size={16} className="mt-0.5 shrink-0 text-ink-500" />
@@ -784,6 +848,20 @@ function ChatView({ id, team, onBack, onChanged }: { id: string; team: { id: str
             atBottom.current = true;
             void load(false);
             onChanged();
+          }}
+        />
+      )}
+      {dtStart && c?.phone && (
+        <TemplateDialog
+          initialPhone={c.phone}
+          onClose={() => setDtStart(false)}
+          onOpenChat={(chatId) => {
+            setDtStart(false);
+            onOpenChat(chatId);
+          }}
+          onSent={(chatId) => {
+            setDtStart(false);
+            onOpenChat(chatId);
           }}
         />
       )}

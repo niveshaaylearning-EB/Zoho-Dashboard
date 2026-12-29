@@ -27,24 +27,48 @@ export const doubletickConfigured = () => Boolean(env.DOUBLETICK_API_KEY);
 export const digitsOf = (s: string | number | null | undefined) => String(s ?? "").replace(/\D/g, "");
 export const ourNumber = () => digitsOf(env.DOUBLETICK_WABA_NUMBER);
 
-// One call at a time, with a gap between them (the key is shared with production senders).
-let chain: Promise<unknown> = Promise.resolve();
+// One call at a time, with a gap between them (the key is shared with production senders). Sends
+// someone is waiting for go ahead of the background reads (chat lists, message refreshes).
+const urgentJobs: (() => Promise<void>)[] = [];
+const normalJobs: (() => Promise<void>)[] = [];
+let pumping = false;
 let lastAt = 0;
-function queued<T>(fn: () => Promise<T>): Promise<T> {
-  const run = chain.then(async () => {
-    const wait = lastAt + GAP_MS - Date.now();
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    try {
-      return await fn();
-    } finally {
-      lastAt = Date.now();
-    }
+function queued<T>(fn: () => Promise<T>, urgent = false): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    (urgent ? urgentJobs : normalJobs).push(async () => {
+      try {
+        resolve(await fn());
+      } catch (err) {
+        reject(err);
+      }
+    });
+    void pump();
   });
-  chain = run.catch(() => undefined);
-  return run;
 }
 
-async function call(method: "GET" | "POST", path: string, opts: { query?: Record<string, string | number | undefined>; body?: unknown } = {}): Promise<Response> {
+async function pump(): Promise<void> {
+  if (pumping) return;
+  pumping = true;
+  try {
+    for (let job = urgentJobs.shift() ?? normalJobs.shift(); job; job = urgentJobs.shift() ?? normalJobs.shift()) {
+      const wait = lastAt + GAP_MS - Date.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      try {
+        await job();
+      } finally {
+        lastAt = Date.now();
+      }
+    }
+  } finally {
+    pumping = false;
+  }
+}
+
+async function call(
+  method: "GET" | "POST",
+  path: string,
+  opts: { query?: Record<string, string | number | undefined>; body?: unknown; urgent?: boolean } = {},
+): Promise<Response> {
   if (!doubletickConfigured()) throw new DoubletickError(503, "DoubleTick isn't set up (DOUBLETICK_API_KEY)");
   const url = new URL(BASE + path);
   for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined && v !== "") url.searchParams.set(k, String(v));
@@ -59,6 +83,7 @@ async function call(method: "GET" | "POST", path: string, opts: { query?: Record
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       signal: AbortSignal.timeout(TIMEOUT_MS),
     }),
+    opts.urgent,
   );
 }
 
@@ -161,6 +186,7 @@ export async function chatMessages(customerDigits: string, since?: Date): Promis
 /** A free-form reply (only within 24 h of the customer's last message). Returns DoubleTick's message id. */
 export async function sendText(toDigits: string, text: string): Promise<string> {
   const r = await json<{ status?: string; messageId?: string; errorMessage?: string }>("POST", "/whatsapp/message/text", {
+    urgent: true,
     body: { to: `+${toDigits}`, from: `+${ourNumber()}`, content: { text } },
   });
   if (!r?.messageId || !["SENT", "ENQUEUED", "DELIVERED"].includes(String(r.status))) {
@@ -221,6 +247,7 @@ export async function sendableTemplates(force = false): Promise<Template[]> {
 /** Sends an approved template with its variables. Returns DoubleTick's message id. */
 export async function sendTemplate(toDigits: string, t: Template, values: string[]): Promise<string> {
   const r = await json<{ messages?: { status?: string; messageId?: string; errorMessage?: string }[] }>("POST", "/whatsapp/message/template", {
+    urgent: true,
     body: {
       messages: [
         {

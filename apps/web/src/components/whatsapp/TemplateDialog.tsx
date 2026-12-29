@@ -34,17 +34,20 @@ export function TemplateDialog({
   onClose,
   onSent,
   onOpenChat,
+  initialPhone,
 }: {
   /** Sending inside this DoubleTick chat; without it, the dialog starts a new chat. */
   chat?: { id: string; phone: string | null; name: string | null };
   onClose: () => void;
   onSent: (chatId: string) => void;
   onOpenChat?: (chatId: string) => void;
+  /** New chat only: the number to start with (e.g. a SalesIQ chat that no longer takes replies). */
+  initialPhone?: string;
 }) {
   const [templates, setTemplates] = useState<Template[] | null>(null);
   const [fromNumber, setFromNumber] = useState("");
   const [loadError, setLoadError] = useState("");
-  const [phone, setPhone] = useState("");
+  const [phone, setPhone] = useState(initialPhone ?? "");
   const [lookup, setLookup] = useState<Lookup | null>(null);
   const [lookupError, setLookupError] = useState("");
   const [picked, setPicked] = useState<string>("");

@@ -19,9 +19,35 @@ import {
   type Template,
 } from "../integrations/doubletick/client.js";
 import { loadContactBlocker } from "../services/suppressionService.js";
-import { fetchMessages, refreshConversation } from "../whatsapp/sync.js";
+import { fetchMessages, recompute, refreshConversation } from "../whatsapp/sync.js";
 import { dtId, ensureDtChat, isDtId } from "../whatsapp/doubletickSync.js";
 import { whatsappSyncStatus } from "../whatsapp/scheduler.js";
+
+/**
+ * After a reply: fetch the chat again in the background (the message as SalesIQ / DoubleTick stored
+ * it, who typed it, delivery ticks), so the person who sent it doesn't wait for that.
+ */
+function refreshSoon(id: string): void {
+  for (const ms of [1500, 8000]) setTimeout(() => void fetchMessages(id).catch(() => undefined), ms).unref();
+}
+
+/**
+ * A message DoubleTick has just taken (we have its id): stored at once so it shows straight away, with
+ * the inbox fields updated. The next refresh fills in DoubleTick's own time and the delivery ticks.
+ */
+async function storeSentNow(id: string, messageId: string, text: string, userId: string, userName: string): Promise<void> {
+  const now = Date.now();
+  await db
+    .insert(waMessages)
+    .values({ id: messageId, conversationId: id, timeMs: now, sentAt: new Date(now), senderType: "operator", kind: "text", text, sentByUserId: userId, sentByName: userName })
+    .onConflictDoNothing();
+  const [cv] = await db
+    .select({ cursor: waConversations.messageCursorMs, remote: waConversations.remoteModifiedMs })
+    .from(waConversations)
+    .where(eq(waConversations.id, id))
+    .limit(1);
+  await recompute(id, cv?.cursor ?? null, cv?.remote ?? null);
+}
 
 /**
  * The WhatsApp section's API: the chats of our two WhatsApp business numbers — one connected in Zoho
@@ -267,6 +293,11 @@ async function chatPayload(id: string, note?: string) {
       canReplyUntil: canReplyUntil(c.lastVisitorAt),
       // DoubleTick: outside the 24-hour window an approved template can still be sent.
       canSendTemplate: channel === "doubletick" && doubletickConfigured(),
+      // SalesIQ turns a chat nobody accepted there in time into a "request" (about 2 minutes after the
+      // customer's last message) and then refuses every reply, even inside WhatsApp's 24 hours. The
+      // page offers a DoubleTick template instead of a reply box. It reopens if the customer writes.
+      salesiqRequest: channel === "salesiq" && c.stateKey === "end" && c.statusLabel === "Converted As Request",
+      canStartOnDoubleTick: doubletickConfigured(),
       suppressed: Boolean(blocker?.blocksWhatsApp(c.email, c.phone)),
       refreshedAt: c.messagesSyncedAt,
     },
@@ -317,17 +348,21 @@ whatsappRouter.post(
     const { text } = z
       .object({ text: z.string().trim().min(1, "Type a message first").max(MAX_TEXT, `At most ${MAX_TEXT} characters`) })
       .parse(req.body);
-    const before = await loadChat(id);
-    const service = NUMBERS[channelOf(before.channel)].service;
-    // Latest state first, so the 24-hour check uses the customer's real last message.
-    try {
-      await refreshConversation(id);
-    } catch (err) {
-      throw new HttpError(UPSTREAM, `Couldn't reach ${service}: ${errorMessage(err)}`);
-    }
-    const c = await loadChat(id);
+    let c = await loadChat(id);
+    const service = NUMBERS[channelOf(c.channel)].service;
+    // The stored chat is kept fresh (an open chat refreshes every few seconds), so the reply goes out
+    // at once. Only when it says the 24 hours are up is SalesIQ / DoubleTick asked first: the customer
+    // may have written a moment ago. (Refreshing before every reply made each send wait for it.)
     if (!canReplyUntil(c.lastVisitorAt)) {
-      throw new HttpError(409, "WhatsApp only allows a reply within 24 hours of the customer's last message.");
+      try {
+        await refreshConversation(id);
+      } catch (err) {
+        throw new HttpError(UPSTREAM, `Couldn't reach ${service}: ${errorMessage(err)}`);
+      }
+      c = await loadChat(id);
+      if (!canReplyUntil(c.lastVisitorAt)) {
+        throw new HttpError(409, "WhatsApp only allows a reply within 24 hours of the customer's last message.");
+      }
     }
     const userName = await myName(req.user!.id, req.user!.name);
     let messageId: string | null = null;
@@ -354,10 +389,10 @@ whatsappRouter.post(
       throw new HttpError(UPSTREAM, `${service} didn't take the reply: ${msg}`);
     }
     await db.insert(waSends).values({ conversationId: id, text, userId: req.user!.id, userName, status: "SENT", messageId });
+    // SalesIQ gives no message id: the page shows the reply as sending until the refresh brings it.
+    if (messageId) await storeSentNow(id, messageId, text, req.user!.id, userName);
     await clearClosed(id);
-    // Pick the new message up (and who typed it); it is usually there within a second or two.
-    await new Promise((r) => setTimeout(r, 1500));
-    await fetchMessages(id).catch(() => undefined);
+    refreshSoon(id);
     res.json(await chatPayload(id));
   }),
 );
@@ -491,9 +526,9 @@ async function sendTemplateTo(customer: string, body: z.infer<typeof templateBod
     throw new HttpError(UPSTREAM, `DoubleTick didn't take the template: ${msg}`);
   }
   await db.insert(waSends).values({ conversationId: id, text: preview, kind: "template", templateName: t.name, userId, userName, status: "SENT", messageId: `dt-${remote}` });
+  await storeSentNow(id, `dt-${remote}`, preview, userId, userName);
   await clearClosed(id);
-  await new Promise((r) => setTimeout(r, 1500));
-  await fetchMessages(id).catch(() => undefined);
+  refreshSoon(id);
   return id;
 }
 
