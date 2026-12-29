@@ -928,7 +928,7 @@ function Dashboard({ dataset, currentUser, activeTab, setActiveTab, filters, set
           { label: 'UNIQUE INV',    val: formatNumber(kpis?.totalSignupsEver || 0), cls: '' },
           { label: 'ACTIVE',        val: formatNumber(kpis?.activeSubscribers || 0),       cls: 'ticker-pos' },
           { label: 'EXITED',        val: formatNumber(kpis?.exitedSubscribers || 0),       cls: 'ticker-neg' },
-          { label: 'NEW UNIQUE MTD',val: `+${formatNumber(kpis?.newUniqueMTD || 0)}`,      cls: 'ticker-pos' },
+          { label: 'NEW UNIQUE MTD',val: `+${formatNumber(kpis?.newUniqueEmailsMTD || 0)}`,      cls: 'ticker-pos' },
           { label: 'RENEWALS MTD',  val: `+${formatNumber(kpis?.renewalsMTD || 0)}`,       cls: 'ticker-pos' },
           { label: 'RETENTION',     val: `${kpis?.retentionRate || 0}%`,                   cls: 'ticker-pos' },
           { label: 'RENEWAL RATE',  val: `${kpis?.renewalRate || 0}%`,                     cls: 'ticker-pos' },

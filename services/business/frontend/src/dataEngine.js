@@ -625,15 +625,28 @@ export function getSummaryKPIs(currentMaster, rawData) {
   // New basket subscriptions (Cycle 1) this month, one per investor per basket — the same person
   // joining 2 baskets counts twice here, once in newMTD_PANs.
   const newMTD_Subs = new Set();
+  // The New Unique (MTD) card counts people by email, as the team counts them in Excel, leaving out
+  // a new subscription already unsubscribed (the user, 2026-12-29). Net growth and the retention rate
+  // keep counting by PAN, unchanged. firstStartByEmail: each person's earliest subscription start in
+  // any basket, to tell those completely new this month from existing or returning clients.
+  const newMTD_Emails = new Set();
+  const firstStartByEmail = new Map();
   for (const r of normalized) {
     const pan = String(r.PAN || r.Email || '').trim().toUpperCase();
     if (!pan) continue;
     const s = parseExcelDate(r['Subscription Start Date']);
+    const emailKey = String(r.Email || '').trim().toLowerCase() || pan;
     if (s) {
       const t = s.getTime();
+      const seenFirst = firstStartByEmail.get(emailKey);
+      if (seenFirst === undefined || t < seenFirst) firstStartByEmail.set(emailKey, t);
       if (t >= mStartT && t <= mEndT) {
         const cycle = Number(r['Cycle Number']) || 0;
-        if (cycle <= 1) { newMTD_PANs.add(pan); newMTD_Subs.add(rowKeys(r).bk); }
+        if (cycle <= 1) {
+          newMTD_PANs.add(pan);
+          newMTD_Subs.add(rowKeys(r).bk);
+          if (String(r['Cycle Level Status'] || '').trim().toUpperCase() !== 'UNSUBSCRIBED') newMTD_Emails.add(emailKey);
+        }
         else renewalMTD_PANs.add(pan);
       }
     }
@@ -652,6 +665,9 @@ export function getSummaryKPIs(currentMaster, rawData) {
     }
   }
   const newUniqueMTD  = newMTD_PANs.size;
+  const newUniqueEmailsMTD = newMTD_Emails.size;
+  let brandNewMTD = 0;
+  for (const e of newMTD_Emails) if (firstStartByEmail.get(e) >= mStartT) brandNewMTD++;
   const renewalsMTD   = renewalMTD_PANs.size;
   const exitedMTD     = exitedMTD_PANs.size;
   const exitedLastMonth = exitedLM_PANs.size;
@@ -733,6 +749,11 @@ export function getSummaryKPIs(currentMaster, rawData) {
     exitedSubscribers: uniquePANs.size - uniqueActivePANs.size,
 
     // MTD / LM movement — unique investors, not subscription rows
+    // Shown on the New Unique (MTD) card and the ticker: by email. newUniqueMTD (by PAN) feeds the rest.
+    newUniqueEmailsMTD,
+    // Of those: never subscribed to any basket before this month, and the rest (existing or returning).
+    brandNewMTD,
+    existingNewMTD: newUniqueEmailsMTD - brandNewMTD,
     newUniqueMTD,
     newSubscriptionsMTD: newMTD_Subs.size,
     renewalsMTD,

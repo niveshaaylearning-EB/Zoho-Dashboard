@@ -177,11 +177,11 @@ export default memo(function Tab01Executive({ kpis, prevKpis, monthly, retention
     // ── Row 2: MTD movement ───────────────────────────────────────────
     {
       label: 'New Unique (MTD)',
-      value: `+${formatExact(kpis.newUniqueMTD)}`,
+      value: `+${formatExact(kpis.newUniqueEmailsMTD)}`,
       icon: '🆕', accent: 'var(--accent-green)',
-      sub: 'Cycle 1 starts this month',
-      tooltip: 'First-time signups (Cycle 1) that started this calendar month. Always the real current month — not affected by the Period filter.',
-      trend: `+${formatExact(kpis.newUniqueMTD)}`, trendDir: 'up',
+      sub: `${formatExact(kpis.brandNewMTD)} completely new · ${formatExact(kpis.existingNewMTD)} existing or returning`,
+      tooltip: 'Investors (counted by email) with a new basket subscription (Cycle 1) that started this calendar month, leaving out any already unsubscribed — someone who joined 2 baskets counts once. Completely new: never subscribed to any basket before this month. Existing or returning: subscribed before (added another basket, or came back). Always the real current month — not affected by the Period filter.',
+      trend: `+${formatExact(kpis.newUniqueEmailsMTD)}`, trendDir: 'up',
     },
     {
       label: 'New Subscriptions (MTD)',
