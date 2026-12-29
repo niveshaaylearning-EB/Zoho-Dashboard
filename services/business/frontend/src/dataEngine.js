@@ -622,6 +622,9 @@ export function getSummaryKPIs(currentMaster, rawData) {
 
   // MTD counts as unique investors (PANs), not subscription rows
   const newMTD_PANs = new Set(), renewalMTD_PANs = new Set(), exitedMTD_PANs = new Set(), exitedLM_PANs = new Set();
+  // New basket subscriptions (Cycle 1) this month, one per investor per basket — the same person
+  // joining 2 baskets counts twice here, once in newMTD_PANs.
+  const newMTD_Subs = new Set();
   for (const r of normalized) {
     const pan = String(r.PAN || r.Email || '').trim().toUpperCase();
     if (!pan) continue;
@@ -630,7 +633,7 @@ export function getSummaryKPIs(currentMaster, rawData) {
       const t = s.getTime();
       if (t >= mStartT && t <= mEndT) {
         const cycle = Number(r['Cycle Number']) || 0;
-        if (cycle <= 1) newMTD_PANs.add(pan);
+        if (cycle <= 1) { newMTD_PANs.add(pan); newMTD_Subs.add(rowKeys(r).bk); }
         else renewalMTD_PANs.add(pan);
       }
     }
@@ -731,6 +734,7 @@ export function getSummaryKPIs(currentMaster, rawData) {
 
     // MTD / LM movement — unique investors, not subscription rows
     newUniqueMTD,
+    newSubscriptionsMTD: newMTD_Subs.size,
     renewalsMTD,
     newMTD: newUniqueMTD + renewalsMTD,
     exitedMTD,

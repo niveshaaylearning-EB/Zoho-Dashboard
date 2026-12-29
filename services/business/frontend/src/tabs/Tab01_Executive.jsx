@@ -184,6 +184,14 @@ export default memo(function Tab01Executive({ kpis, prevKpis, monthly, retention
       trend: `+${formatExact(kpis.newUniqueMTD)}`, trendDir: 'up',
     },
     {
+      label: 'New Subscriptions (MTD)',
+      value: `+${formatExact(kpis.newSubscriptionsMTD)}`,
+      icon: '🧾', accent: 'var(--accent-green)',
+      sub: 'Cycle 1 starts this month, per basket',
+      tooltip: 'Every new basket subscription (Cycle 1) that started this calendar month — an investor who joined 2 baskets counts as 2 here, but once in New Unique (MTD). Always the real current month.',
+      trend: `+${formatExact(kpis.newSubscriptionsMTD)}`, trendDir: 'up',
+    },
+    {
       label: 'Renewals (MTD)',
       value: `+${formatExact(kpis.renewalsMTD)}`,
       icon: '🔄', accent: 'var(--accent-teal)',

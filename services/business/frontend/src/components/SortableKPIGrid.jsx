@@ -44,9 +44,17 @@ export default function SortableKPIGrid({ cards, storageKey, style, cols = '175p
     try {
       const saved = JSON.parse(localStorage.getItem(`nia_kpi_${storageKey}`));
       const ids   = cards.map(c => c.id);
-      // Only restore if the saved set exactly matches current cards
-      if (Array.isArray(saved) && saved.length === ids.length && saved.every(id => ids.includes(id)))
-        return saved;
+      if (Array.isArray(saved)) {
+        // Keep the saved order for cards that still exist. A card added since then goes in right
+        // after the card it follows by default, so a new card doesn't reset someone's order.
+        const order = saved.filter(id => ids.includes(id));
+        ids.forEach((id, i) => {
+          if (order.includes(id)) return;
+          const at = i === 0 ? -1 : order.indexOf(ids[i - 1]);
+          order.splice(at + 1, 0, id);
+        });
+        return order;
+      }
     } catch { /* ignore */ }
     return cards.map(c => c.id);
   });
