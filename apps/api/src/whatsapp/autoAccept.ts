@@ -1,5 +1,6 @@
 import { env } from "../config/env.js";
 import { listConversations, pickupConversation, salesiqConfigured, SalesiqError } from "../integrations/salesiq/client.js";
+import { logAudit } from "../services/jobService.js";
 import { isOurWhatsapp, refreshConversation } from "./sync.js";
 
 /**
@@ -13,6 +14,10 @@ import { isOurWhatsapp, refreshConversation } from "./sync.js";
  * Accepting sends the client nothing: it only assigns the chat. A chat is tried at most twice in
  * ten minutes, so one SalesIQ refuses (already taken, no longer waiting) is not asked about again
  * every few seconds. 0 = off. The SalesIQ webhook, if it is ever set up, makes no difference here.
+ *
+ * Each acceptance and each refusal is also written to audit_logs (whatsapp.auto_accept /
+ * whatsapp.auto_accept_refused, the SalesIQ chat id only, no phone or name), so it can be checked
+ * from the database at any time.
  */
 const tried = new Map<string, { n: number; at: number }>();
 let timer: ReturnType<typeof setInterval> | null = null;
@@ -53,9 +58,11 @@ async function round() {
         tried.set(c.id, { n: 2, at: now });
         console.log(`[whatsapp] auto-accepted SalesIQ chat ${c.id} (${c.chat_status?.label ?? c.chat_status?.state_key})`);
         void refreshConversation(c.id).catch(() => undefined);
+        void logAudit({ action: "whatsapp.auto_accept", entityType: "salesiq_chat", entityId: c.id, details: { state: c.chat_status?.state_key ?? null, label: c.chat_status?.label ?? null } }).catch(() => undefined);
       } catch (err) {
         stats.refused++;
         stats.lastError = err instanceof SalesiqError ? `${err.status}: ${err.message}` : String(err instanceof Error ? err.message : err);
+        void logAudit({ action: "whatsapp.auto_accept_refused", entityType: "salesiq_chat", entityId: c.id, details: { state: c.chat_status?.state_key ?? null, label: c.chat_status?.label ?? null, code: err instanceof SalesiqError ? err.code ?? null : null, error: stats.lastError } }).catch(() => undefined);
         console.warn(`[whatsapp] couldn't auto-accept chat ${c.id} (${c.chat_status?.label ?? c.chat_status?.state_key}): ${stats.lastError}`);
       }
     }
