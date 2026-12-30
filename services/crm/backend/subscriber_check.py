@@ -14,10 +14,18 @@ Every lead marked Confirmed is looked up there, read-only:
     not_active  = found in the file, but only requested access / unsubscribed / no basket in the latest file;
     not_found   = no subscriber with that mobile number or e-mail.
 
-Confirmed automatically: on each full run, an open lead (or one marked Not Interested) whose mobile
-number or e-mail belongs to an active subscriber in the file is marked Confirmed under its RM, with a
-journey entry signed "Subscriber check" saying how it was matched. Leads handed to the AIF team are left
-alone, and a lead is confirmed this way only once (if someone un-confirms it, it stays that way). SUBSCRIBER_AUTO_CONFIRM=false turns this off.
+Confirmed automatically: on each full run, an open lead (or one marked Not Interested) is marked
+Confirmed under its RM only if the person CONVERTED ON OR AFTER THE DAY THE LEAD CAME IN (the same day
+counts), read from the paid cycles of the Business analysis file (nia_analyser, the active upload; private
+baskets left out, as Business analysis and Lead business do), matched by mobile number or e-mail:
+  * a new client: their first ever paid cycle started on or after the lead day; or
+  * a new basket: a basket's first paid cycle (Cycle Number 1) started on or after the lead day.
+A renewal of a basket they already had does not count, and being an existing subscriber does not count
+(asked 2026-12-30: before that, any active subscriber was confirmed, so long-standing clients who filled
+a website form were confirmed under the RM; undo_unearned_auto_confirms() took those back once).
+The journey entry is signed "Subscriber check" and says what was bought and when. Leads handed to the AIF
+team are left alone, and if a person changes the status after an automatic confirm, that decision stands.
+SUBSCRIBER_AUTO_CONFIRM=false turns this off.
 
 When it runs: once a day (the first half-hour tick from 8:00 India time), again whenever a new file has
 been uploaded (checked every 30 minutes), straight away when a lead is confirmed, and when an admin
@@ -150,38 +158,121 @@ def auto_confirm_enabled() -> bool:
     return os.getenv("SUBSCRIBER_AUTO_CONFIRM", "true").strip().lower() not in ("0", "false", "no", "off")
 
 
+BA = "nia_analyser"                  # Business analysis schema (its active upload holds the paid cycles)
+_PRIVATE = re.compile(r"private", re.I)
+_paid_cache: dict = {"key": None, "rows": None}
+
+
+def _paid_cycles(session: Session, phones: list, emails: list) -> Optional[list]:
+    """Paid cycles (non-private) of these mobiles / e-mails in the Business analysis file:
+    [(phone10, email, basket, start 'YYYY-MM-DD', cycle number)]. None when that file isn't there,
+    so nothing is confirmed without proof. Reading the file takes a few seconds, so the answer is
+    kept until the file or the people asked about change."""
+    try:
+        up = session.exec(text(f"SELECT id FROM {BA}.upload_sessions WHERE is_active ORDER BY uploaded_at DESC LIMIT 1")).first()
+    except Exception:   # Business analysis not set up in this database
+        session.rollback()
+        return None
+    if not up:
+        return None
+    phones, emails = sorted(set(phones)), sorted(set(emails))
+    key = (str(up[0]), tuple(phones), tuple(emails))
+    if _paid_cache["key"] == key:
+        return _paid_cache["rows"]
+    rows = []
+    if phones or emails:
+        rows = session.exec(text(f"""
+            SELECT RIGHT(regexp_replace(COALESCE(v->>'Contact', ''), '[^0-9]', '', 'g'), 10),
+                   LOWER(TRIM(COALESCE(v->>'Email', ''))), TRIM(COALESCE(v->>'Smallcase Name', '')),
+                   SUBSTRING(COALESCE(v->>'Subscription Start Date', '') FROM '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}'),
+                   v->>'Cycle Number'
+            FROM {BA}.upload_data d, json_array_elements(d.rows_json) v
+            WHERE d.session_id = :sid
+              AND UPPER(TRIM(COALESCE(v->>'Plan Amount Payment Status', ''))) = 'SUCCESS'
+              -- IN (SELECT UNNEST(..)) is a hashed lookup; = ANY(array) compares every row with every entry
+              AND (RIGHT(regexp_replace(COALESCE(v->>'Contact', ''), '[^0-9]', '', 'g'), 10) IN (SELECT UNNEST(CAST(:phones AS TEXT[])))
+                   OR LOWER(TRIM(COALESCE(v->>'Email', ''))) IN (SELECT UNNEST(CAST(:emails AS TEXT[]))))"""),
+            params={"sid": up[0], "phones": phones, "emails": emails}).all()
+    out = []
+    for ph, em, basket, start, cyc in rows:
+        if not basket or _PRIVATE.search(basket) or not start:
+            continue
+        try:
+            n = int(float(cyc or 0))
+        except ValueError:
+            n = 0
+        out.append((ph or "", em or "", basket, start, n))
+    _paid_cache.update(key=key, rows=out)
+    return out
+
+
+def _conversion(cycles: list, ph: str, em: str, since: Optional[str]) -> Optional[str]:
+    """Why this lead counts as converted on or after its lead day (the journey text), or None."""
+    if not since:
+        return None
+    mine = [c for c in cycles if (len(ph) == 10 and c[0] == ph) or (em and "@" in em and c[1] == em)]
+    if not mine:
+        return None
+    first = min(c[3] for c in mine)
+    after = sorted((c for c in mine if c[3] >= since), key=lambda c: (c[3], c[2]))
+    if not after:
+        return None
+    if first >= since:
+        picked = [c for c in after if c[3] == after[0][3]]
+        what = "their first paid subscription"
+    else:
+        picked = [c for c in after if c[4] == 1]
+        if not picked:
+            return None   # only renewals of baskets they already had
+        what = "a new basket"
+    names = ", ".join(dict.fromkeys(c[2] for c in picked))
+    return f"{what} ({names}) started on {picked[0][3]}"
+
+
+def _how(ph: str, em: str, cycles: list) -> str:
+    by_phone = len(ph) == 10 and any(c[0] == ph for c in cycles)
+    by_email = bool(em) and any(c[1] == em for c in cycles)
+    return " and ".join(w for w, on in (("mobile number", by_phone), ("e-mail", by_email)) if on) or "mobile number or e-mail"
+
+
 def _auto_confirm(session: Session) -> list:
-    """Open / Not Interested leads that the file shows as active subscribers: confirmed now (not committed
-    here; run() commits it with the check). Returns their ids."""
-    rows = session.exec(text(f"""
+    """Open / Not Interested leads that converted on or after their lead day: confirmed now (not
+    committed here; run() commits it with the check). Returns their ids."""
+    # Materialized sets + IN (subquery) so the subscriber file is hashed once, not searched per lead.
+    leads = session.exec(text(f"""
         WITH l AS MATERIALIZED (
             SELECT t.id, RIGHT(regexp_replace(COALESCE(t.contact, ''), '[^0-9]', '', 'g'), 10) AS ph,
-                   LOWER(TRIM(COALESCE(t.email, ''))) AS em
+                   LOWER(TRIM(COALESCE(t.email, ''))) AS em, TO_CHAR(t.created_at, 'YYYY-MM-DD') AS since
             FROM {T_CLIENTS} t WHERE COALESCE({latest_status_expr('t')}, '') NOT IN ('Subscribed', :aif)
-              -- once per lead: if someone un-confirms it afterwards, that decision stands
+              -- a person changed the status after an automatic confirm: that decision stands
               AND NOT EXISTS (SELECT 1 FROM {T_JOURNEY} a WHERE a.client_id = t.id AND a.created_by = :by
-                              AND a.follow_up_status = 'Subscribed')
+                                AND a.follow_up_status = 'Subscribed'
+                                AND EXISTS (SELECT 1 FROM {T_JOURNEY} h WHERE h.client_id = t.id AND h.created_by <> :by
+                                              AND COALESCE(h.follow_up_status, '') <> ''
+                                              AND (h.created_at, h.id) > (a.created_at, a.id)))
         ), s AS MATERIALIZED (
-            SELECT c.id, RIGHT(regexp_replace(COALESCE(c.phone, ''), '[^0-9]', '', 'g'), 10) AS ph,
+            SELECT RIGHT(regexp_replace(COALESCE(c.phone, ''), '[^0-9]', '', 'g'), 10) AS ph,
                    LOWER(TRIM(COALESCE(c.email, ''))) AS em
             FROM {HUB}.clients c
-            WHERE EXISTS (SELECT 1 FROM {HUB}.client_portfolios p WHERE p.client_id = c.id AND UPPER(p.subscription_status) = ANY(:active))
-        ), m AS (
-            SELECT l.id AS lid, s.id AS sid, TRUE AS by_phone, FALSE AS by_email FROM l JOIN s ON s.ph = l.ph WHERE LENGTH(l.ph) = 10
-            UNION ALL
-            SELECT l.id, s.id, FALSE, TRUE FROM l JOIN s ON s.em = l.em WHERE l.em <> '' AND POSITION('@' IN l.em) > 1
         )
-        SELECT m.lid, BOOL_OR(m.by_phone), BOOL_OR(m.by_email),
-               (SELECT STRING_AGG(DISTINCT p.portfolio_name, ', ') FROM {HUB}.client_portfolios p
-                WHERE p.client_id = ANY(ARRAY_AGG(m.sid)) AND UPPER(p.subscription_status) = ANY(:active))
-        FROM m GROUP BY m.lid ORDER BY m.lid
-    """), params={"aif": TRANSFERRED_AIF, "active": list(ACTIVE), "by": AUTO_BY}).all()
+        -- only people in the subscriber file at all (any status), so the paid-cycle read stays small
+        SELECT l.id, l.ph, l.em, l.since FROM l
+        WHERE (LENGTH(l.ph) = 10 AND l.ph IN (SELECT ph FROM s))
+           OR (POSITION('@' IN l.em) > 1 AND l.em IN (SELECT em FROM s))
+        ORDER BY l.id
+    """), params={"aif": TRANSFERRED_AIF, "by": AUTO_BY}).all()
+    if not leads:
+        return []
+    cycles = _paid_cycles(session, [l[1] for l in leads if len(l[1]) == 10], [l[2] for l in leads if "@" in l[2]])
+    if cycles is None:
+        return []
     done = []
-    for lid, by_phone, by_email, baskets in rows:
-        how = " and ".join(w for w, on in (("mobile number", by_phone), ("e-mail", by_email)) if on)
-        msg = f"Confirmed automatically: found as an active subscriber in the client file (matched by {how})."
-        if baskets:
-            msg += f" Basket{'s' if ',' in baskets else ''}: {baskets}."
+    for lid, ph, em, since in leads:
+        why = _conversion(cycles, ph, em, since)
+        if not why:
+            continue
+        msg = (f"Confirmed automatically: {why}, on or after the day the lead came in ({since}); "
+               f"matched by {_how(ph, em, cycles)}.")
         session.exec(text(f"""
             INSERT INTO {T_JOURNEY} (client_id, follow_up_status, message, created_by, entry_kind)
             VALUES (:c, 'Subscribed', :m, :by, 'close')
@@ -189,6 +280,69 @@ def _auto_confirm(session: Session) -> list:
         sync_follow_up_reminder(session, int(lid))
         done.append(int(lid))
     return done
+
+
+def unearned_auto_confirms(session: Session) -> Optional[list]:
+    """Leads confirmed automatically (by the old rule) that are still Confirmed only because of that, and
+    did not convert on or after their lead day: [(id, status to go back to, lead day)]. None without
+    the Business analysis file."""
+    rows = session.exec(text(f"""
+        SELECT t.id, RIGHT(regexp_replace(COALESCE(t.contact, ''), '[^0-9]', '', 'g'), 10),
+               LOWER(TRIM(COALESCE(t.email, ''))), TO_CHAR(t.created_at, 'YYYY-MM-DD'),
+               (SELECT p.follow_up_status FROM {T_JOURNEY} p
+                WHERE p.client_id = t.id AND COALESCE(p.follow_up_status, '') <> ''
+                  AND (p.created_at, p.id) < (cur.created_at, cur.id)
+                ORDER BY p.created_at DESC, p.id DESC LIMIT 1)
+        FROM {T_CLIENTS} t
+        JOIN LATERAL (SELECT j.created_by, j.created_at, j.id FROM {T_JOURNEY} j
+                      WHERE j.client_id = t.id AND COALESCE(j.follow_up_status, '') <> ''
+                      ORDER BY j.created_at DESC, j.id DESC LIMIT 1) cur ON TRUE
+        WHERE {latest_status_expr('t')} = 'Subscribed' AND cur.created_by = :by
+        ORDER BY t.id
+    """), params={"by": AUTO_BY}).all()
+    if not rows:
+        return []
+    cycles = _paid_cycles(session, [r[1] for r in rows if len(r[1]) == 10], [r[2] for r in rows if "@" in r[2]])
+    if cycles is None:
+        return None
+    out = []
+    for lid, ph, em, since, before in rows:
+        if _conversion(cycles, ph, em, since):
+            continue
+        back = before if before and before not in ("Subscribed", "Revived") else "Revived"
+        out.append((int(lid), back, since))
+    return out
+
+
+UNDO_MARK = "undo-old-auto-confirms-2026-12-30"
+
+
+def undo_unearned_auto_confirms(session: Session) -> int:
+    """Once (asked 2026-12-30): takes back the automatic confirms made under the old rule for people who
+    did not convert on or after their lead day. Each goes back to the status it had before (a lead
+    with none, or 'Revived', reopens as Revived), with a journey entry saying why. Not committed here."""
+    done = session.exec(text(f"SELECT 1 FROM {T_STATE} WHERE id = 2 AND file_stamp = :m"), params={"m": UNDO_MARK}).first()
+    if done:
+        return 0
+    todo = unearned_auto_confirms(session)
+    if todo is None:
+        return 0    # no Business analysis file yet: try again on a later run
+    for lid, back, since in todo:
+        msg = ("Automatic confirmation taken back: this person was already a subscriber and did not take a new "
+               f"subscription or a new basket on or after the day the lead came in ({since}), so it does not count "
+               "as a conversion from this lead.")
+        session.exec(text(f"""
+            INSERT INTO {T_JOURNEY} (client_id, follow_up_status, message, created_by, entry_kind)
+            VALUES (:c, :s, :m, :by, :k)
+        """), params={"c": lid, "s": back, "m": msg, "by": AUTO_BY, "k": "close" if back == "Not Interested" else "revive"})
+        sync_follow_up_reminder(session, lid)
+    session.exec(text(f"""
+        INSERT INTO {T_STATE} (id, last_run_at, file_stamp, subscribers, last_error) VALUES (2, :w, :m, :n, NULL)
+        ON CONFLICT (id) DO UPDATE SET last_run_at = EXCLUDED.last_run_at, file_stamp = EXCLUDED.file_stamp,
+                                       subscribers = EXCLUDED.subscribers
+    """), params={"w": now_ist(), "m": UNDO_MARK, "n": len(todo)})
+    logger.info("Subscriber check: took back %d automatic confirms made under the old rule", len(todo))
+    return len(todo)
 
 
 def run(session: Session, client_ids: Optional[Iterable[int]] = None) -> dict:
@@ -204,6 +358,8 @@ def run(session: Session, client_ids: Optional[Iterable[int]] = None) -> dict:
                 session.commit()
             return {"available": False}
         info = file_info(session)
+        if ids is None:
+            undo_unearned_auto_confirms(session)
         auto = _auto_confirm(session) if ids is None and auto_confirm_enabled() else []
         where = f"{latest_status_expr('t')} = 'Subscribed'"
         params: dict = {}
@@ -290,7 +446,10 @@ def maybe_run(session: Session, now: Optional[datetime] = None) -> Optional[dict
     stamp = file_info(session)["stamp"]
     daily_due = now.hour >= RUN_FROM_HOUR and (st is None or st[0] is None or st[0].date() < now.date())
     new_file = st is not None and st[1] is not None and st[1] != stamp
-    if daily_due or new_file or st is None:
+    # The one-time take-back of old automatic confirms runs at the first tick after it ships.
+    undo_due = session.exec(text(f"SELECT 1 FROM {T_STATE} WHERE id = 2 AND file_stamp = :m"),
+                            params={"m": UNDO_MARK}).first() is None
+    if daily_due or new_file or st is None or undo_due:
         return run(session)
     return None
 

@@ -120,7 +120,7 @@ function SubscriberCheckStrip({ sum, verified, onPick, isAdmin, onRun, running }
                     <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">Did they really subscribe?</h3>
                     <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                         {sum.available
-                            ? <>Each confirmed lead is looked up in the subscriber file uploaded in Communication, by mobile number and e-mail: daily, after every new upload, and right after Confirm. Open leads found there as active subscribers are confirmed automatically.
+                            ? <>Each confirmed lead is looked up in the subscriber file uploaded in Communication, by mobile number and e-mail: daily, after every new upload, and right after Confirm. An open lead is confirmed automatically only when, on or after the day it came in, the person paid for their first subscription or a new basket (from the Business analysis file); renewals and existing subscriptions don't count.
                                 {sum.file_updated_at && <> File updated {fmtDateTime(sum.file_updated_at)}.</>}{sum.last_run_at && <> Last checked {fmtDateTime(sum.last_run_at)}.</>}</>
                             : 'The subscriber file has not been uploaded in Communication yet, so confirmed leads cannot be checked.'}
                     </p>
@@ -236,7 +236,7 @@ export default function Confirmed() {
             setCheckSum(r.summary);
             const auto = r.result?.auto_confirmed || 0;
             toast.success(`Checked ${r.result?.checked ?? 0} confirmed lead${r.result?.checked === 1 ? '' : 's'}: ${r.summary.subscribed} really subscribed.`
-                + (auto ? ` ${auto} open lead${auto === 1 ? ' was' : 's were'} found subscribed and confirmed automatically.` : ''));
+                + (auto ? ` ${auto} open lead${auto === 1 ? ' was' : 's were'} confirmed automatically (subscribed on or after the lead came in).` : ''));
             load(); refreshBusiness();
         } catch (e) { toast.error(e?.response?.data?.detail || 'Could not run the check.'); }
         finally { setRunning(false); }
