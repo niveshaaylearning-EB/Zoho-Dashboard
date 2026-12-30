@@ -20,7 +20,10 @@ the same cycle twice in the file counted once):
                     rows, list price minus paid instead, the same correction Business analysis makes);
   * price now     = paid on the basket's latest paid cycle (with its plan length, e.g. 6m);
   * business      = paid, summed over every paid cycle (all time);
-  * since lead    = the same, for cycles that started on or after the day the lead came in;
+  * since lead    = the same, for NEW subscriptions only: a subscription (basket) whose first paid cycle
+                    started on or after the day the lead came in, with all its paid cycles. Renewals of a
+                    basket the client already had before the lead are left out (asked 2026-12-30), the
+                    same rule as the automatic confirm in subscriber_check.py;
   * existing      = the client's first paid cycle started before the lead came in.
 
 Reading the file takes ~15 s on the database, so the answer is worked out in the background and kept
@@ -217,10 +220,11 @@ def _compute(engine, lead_list: list, up) -> dict:
         for sub, cs in subs.items():
             cs.sort(key=lambda c: c["cycle"])
             paid = [c for c in cs if c["paid"]]
-            since = [c for c in paid if l["since"] and c["start"] and c["start"] >= l["since"]]
+            starts = [c["start"] for c in paid if c["start"]]
+            # A new subscription: its first paid cycle started on or after the lead day.
+            since = paid if (l["since"] and starts and min(starts) >= l["since"]) else []
             latest = cs[-1]
             active = latest["status"] in ACTIVE
-            starts = [c["start"] for c in paid if c["start"]]
             last_paid = paid[-1] if paid else None
             if starts and (first is None or min(starts) < first):
                 first = min(starts)

@@ -33,7 +33,7 @@ function BusinessStrip({ biz }) {
     const t = biz.totals;
     const tiles = t ? [
         { label: 'Business since the leads came in', value: inrShort(t.since_lead), sub: `${t.since_payments} payments`,
-          hint: 'What they paid (Payment Amount) on the cycles that started on or after the day each lead came in.' },
+          hint: 'What they paid (Payment Amount) on new subscriptions only: baskets whose first paid cycle started on or after the day each lead came in. Renewals of baskets they already had are left out.' },
         { label: 'All-time paid by these clients', value: inrShort(t.business), sub: `list price ${inrShort(t.list_value)}`,
           hint: 'What they paid (Payment Amount) on every paid cycle, including before they became leads; list price = Plan Amount.' },
         { label: 'They pay now', value: inrShort(t.current_price), sub: `list price ${inrShort(t.current_list)}`,
@@ -280,7 +280,7 @@ export default function Confirmed() {
                         <colgroup><col /><col className="w-[160px]" /><col className="w-[200px]" /><col className="w-[190px]" />{showBusiness && <col className="w-[200px]" />}<col className="w-[150px]" /><col className="w-[260px]" /></colgroup>
                         <thead className={TABLE.head}>
                             <tr>{['Lead', 'Handled by', 'Confirmed on', 'Subscriber check', ...(showBusiness ? ['Business (paid)'] : []), 'Expected investment', 'Note'].map((h) => (
-                                <th key={h} className={TABLE.th} title={h.startsWith('Business') ? 'What they paid since the lead came in (large), all-time, what they pay now, and the discount given. Only you can see this column.' : undefined}>{h}</th>))}</tr>
+                                <th key={h} className={TABLE.th} title={h.startsWith('Business') ? 'What they paid on new subscriptions since the lead came in (large), all-time, what they pay now, and the discount given. Only you can see this column.' : undefined}>{h}</th>))}</tr>
                         </thead>
                         <tbody>
                             {loading && rows.length === 0 ? Array.from({ length: 6 }).map((_, i) => (
