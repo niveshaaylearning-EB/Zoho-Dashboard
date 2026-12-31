@@ -191,6 +191,8 @@ async function doFetch(conversationId: string): Promise<void> {
           delivery: sql`excluded.delivery`,
           errorCode: sql`excluded.error_code`,
           kind: sql`excluded.kind`,
+          // A file sent from the dashboard is stored first with the upload's link; DoubleTick's own copy wins.
+          file: sql`coalesce(excluded.file, ${waMessages.file})`,
           sentByUserId: sql`coalesce(${waMessages.sentByUserId}, excluded.sent_by_user_id)`,
           sentByName: sql`coalesce(${waMessages.sentByName}, excluded.sent_by_name)`,
         },

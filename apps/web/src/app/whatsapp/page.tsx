@@ -1,15 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { NavBar } from "@/components/NavBar";
 import { api, ApiError } from "@/lib/apiClient";
-import { IconArrowDown, IconBack, IconChat, IconCheck, IconClock, IconCopy, IconInfo, IconPlus, IconSearch, IconSend, IconShield, IconTemplate } from "@/components/whatsapp/icons";
+import { IconArrowDown, IconBack, IconChat, IconCheck, IconClip, IconClock, IconClose, IconCopy, IconInfo, IconPlus, IconSearch, IconSend, IconShield, IconTemplate } from "@/components/whatsapp/icons";
 import {
   Avatar,
   Bubble,
   dayKey,
   dayLabel,
   duration,
+  fileSize,
   fullWhen,
   GroupChip,
   Lightbox,
@@ -477,6 +478,20 @@ function InboxRow({ c, active, assignee, onClick }: { c: Row; active: boolean; a
 }
 
 // ── One chat ────────────────────────────────────────────────────────────────────────────────────
+// What the attach button takes: the same list the server checks (apps/api/src/whatsapp/outgoingFile.ts),
+// which also looks at each file's contents. WhatsApp's own limit is 16 MB.
+const ATTACH_TYPES = ["pdf", "jpg", "jpeg", "png", "mp4", "docx", "xlsx", "pptx", "doc", "xls", "ppt", "txt", "csv"];
+const ATTACH_MAX = 16 * 1024 * 1024;
+const MAX_CAPTION = 1000;
+
+function attachProblem(f: File): string | null {
+  const ext = /\.([a-z0-9]{2,5})$/i.exec(f.name)?.[1]?.toLowerCase() ?? "";
+  if (!ATTACH_TYPES.includes(ext)) return "Send a PDF, a photo (JPG or PNG), an MP4 video, or a Word, Excel, PowerPoint, text or CSV file.";
+  if (f.size === 0) return "That file is empty.";
+  if (f.size > ATTACH_MAX) return "WhatsApp takes files up to 16 MB.";
+  return null;
+}
+
 function ChatView({
   id,
   team,
@@ -495,7 +510,10 @@ function ChatView({
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   // Replies shown the moment Send is pressed, until the chat has them back (sentAt: when the server took it).
-  const [pending, setPending] = useState<{ id: string; text: string; at: string; sentAt?: number }[]>([]);
+  const [pending, setPending] = useState<{ id: string; text: string; at: string; sentAt?: number; fileName?: string }[]>([]);
+  // A file picked with the attach button (or pasted): goes out with the typed text as its caption.
+  const [attachment, setAttachment] = useState<File | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
   const [sendError, setSendError] = useState("");
   const [showDetails, setShowDetails] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
@@ -556,14 +574,73 @@ function ChatView({
     setPending((list) => {
       const next = list.filter(
         (p) =>
-          !chat.messages.some((m) => m.from === "operator" && (m.text ?? "").trim() === p.text && Date.parse(m.at) >= Date.parse(p.at) - 120_000) &&
+          !chat.messages.some(
+            (m) =>
+              m.from === "operator" &&
+              Date.parse(m.at) >= Date.parse(p.at) - 120_000 &&
+              (p.fileName ? m.kind === "file" && m.file?.name === p.fileName : (m.text ?? "").trim() === p.text),
+          ) &&
           !(p.sentAt && Date.now() - p.sentAt > 60_000),
       );
       return next.length === list.length ? list : next;
     });
   }, [chat]);
 
+  function attach(f: File | null | undefined) {
+    if (!f) return;
+    const problem = attachProblem(f);
+    setSendError(problem ?? "");
+    if (!problem) {
+      setAttachment(f);
+      box.current?.focus();
+    }
+  }
+
+  // A screenshot pasted into the reply box is attached (as a PNG), as in WhatsApp itself.
+  function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const f = Array.from(e.clipboardData.files)[0];
+    if (!f) return;
+    e.preventDefault();
+    attach(f.name && f.name !== "image.png" ? f : new File([f], `screenshot-${Date.now()}.png`, { type: f.type }));
+  }
+
+  async function sendFile(file: File) {
+    const caption = text.trim();
+    if (caption.length > MAX_CAPTION) {
+      setSendError(`A message with a file can be at most ${MAX_CAPTION} characters.`);
+      return;
+    }
+    const key = `pending-${Date.now()}`;
+    setPending((list) => [...list, { id: key, text: `📎 ${file.name}${caption ? `\n${caption}` : ""}`, at: new Date().toISOString(), fileName: file.name }]);
+    setText("");
+    setAttachment(null);
+    atBottom.current = true;
+    setSending(true);
+    setSendError("");
+    try {
+      const form = new FormData();
+      form.append("caption", caption);
+      form.append("file", file, file.name);
+      const d = await api.postFormData<Chat>(`/api/whatsapp/conversations/${encodeURIComponent(id)}/file`, form);
+      setPending((list) => list.map((p) => (p.id === key ? { ...p, sentAt: Date.now() } : p)));
+      setChat(d);
+      onChanged();
+      if (!id.startsWith("dt-")) setTimeout(() => void load(true), 2500);
+    } catch (err) {
+      setPending((list) => list.filter((p) => p.id !== key));
+      setAttachment((a) => a ?? file);
+      setText((t) => t || caption);
+      setSendError(errorText(err));
+    } finally {
+      setSending(false);
+    }
+  }
+
   async function send() {
+    if (attachment) {
+      if (!sending) void sendFile(attachment);
+      return;
+    }
     const body = text.trim();
     if (!body || sending) return;
     // Shown at once, with a clock, while it goes out.
@@ -794,7 +871,38 @@ function ChatView({
                   <span className="hidden sm:inline">· goes out from {c ? prettyPhone(c.number) : "the business number"}; the chat shows who typed it</span>
                 </div>
               )}
+              {attachment && (
+                <div className="mb-2 flex items-center gap-2 bg-cream-100/70 px-3 py-2 text-[12.5px] text-ink-700">
+                  <IconClip size={14} className="shrink-0 text-ink-500" />
+                  <span className="min-w-0 truncate font-medium text-ink-900">{attachment.name}</span>
+                  <span className="shrink-0 text-ink-500">{fileSize(attachment.size)}</span>
+                  <span className="hidden shrink-0 text-ink-400 sm:inline">· anything you type goes with it</span>
+                  <button type="button" onClick={() => setAttachment(null)} disabled={sending} className="ml-auto shrink-0 p-1 text-ink-500 hover:text-ink-900" aria-label="Remove the file" title="Remove the file">
+                    <IconClose size={14} />
+                  </button>
+                </div>
+              )}
               <div className="flex items-end gap-2">
+                <input
+                  ref={picker}
+                  type="file"
+                  className="hidden"
+                  accept={ATTACH_TYPES.map((x) => `.${x}`).join(",")}
+                  onChange={(e) => {
+                    attach(e.target.files?.[0]);
+                    e.target.value = "";
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => picker.current?.click()}
+                  disabled={!c || sending}
+                  className="p-2.5 text-ink-500 transition-colors hover:bg-accent-100 hover:text-accent-700"
+                  title="Attach a file: PDF, photo, video, Word, Excel or PowerPoint (up to 16 MB)"
+                  aria-label="Attach a file"
+                >
+                  <IconClip size={19} />
+                </button>
                 {c?.canSendTemplate && (
                   <button type="button" onClick={() => setTemplateOpen(true)} className="p-2.5 text-ink-500 transition-colors hover:bg-accent-100 hover:text-accent-700" title="Send a template" aria-label="Send a template">
                     <IconTemplate size={19} />
@@ -805,22 +913,23 @@ function ChatView({
                     ref={box}
                     className="field-input block resize-none py-2.5 pr-14 leading-[1.45]"
                     rows={1}
-                    placeholder="Write a reply…"
+                    placeholder={attachment ? "Add a message (optional)…" : "Write a reply…"}
                     value={text}
                     maxLength={4000}
                     onChange={(e) => setText(e.target.value)}
                     onKeyDown={onKey}
+                    onPaste={onPaste}
                     disabled={!c || sending}
                     aria-label="Reply"
                   />
                   {text.length > 3500 && <span className="absolute bottom-2 right-3 text-[10.5px] text-ink-500">{4000 - text.length}</span>}
                 </div>
-                <button type="button" onClick={() => void send()} disabled={!text.trim() || sending} className="btn btn-primary btn-md h-[2.75rem] px-4" aria-label="Send">
+                <button type="button" onClick={() => void send()} disabled={(!text.trim() && !attachment) || sending} className="btn btn-primary btn-md h-[2.75rem] px-4" aria-label="Send">
                   <IconSend size={16} />
                   <span className="hidden sm:inline">{sending ? "Sending…" : "Send"}</span>
                 </button>
               </div>
-              <p className="mt-1.5 text-[11px] text-ink-400">Enter to send · Shift + Enter for a new line</p>
+              <p className="mt-1.5 text-[11px] text-ink-400">Enter to send · Shift + Enter for a new line · paste a screenshot to attach it</p>
             </>
           )}
         </footer>

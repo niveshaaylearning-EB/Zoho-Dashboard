@@ -4,8 +4,8 @@ import { env } from "../../config/env.js";
  * DoubleTick public API (https://docs.doubletick.io) for the WhatsApp section's second business
  * number (DOUBLETICK_WABA_NUMBER). The same account and key also send the dashboard's login codes,
  * the distributor section's templates and the PF performance dashboard's updates, so this file only
- * READS chats and sends replies / approved templates: it never changes DoubleTick settings, templates
- * or webhooks. Calls go out one at a time with a short gap, to stay light on the shared key.
+ * READS chats and sends replies, files and approved templates: it never changes DoubleTick settings,
+ * templates or webhooks. Calls go out one at a time with a short gap, to stay light on the shared key.
  *
  * Checked on the live account (2026-12-25): reading a chat does NOT mark it read in DoubleTick.
  */
@@ -67,7 +67,7 @@ async function pump(): Promise<void> {
 async function call(
   method: "GET" | "POST",
   path: string,
-  opts: { query?: Record<string, string | number | undefined>; body?: unknown; urgent?: boolean } = {},
+  opts: { query?: Record<string, string | number | undefined>; body?: unknown; form?: FormData; urgent?: boolean; timeoutMs?: number } = {},
 ): Promise<Response> {
   if (!doubletickConfigured()) throw new DoubletickError(503, "DoubleTick isn't set up (DOUBLETICK_API_KEY)");
   const url = new URL(BASE + path);
@@ -78,10 +78,11 @@ async function call(
       headers: {
         Authorization: env.DOUBLETICK_API_KEY,
         Accept: "application/json",
+        // A form (file upload) sets its own multipart Content-Type, with the boundary.
         ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}),
       },
-      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      body: opts.form ?? (opts.body !== undefined ? JSON.stringify(opts.body) : undefined),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? TIMEOUT_MS),
     }),
     opts.urgent,
   );
@@ -263,6 +264,37 @@ export async function sendTemplate(toDigits: string, t: Template, values: string
     throw new DoubletickError(502, m?.errorMessage || `DoubleTick did not accept the template (${m?.status ?? "no status"})`);
   }
   return m.messageId;
+}
+
+// ── Sending a file (from the dashboard's attach button) ─────────────────────────────────────────
+/**
+ * Uploads a file to DoubleTick's own storage (POST /media/upload, multipart field "file") and returns
+ * the link to send it with. DoubleTick deletes the file after a day, so it is sent straight away. The
+ * file never sits at a public link on our own server.
+ */
+export async function uploadMedia(data: Buffer, fileName: string, mimeType: string): Promise<string> {
+  const form = new FormData();
+  form.append("file", new Blob([new Uint8Array(data)], { type: mimeType }), fileName);
+  const r = await json<{ mediaUrl?: string }>("POST", "/media/upload", { form, urgent: true, timeoutMs: 90_000 });
+  if (!r?.mediaUrl || !/^https:\/\//.test(r.mediaUrl)) throw new DoubletickError(502, "DoubleTick did not return a link for the uploaded file");
+  return r.mediaUrl;
+}
+
+export type MediaKind = "image" | "video" | "document";
+
+/** Sends an uploaded file (only within 24 h of the customer's last message). Returns DoubleTick's message id. */
+export async function sendMedia(toDigits: string, kind: MediaKind, mediaUrl: string, opts: { caption?: string; fileName?: string } = {}): Promise<string> {
+  const content: Record<string, string> = { mediaUrl };
+  if (opts.caption) content.caption = opts.caption;
+  if (kind === "document" && opts.fileName) content.filename = opts.fileName.slice(0, 240);
+  const r = await json<{ status?: string; messageId?: string; errorMessage?: string }>("POST", `/whatsapp/message/${kind}`, {
+    urgent: true,
+    body: { to: `+${toDigits}`, from: `+${ourNumber()}`, content },
+  });
+  if (!r?.messageId || !["SENT", "ENQUEUED", "DELIVERED"].includes(String(r.status))) {
+    throw new DoubletickError(502, r?.errorMessage || `DoubleTick did not accept the file (${r?.status ?? "no status"})`);
+  }
+  return r.messageId;
 }
 
 // ── Files (photos, voice notes, videos, documents customers send) ────────────────────────────────

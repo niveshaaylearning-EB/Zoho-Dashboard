@@ -1,12 +1,13 @@
-import { Router, type Response as ExpressResponse } from "express";
+import { Router, type NextFunction, type Request, type Response as ExpressResponse } from "express";
 import rateLimit from "express-rate-limit";
+import multer from "multer";
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { db, users, waConversations, waMessages, waSends } from "@crm/db";
 import { asyncHandler, HttpError } from "../lib/asyncHandler.js";
 import { env } from "../config/env.js";
 import { whatsappTeam } from "../config/whatsappAccess.js";
-import { fetchAttachment, joinConversation, salesiqConfigured, SalesiqError, sendOperatorMessage } from "../integrations/salesiq/client.js";
+import { fetchAttachment, joinConversation, salesiqConfigured, SalesiqError, sendOperatorFile, sendOperatorMessage } from "../integrations/salesiq/client.js";
 import {
   digitsOf,
   doubletickConfigured,
@@ -14,14 +15,17 @@ import {
   fetchFile,
   isDoubletickFileUrl,
   sendableTemplates,
+  sendMedia,
   sendTemplate,
   sendText,
+  uploadMedia,
   type Template,
 } from "../integrations/doubletick/client.js";
 import { loadContactBlocker } from "../services/suppressionService.js";
 import { fetchMessages, recompute, refreshConversation } from "../whatsapp/sync.js";
 import { dtId, ensureDtChat, isDtId } from "../whatsapp/doubletickSync.js";
 import { whatsappSyncStatus } from "../whatsapp/scheduler.js";
+import { checkOutgoingFile, MAX_FILE_BYTES } from "../whatsapp/outgoingFile.js";
 
 /**
  * After a reply: fetch the chat again in the background (the message as SalesIQ / DoubleTick stored
@@ -35,11 +39,18 @@ function refreshSoon(id: string): void {
  * A message DoubleTick has just taken (we have its id): stored at once so it shows straight away, with
  * the inbox fields updated. The next refresh fills in DoubleTick's own time and the delivery ticks.
  */
-async function storeSentNow(id: string, messageId: string, text: string, userId: string, userName: string): Promise<void> {
+async function storeSentNow(
+  id: string,
+  messageId: string,
+  text: string | null,
+  userId: string,
+  userName: string,
+  file?: Record<string, unknown>,
+): Promise<void> {
   const now = Date.now();
   await db
     .insert(waMessages)
-    .values({ id: messageId, conversationId: id, timeMs: now, sentAt: new Date(now), senderType: "operator", kind: "text", text, sentByUserId: userId, sentByName: userName })
+    .values({ id: messageId, conversationId: id, timeMs: now, sentAt: new Date(now), senderType: "operator", kind: file ? "file" : "text", text, file: file ?? null, sentByUserId: userId, sentByName: userName })
     .onConflictDoNothing();
   const [cv] = await db
     .select({ cursor: waConversations.messageCursorMs, remote: waConversations.remoteModifiedMs })
@@ -335,6 +346,28 @@ const replyLimiter = rateLimit({
   message: { error: "Too many replies in a minute — wait a moment." },
 });
 
+/**
+ * The chat, if a free-form message (a reply or a file) can go out now. The stored chat is kept fresh
+ * (an open chat refreshes every few seconds), so the message goes out at once. Only when it says the
+ * 24 hours are up is SalesIQ / DoubleTick asked first: the customer may have written a moment ago.
+ * (Refreshing before every reply made each send wait for it.)
+ */
+async function chatOpenForReply(id: string) {
+  let c = await loadChat(id);
+  if (!canReplyUntil(c.lastVisitorAt)) {
+    try {
+      await refreshConversation(id);
+    } catch (err) {
+      throw new HttpError(UPSTREAM, `Couldn't reach ${NUMBERS[channelOf(c.channel)].service}: ${errorMessage(err)}`);
+    }
+    c = await loadChat(id);
+    if (!canReplyUntil(c.lastVisitorAt)) {
+      throw new HttpError(409, "WhatsApp only allows a reply within 24 hours of the customer's last message.");
+    }
+  }
+  return c;
+}
+
 async function myName(userId: string, fallback: string) {
   const [me] = await db.select({ name: users.name }).from(users).where(eq(users.id, userId)).limit(1);
   return me?.name ?? fallback;
@@ -348,22 +381,8 @@ whatsappRouter.post(
     const { text } = z
       .object({ text: z.string().trim().min(1, "Type a message first").max(MAX_TEXT, `At most ${MAX_TEXT} characters`) })
       .parse(req.body);
-    let c = await loadChat(id);
+    const c = await chatOpenForReply(id);
     const service = NUMBERS[channelOf(c.channel)].service;
-    // The stored chat is kept fresh (an open chat refreshes every few seconds), so the reply goes out
-    // at once. Only when it says the 24 hours are up is SalesIQ / DoubleTick asked first: the customer
-    // may have written a moment ago. (Refreshing before every reply made each send wait for it.)
-    if (!canReplyUntil(c.lastVisitorAt)) {
-      try {
-        await refreshConversation(id);
-      } catch (err) {
-        throw new HttpError(UPSTREAM, `Couldn't reach ${service}: ${errorMessage(err)}`);
-      }
-      c = await loadChat(id);
-      if (!canReplyUntil(c.lastVisitorAt)) {
-        throw new HttpError(409, "WhatsApp only allows a reply within 24 hours of the customer's last message.");
-      }
-    }
     const userName = await myName(req.user!.id, req.user!.name);
     let messageId: string | null = null;
     try {
@@ -391,6 +410,76 @@ whatsappRouter.post(
     await db.insert(waSends).values({ conversationId: id, text, userId: req.user!.id, userName, status: "SENT", messageId });
     // SalesIQ gives no message id: the page shows the reply as sending until the refresh brings it.
     if (messageId) await storeSentNow(id, messageId, text, req.user!.id, userName);
+    await clearClosed(id);
+    refreshSoon(id);
+    res.json(await chatPayload(id));
+  }),
+);
+
+// ── Sending a file (attach button): within the 24-hour window, like a reply ─────────────────────
+// Kept in memory only for the send (never written to disk), and checked by its contents
+// (whatsapp/outgoingFile.ts). DoubleTick: uploaded to DoubleTick's own storage, then sent from there.
+// SalesIQ: shared in the chat, which SalesIQ passes on to WhatsApp.
+const MAX_CAPTION = 1000; // WhatsApp shows at most 1,024 characters under a file
+const fileUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_BYTES, files: 1, fields: 2, fieldSize: 8 * 1024 } }).single("file");
+function receiveFile(req: Request, res: ExpressResponse, next: NextFunction) {
+  fileUpload(req, res, (err: unknown) => {
+    if (!err) return next();
+    if (err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE") return next(new HttpError(413, "WhatsApp takes files up to 16 MB."));
+    next(new HttpError(400, "Couldn't read that file. Pick it again."));
+  });
+}
+
+whatsappRouter.post(
+  "/conversations/:id/file",
+  replyLimiter,
+  receiveFile,
+  asyncHandler(async (req, res) => {
+    const id = idParam.parse(req.params.id);
+    if (!req.file) throw new HttpError(400, "Pick a file first");
+    const caption = z
+      .string()
+      .trim()
+      .max(MAX_CAPTION, `A message with a file can be at most ${MAX_CAPTION} characters`)
+      .parse(typeof req.body?.caption === "string" ? req.body.caption : "");
+    const checked = checkOutgoingFile(req.file.originalname, req.file.buffer);
+    if ("error" in checked) throw new HttpError(400, checked.error);
+
+    const c = await chatOpenForReply(id);
+    const channel = channelOf(c.channel);
+    const service = NUMBERS[channel].service;
+    const userName = await myName(req.user!.id, req.user!.name);
+    const record = `📎 ${checked.name}${caption ? ` — ${caption}` : ""}`;
+    let messageId: string | null = null;
+    let mediaUrl: string | null = null;
+    try {
+      if (channel === "doubletick") {
+        const to = digitsOf(c.phone);
+        if (to.length < 8) throw new Error("This chat has no customer number");
+        mediaUrl = await uploadMedia(req.file.buffer, checked.name, checked.mime);
+        messageId = `dt-${await sendMedia(to, checked.kind, mediaUrl, { caption: caption || undefined, fileName: checked.name })}`;
+      } else {
+        await joinConversation(id);
+        await sendOperatorFile(id, req.file.buffer, checked.name, checked.mime, caption || undefined);
+      }
+    } catch (err) {
+      const msg = errorMessage(err);
+      await db.insert(waSends).values({ conversationId: id, text: record, kind: "file", userId: req.user!.id, userName, status: "FAILED", error: msg.slice(0, 500) });
+      if (channel === "salesiq" && /already ended/i.test(msg)) {
+        throw new HttpError(409, `SalesIQ has ended this chat${c.statusLabel ? ` (${c.statusLabel})` : ""}, so it no longer takes files from here.`);
+      }
+      throw new HttpError(UPSTREAM, `${service} didn't take the file: ${msg}`);
+    }
+    await db.insert(waSends).values({ conversationId: id, text: record, kind: "file", userId: req.user!.id, userName, status: "SENT", messageId });
+    if (messageId) {
+      await storeSentNow(id, messageId, caption || null, req.user!.id, userName, {
+        name: checked.name,
+        type: checked.mime,
+        size: checked.size,
+        url: mediaUrl,
+        media: checked.kind,
+      });
+    }
     await clearClosed(id);
     refreshSoon(id);
     res.json(await chatPayload(id));

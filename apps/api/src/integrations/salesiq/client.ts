@@ -60,7 +60,7 @@ async function accessToken(): Promise<string> {
 
 type Query = Record<string, string | number | undefined>;
 
-async function call(method: "GET" | "POST" | "PUT", path: string, opts: { query?: Query; body?: unknown } = {}): Promise<Response> {
+async function call(method: "GET" | "POST" | "PUT", path: string, opts: { query?: Query; body?: unknown; form?: () => FormData; timeoutMs?: number } = {}): Promise<Response> {
   const url = new URL(`https://${env.SALESIQ_API_HOST}/api/v2/${encodeURIComponent(env.SALESIQ_PORTAL)}${path}`);
   for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined) url.searchParams.set(k, String(v));
   for (let attempt = 0; ; attempt++) {
@@ -69,10 +69,12 @@ async function call(method: "GET" | "POST" | "PUT", path: string, opts: { query?
       method,
       headers: {
         Authorization: `Zoho-oauthtoken ${token}`,
+        // A form (file upload) sets its own multipart Content-Type, with the boundary. It is built
+        // afresh for each attempt, as a body can only be sent once.
         ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}),
       },
-      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      signal: AbortSignal.timeout(20_000),
+      body: opts.form ? opts.form() : opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 20_000),
     });
     // An access token Zoho no longer accepts (revoked, or the clock drifted): get a new one, once.
     if (res.status === 401 && attempt === 0) {
@@ -191,6 +193,27 @@ export async function sendOperatorMessage(id: string, text: string): Promise<voi
   if (!res.ok) {
     const data = (await res.json().catch(() => null)) as { error?: { message?: string; code?: number } } | null;
     throw new SalesiqError(res.status, data?.error?.message ?? `SalesIQ answered ${res.status}`, data?.error?.code);
+  }
+}
+
+/**
+ * Shares a file in the chat as this login (Send Message (Operator): multipart, field "file", with an
+ * optional "comment"; SalesIQ allows up to 50 MB). SalesIQ passes it on to the customer's WhatsApp.
+ */
+export async function sendOperatorFile(id: string, data: Buffer, fileName: string, mimeType: string, comment?: string): Promise<void> {
+  const res = await call("POST", `/conversations/${encodeURIComponent(id)}/messages`, {
+    form: () => {
+      const form = new FormData();
+      form.append("file", new Blob([new Uint8Array(data)], { type: mimeType }), fileName);
+      if (comment) form.append("comment", comment);
+      return form;
+    },
+    timeoutMs: 90_000,
+  });
+  const body = (await res.json().catch(() => null)) as { error?: { message?: string; code?: number } } | null;
+  // As with pickup, an error can come back in a 200 answer's body, so the body is checked too.
+  if (!res.ok || body?.error) {
+    throw new SalesiqError(res.status, body?.error?.message ?? `SalesIQ answered ${res.status}`, body?.error?.code);
   }
 }
 

@@ -27,6 +27,11 @@ export const IconSend = (p: P) => (
     <path d="M4 12 20 4l-6 16-2.5-6.5L4 12Z" />
   </Svg>
 );
+export const IconClip = (p: P) => (
+  <Svg {...p}>
+    <path d="m21 11.5-8.6 8.6a5 5 0 0 1-7.1-7.1l8.6-8.6a3.4 3.4 0 0 1 4.8 4.8l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9" />
+  </Svg>
+);
 export const IconTemplate = (p: P) => (
   <Svg {...p}>
     <rect x="4" y="3" width="16" height="18" />
