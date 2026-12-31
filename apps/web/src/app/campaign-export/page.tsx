@@ -168,7 +168,7 @@ export default function CampaignExportPage() {
               oneBasket,
               () => setOneBasket((v) => !v),
               "Only people with one basket",
-              "Only those who hold exactly one basket in the statuses ticked above, counting every basket, not just the ones ticked. With Active ticked, someone active in one basket and unsubscribed from another counts as one basket.",
+              "Only people who have ever held a single basket, now or in the past, whatever status is ticked. Someone active in one basket who left another has held two baskets and is left out.",
               "checkbox",
             )}
           </div>

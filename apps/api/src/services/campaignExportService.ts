@@ -43,10 +43,12 @@ const orderOf = (code: string) => basketOrder.get(code) ?? PORTFOLIOS.length;
  *   the one with the best status (active, then unsubscribed, then requested access), and among
  *   equals the first in the usual basket order (Green Energy, TechStack, Trilogy, IPO, Consumer
  *   Trends, Make in India, Mid & Small Cap).
- * - onlyOneBasket: only people who hold exactly one basket in the picked statuses — counted over
- *   every basket on file, not just the picked ones — and that basket is one of the picked ones.
- *   With Active ticked, someone active in Green Energy and unsubscribed from Mid & Small Cap counts
- *   as one basket; with All clients ticked, as two.
+ * - onlyOneBasket: only people who have ever held exactly one basket — counting every basket they
+ *   hold now or held in the past (active, unsubscribed or renewed), whatever statuses are ticked —
+ *   and only when that basket is one of the picked ones and its status is one of the ticked ones.
+ *   Someone active in Green Energy who left Mid & Small Cap has held two baskets and is left out,
+ *   whether Active, Unsubscribed or All clients is ticked. Requested access isn't a basket held: it
+ *   is ignored for anyone who held a basket, and counts only for someone who never held one.
  *
  * One person is one PAN when we have it, otherwise one email (personKey), as in every export.
  * Returns null when nobody matches.
@@ -66,29 +68,51 @@ export async function buildCampaignExportWorkbook(
     })
     .from(clients)
     .innerJoin(clientPortfolios, eq(clients.id, clientPortfolios.clientId))
-    // Every basket, not only the picked ones: "only one basket" has to see the others too.
-    .where(all ? undefined : inArray(clientPortfolios.subscriptionStatus, rawStatusesFor(opts.statusFilters)));
+    // Every basket in every status when "only one basket" is on: it counts every basket a person
+    // has ever held, whatever statuses are ticked.
+    .where(all || opts.onlyOneBasket ? undefined : inArray(clientPortfolios.subscriptionStatus, rawStatusesFor(opts.statusFilters)));
 
   // Per person, per basket, one row: if the same person (same PAN) is in a basket under two client
   // records, the one with the better status wins, so the email/phone kept is the one they're
-  // subscribed under.
+  // subscribed under. Only rows in the ticked statuses go into the export.
   type Row = (typeof rows)[number];
+  const pickedStatuses = all ? null : new Set(rawStatusesFor(opts.statusFilters));
   const byPerson = new Map<string, Map<string, Row>>();
+  // "Only one basket": the baskets each person holds now or held in the past (active, unsubscribed
+  // or renewed), in any status, ticked or not. Requested access is interest, not a basket held, so
+  // it only counts for someone who never held any basket.
+  const held = new Map<string, Set<string>>();
+  const requested = new Map<string, Set<string>>();
   for (const r of rows) {
     const key = personKey(r);
+    const tally = statusRank(r.status) <= 1 ? held : r.status === "REQUESTED_ACCESS" ? requested : null;
+    if (tally) {
+      let set = tally.get(key);
+      if (!set) tally.set(key, (set = new Set()));
+      set.add(r.code);
+    }
+    // (In one-basket mode every row goes in, so a basket's best status is known; the ticked statuses
+    // are applied to that best status below.)
+    if (pickedStatuses && !opts.onlyOneBasket && !pickedStatuses.has(r.status)) continue;
     let baskets = byPerson.get(key);
     if (!baskets) byPerson.set(key, (baskets = new Map()));
     const kept = baskets.get(r.code);
     if (!kept || statusRank(r.status) < statusRank(kept.status)) baskets.set(r.code, r);
   }
+  const basketCount = (key: string) => held.get(key)?.size || requested.get(key)?.size || 0;
 
   const picked = new Set<string>(opts.portfolioCodes);
   const optOutByPerson = await loadOptOutByPerson();
   const out: { "First Name": string; Email: string; Phone: string; Basket: string; Status: string; order: number }[] = [];
 
   for (const [key, baskets] of byPerson) {
-    if (opts.onlyOneBasket && baskets.size !== 1) continue;
+    if (opts.onlyOneBasket && basketCount(key) !== 1) continue;
     let chosen = [...baskets.values()].filter((r) => picked.has(r.code));
+    // One basket only: that one basket's row, not a requested-access row for another one.
+    if (opts.onlyOneBasket) {
+      const only = held.get(key) ?? requested.get(key);
+      chosen = chosen.filter((r) => only?.has(r.code) && (!pickedStatuses || pickedStatuses.has(r.status)));
+    }
     if (chosen.length === 0) continue;
     if (opts.removeDuplicates && chosen.length > 1) {
       chosen.sort((a, b) => statusRank(a.status) - statusRank(b.status) || orderOf(a.code) - orderOf(b.code));

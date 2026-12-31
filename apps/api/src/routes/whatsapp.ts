@@ -25,6 +25,7 @@ import { loadContactBlocker } from "../services/suppressionService.js";
 import { fetchMessages, recompute, refreshConversation } from "../whatsapp/sync.js";
 import { dtId, ensureDtChat, isDtId } from "../whatsapp/doubletickSync.js";
 import { whatsappSyncStatus } from "../whatsapp/scheduler.js";
+import { clientStatusFor } from "../whatsapp/clientStatus.js";
 import { checkOutgoingFile, MAX_FILE_BYTES } from "../whatsapp/outgoingFile.js";
 
 /**
@@ -229,12 +230,14 @@ whatsappRouter.get(
     const more = rows.length > p.limit;
     const page = rows.slice(0, p.limit);
     const last = page.at(-1);
+    const clientOf = clientStatusFor(page.map((r) => r.phone));
     res.json({
       counts: counts ?? {},
       conversations: page.map(({ sortAt: _s, lastVisitorAt, ...r }) => ({
         ...r,
         number: NUMBERS[channelOf(r.channel)].number(),
         canReplyUntil: canReplyUntil(lastVisitorAt),
+        client: clientOf.get(r.phone ?? "") ?? null,
       })),
       next: more && last ? `${new Date(last.sortAt).toISOString()}|${last.id}` : null,
     });
@@ -310,6 +313,7 @@ async function chatPayload(id: string, note?: string) {
       salesiqRequest: channel === "salesiq" && c.stateKey === "end" && c.statusLabel === "Converted As Request",
       canStartOnDoubleTick: doubletickConfigured(),
       suppressed: Boolean(blocker?.blocksWhatsApp(c.email, c.phone)),
+      client: clientStatusFor([c.phone]).get(c.phone ?? "") ?? null,
       refreshedAt: c.messagesSyncedAt,
     },
     messages,

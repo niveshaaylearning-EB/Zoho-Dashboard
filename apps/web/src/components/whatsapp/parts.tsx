@@ -296,3 +296,76 @@ export function Lightbox({ src, name, onClose }: { src: string; name: string; on
     </div>
   );
 }
+
+// ── Client status (from the client file and the uploaded subscription file) ─────────────────────
+export type ClientBasketState = "active" | "past" | "requested";
+export interface ClientBasket {
+  basket: string;
+  state: ClientBasketState;
+  since: string | null;
+  until: string | null;
+}
+export interface ClientStatus {
+  kind: ClientBasketState | "none";
+  baskets: ClientBasket[];
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** "2025-06-16" -> "16 Jun 2025" (a calendar day: no time zone shift). */
+export function dayText(d: string | null): string {
+  const m = d ? /^(\d{4})-(\d{2})-(\d{2})/.exec(d) : null;
+  return m ? `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}` : "—";
+}
+const CLIENT_TONE: Record<ClientBasketState | "none", string> = {
+  active: "bg-olive-100 text-olive-600",
+  past: "bg-gold-100 text-ink-800",
+  requested: "bg-ink-100 text-ink-600",
+  none: "bg-ink-50 text-ink-500",
+};
+const CLIENT_LABEL: Record<ClientBasketState | "none", string> = { active: "Active", past: "Past client", requested: "Requested access", none: "Not a client" };
+const names = (bs: ClientBasket[]) => (bs.length <= 2 ? bs.map((b) => b.basket).join(", ") : `${bs[0]!.basket}, ${bs[1]!.basket} +${bs.length - 2}`);
+
+/** One line under a chat in the inbox: active and in which baskets, or the last basket and date. */
+export function ClientLine({ s }: { s: ClientStatus | null | undefined }) {
+  if (!s) return null;
+  const of = (st: ClientBasketState) => s.baskets.filter((b) => b.state === st);
+  let detail = "";
+  if (s.kind === "active") detail = names(of("active"));
+  else if (s.kind === "past") {
+    const past = of("past");
+    detail = `${names(past)} · till ${dayText(past[0]?.until ?? null)}`;
+  } else if (s.kind === "requested") {
+    const req = of("requested");
+    detail = `${names(req)}${req[0]?.until ? ` · ${dayText(req[0].until)}` : ""}`;
+  }
+  const full = s.baskets.map((b) => `${b.basket}: ${CLIENT_LABEL[b.state].toLowerCase()}`).join("\n");
+  return (
+    <span className="mt-1 flex min-w-0 items-center gap-1.5 text-[11.5px]" title={full || undefined}>
+      <span className={`shrink-0 px-1.5 py-px font-display text-[10px] font-semibold uppercase tracking-[0.07em] ${CLIENT_TONE[s.kind]}`}>{CLIENT_LABEL[s.kind]}</span>
+      {detail && <span className="truncate text-ink-600">{detail}</span>}
+    </span>
+  );
+}
+
+/** Every basket of the chat's client, with its dates, for the side panel. */
+export function ClientBaskets({ s }: { s: ClientStatus | null | undefined }) {
+  if (!s) return <p className="text-[12.5px] text-ink-400">Looking this number up in the client file…</p>;
+  if (s.kind === "none") return <p className="text-[12.5px] text-ink-500">This number isn&apos;t in the client file.</p>;
+  return (
+    <ul className="space-y-2">
+      {s.baskets.map((b) => (
+        <li key={b.basket} className="text-[12.5px]">
+          <span className="flex items-center justify-between gap-2">
+            <span className="font-medium text-ink-900">{b.basket}</span>
+            <span className={`px-1.5 py-px font-display text-[10px] font-semibold uppercase tracking-[0.07em] ${CLIENT_TONE[b.state]}`}>{CLIENT_LABEL[b.state]}</span>
+          </span>
+          <span className="block text-ink-500">
+            {b.state === "active" && `Since ${dayText(b.since)} · current cycle ends ${dayText(b.until)}`}
+            {b.state === "past" && `${dayText(b.since)} to ${dayText(b.until)} · last active ${dayText(b.until)}`}
+            {b.state === "requested" && (b.until ? `Last requested ${dayText(b.until)}` : "Requested access, never subscribed")}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}

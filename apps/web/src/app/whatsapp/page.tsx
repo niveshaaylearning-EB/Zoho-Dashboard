@@ -7,6 +7,8 @@ import { IconArrowDown, IconBack, IconChat, IconCheck, IconClip, IconClock, Icon
 import {
   Avatar,
   Bubble,
+  ClientBaskets,
+  ClientLine,
   dayKey,
   dayLabel,
   duration,
@@ -20,6 +22,7 @@ import {
   SystemLine,
   windowLeft,
   type Channel,
+  type ClientStatus,
   type Message,
 } from "@/components/whatsapp/parts";
 import { TemplateDialog } from "@/components/whatsapp/TemplateDialog";
@@ -72,6 +75,7 @@ interface Row {
   group: string;
   neverReplied: boolean;
   canReplyUntil: string | null;
+  client: ClientStatus | null;
 }
 interface ListResponse {
   counts: Partial<Record<Group, number>>;
@@ -103,6 +107,7 @@ interface Chat {
     canClose: boolean;
     closedHere: { at: string; by: string | null } | null;
     suppressed: boolean;
+    client: ClientStatus | null;
     refreshedAt: string | null;
   };
   messages: Message[];
@@ -465,6 +470,7 @@ function InboxRow({ c, active, assignee, onClick }: { c: Row; active: boolean; a
               </span>
             )}
           </span>
+          <ClientLine s={c.client} />
           <span className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-500">
             <GroupChip group={c.group} />
             {waiting && c.neverReplied && <GroupChip group="new" />}
@@ -1025,6 +1031,13 @@ function Details({ chat, team, onAssign }: { chat: Chat; team: { id: string; nam
             ))}
           </select>
         </label>
+
+        <div>
+          <span className="section-label">Client</span>
+          <div className="mt-2">
+            <ClientBaskets s={c.client} />
+          </div>
+        </div>
 
         <dl className="space-y-3 text-[13px]">
           <Fact label="Business number">
