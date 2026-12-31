@@ -13,6 +13,7 @@ import { audienceFileRouter } from "./routes/audienceFile.js";
 import { testRecipientsRouter } from "./routes/testRecipients.js";
 import { subscriberExportRouter } from "./routes/subscriberExport.js";
 import { birthdayExportRouter } from "./routes/birthdayExport.js";
+import { campaignExportRouter } from "./routes/campaignExport.js";
 import { suppressionListRouter } from "./routes/suppressionList.js";
 import { emailTrackerRouter } from "./routes/emailTracker.js";
 import { internalRouter } from "./routes/internal.js";
@@ -91,6 +92,7 @@ export function createApp() {
   app.use("/api/test-recipients", ...communication, testRecipientsRouter);
   app.use("/api/subscriber-export", ...communication, subscriberExportRouter);
   app.use("/api/birthday-export", ...communication, birthdayExportRouter);
+  app.use("/api/campaign-export", ...communication, campaignExportRouter);
   app.use("/api/suppression-list", ...communication, suppressionListRouter);
 
   // Email tracker section: login + section check here, then forwarded to its engine.

@@ -15,6 +15,7 @@ const NAV_ITEMS = [
   { href: "/update-clients", label: "Update Clients" },
   { href: "/subscriber-export", label: "Export Subscribers" },
   { href: "/birthday-export", label: "Birthday Export" },
+  { href: "/campaign-export", label: "Campaign Export" },
   { href: "/suppression-list", label: "Suppression List" },
   { href: "/test-recipients", label: "Test Recipients" },
   { href: "/content", label: "Content" },

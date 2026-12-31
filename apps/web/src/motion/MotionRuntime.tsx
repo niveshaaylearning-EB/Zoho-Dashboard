@@ -38,7 +38,7 @@ const EASE_OUT = "cubic-bezier(0.16, 1, 0.3, 1)";
 // Hub pages that may cross-fade (first part of the address). Anything else (API files, downloads,
 // the section apps) is left to the browser.
 const HUB_PAGES = new Set([
-  "", "access-requests", "ai-budget", "analytics", "audience", "birthday-export", "business-analysis", "communication", "communications",
+  "", "access-requests", "ai-budget", "analytics", "audience", "birthday-export", "business-analysis", "campaign-export", "communication", "communications",
   "content", "crm", "data-import", "distributor", "email-tracker", "expo", "jobs", "meet-greet", "overview", "profile",
   "subscriber-export", "suppression-list", "templates", "test-recipients", "update-clients", "whatsapp",
 ]);
