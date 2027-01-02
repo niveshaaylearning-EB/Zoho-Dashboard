@@ -111,4 +111,7 @@ export interface AuthUser {
   // The WhatsApp card — true only for the two people it belongs to. Display only: /api/whatsapp
   // answers 404 to everyone else whatever this says.
   whatsapp?: boolean;
+  // The Email card — the same two people (config/emailAccess.ts). Display only: /api/email answers
+  // 404 to everyone else whatever this says.
+  emailInbox?: boolean;
 }

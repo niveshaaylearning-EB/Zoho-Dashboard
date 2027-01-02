@@ -310,6 +310,8 @@ export interface ClientStatus {
   baskets: ClientBasket[];
   name?: string | null;
   emails?: string[];
+  /** Mobiles on file: only in the Email section (its lookup is by email address). */
+  phones?: string[];
   since?: string | null;
   lastPayment?: { basket: string; date: string | null; amount: number | null; list: number | null; duration: string | null } | null;
   totalPaid?: number;
@@ -386,6 +388,15 @@ export function ClientBaskets({ s }: { s: ClientStatus | null | undefined }) {
         <ClientFact label={s.emails && s.emails.length > 1 ? "Registered emails" : "Registered email"}>
           {s.emails?.length ? s.emails.map((e) => <span key={e} className="block break-all">{e}</span>) : "—"}
         </ClientFact>
+        {!!s.phones?.length && (
+          <ClientFact label={s.phones.length > 1 ? "Mobiles on file" : "Mobile on file"}>
+            {s.phones.map((p) => (
+              <span key={p} className="block whitespace-nowrap">
+                {prettyPhone(`+91${p}`)}
+              </span>
+            ))}
+          </ClientFact>
+        )}
         {s.since && (
           <ClientFact label="Client since">
             {dayText(s.since)}

@@ -10,6 +10,8 @@ DASHBOARD_USER if set). Only /health answers without it, for Easypanel's checks.
   /admin                upload the laptop's emails_master.jsonl once (older mail), refresh now
   /api/hub-assistant/catalog   GET: read-only question tools for the hub's AI assistant (hub_assistant.py)
   /api/hub-assistant/run       POST {"tool", "input"}: run one of them
+  /mail/...             the Email section's mailbox access (mail_api.py): folders, lists, threads,
+                        attachments, read/flag/move and replies. Only the Niveshaay app calls these.
 """
 import base64
 import hmac
@@ -23,6 +25,7 @@ from pathlib import Path
 
 import datastore
 import hub_assistant
+import mail_api
 
 HERE = Path(__file__).parent
 WEB = HERE / "web"
@@ -146,6 +149,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, body)
         if path == "/api/hub-assistant/catalog":
             return self._send(200, hub_assistant.catalog())
+        if path.startswith("/mail/"):
+            return self._mail_get(path)
         if path == "/status":
             try:
                 state = json.loads((self.tracker_data / "state.json").read_text(encoding="utf-8"))
@@ -168,6 +173,74 @@ class Handler(BaseHTTPRequestHandler):
             return self._seed()
         if path == "/api/hub-assistant/run":
             return self._hub_assistant_run()
+        if path.startswith("/mail/"):
+            return self._mail_post(path)
+        self._send(404, "Not found", "text/plain")
+
+    # ----- the Email section (mail_api.py) -----
+    def _query(self):
+        from urllib.parse import parse_qs, urlsplit
+        return {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
+
+    def _mail(self, fn):
+        try:
+            return self._send(200, fn())
+        except mail_api.MailError as exc:
+            return self._send(exc.status, {"detail": exc.detail})
+
+    def _mail_get(self, path):
+        q = self._query()
+        if path == "/mail/status":
+            return self._send(200, mail_api.status())
+        if path == "/mail/folders":
+            return self._mail(mail_api.folders)
+        if path == "/mail/messages":
+            return self._mail(lambda: mail_api.messages(q.get("folder", ""), q.get("cursor"), q.get("q"), q.get("unread") == "1"))
+        if path == "/mail/thread":
+            return self._mail(lambda: mail_api.thread(q.get("id", ""), q.get("conv")))
+        if path == "/mail/body":
+            return self._mail(lambda: mail_api.body(q.get("id", "")))
+        if path == "/mail/signature":
+            return self._mail(mail_api.signature)
+        if path == "/mail/attachment":
+            try:
+                name, ctype, data = mail_api.attachment(q.get("m", ""), q.get("a", ""))
+            except mail_api.MailError as exc:
+                return self._send(exc.status, {"detail": exc.detail})
+            from urllib.parse import quote
+            return self._send(200, data, "application/octet-stream",
+                              {"X-Attachment-Name": quote(name, safe=""), "X-Attachment-Type": quote(ctype, safe="")})
+        self._send(404, "Not found", "text/plain")
+
+    def _mail_post(self, path):
+        length = int(self.headers.get("Content-Length") or 0)
+        if not 0 < length <= 40 * 1024 * 1024:
+            return self._send(400, {"detail": "Send a JSON body (up to 40 MB)."})
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return self._send(400, {"detail": "The body is not valid JSON."})
+        if not isinstance(body, dict):
+            return self._send(400, {"detail": "The body must be a JSON object."})
+        mid = body.get("id", "")
+        if path == "/mail/read":
+            return self._mail(lambda: mail_api.set_read(body.get("ids") or mid, bool(body.get("isRead"))))
+        if path == "/mail/flag":
+            return self._mail(lambda: mail_api.set_flag(mid, bool(body.get("flagged"))))
+        if path == "/mail/move":
+            return self._mail(lambda: mail_api.move(mid, str(body.get("folder", ""))))
+        if path == "/mail/reply":
+            text = body.get("text")
+            files = body.get("files") or []
+            if not isinstance(text, str) or not text.strip() or len(text) > 50_000:
+                return self._send(400, {"detail": "Write the reply (up to 50,000 characters)."})
+            if not isinstance(files, list) or len(files) > 10 or not all(
+                    isinstance(f, dict) and isinstance(f.get("contentBytes"), str) for f in files):
+                return self._send(400, {"detail": "At most 10 files."})
+            return self._mail(lambda: mail_api.reply(mid, mail_api.text_to_html(text), bool(body.get("replyAll")), files,
+                                                     body.get("signature", True) is not False))
+        if path == "/mail/signature/refresh":
+            return self._mail(lambda: (mail_api.signature_refresh(), mail_api.signature())[1])
         self._send(404, "Not found", "text/plain")
 
     def _hub_assistant_run(self):

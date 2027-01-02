@@ -8,6 +8,7 @@ import { asyncHandler, HttpError } from "../lib/asyncHandler.js";
 import { requireAuth, sectionsFor, signToken, type AuthUser } from "../middleware/auth.js";
 import { isJobsOwner } from "../config/jobsOwner.js";
 import { isWhatsappUser } from "../config/whatsappAccess.js";
+import { isEmailUser } from "../config/emailAccess.js";
 import { env } from "../config/env.js";
 import { issueAuthCode, verifyAuthCode } from "../services/authCodeService.js";
 import { emailField, phoneField } from "../lib/authFields.js";
@@ -317,6 +318,8 @@ authRouter.get(
         newVersion: owner,
         // The WhatsApp card: only for the two people in config/whatsappAccess.ts; /api/whatsapp checks it again.
         whatsapp: await isWhatsappUser(req.user!),
+        // The Email card: the same two people (config/emailAccess.ts); /api/email checks it again.
+        emailInbox: await isEmailUser(req.user!),
       },
     });
   }),

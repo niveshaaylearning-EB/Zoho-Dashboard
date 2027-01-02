@@ -29,6 +29,8 @@ import { meetGreetRouter } from "./routes/meetGreet.js";
 import { whatsappRouter } from "./routes/whatsapp.js";
 import { salesiqWebhookRouter } from "./routes/salesiqWebhook.js";
 import { requireWhatsappUser } from "./config/whatsappAccess.js";
+import { requireEmailUser } from "./config/emailAccess.js";
+import { emailRouter } from "./routes/email.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { requireAuth, requireSection } from "./middleware/auth.js";
 
@@ -107,6 +109,10 @@ export function createApp() {
   // WhatsApp (SalesIQ chats): PRIVATE TO TWO PEOPLE (config/whatsappAccess.ts) — not a section,
   // never grantable; anyone else (other admins included) gets 404.
   app.use("/api/whatsapp", requireAuth, requireWhatsappUser, whatsappRouter);
+
+  // Email (the research.smallcase@ inbox, with replies): PRIVATE TO THE SAME TWO PEOPLE
+  // (config/emailAccess.ts) — not a section, never grantable; anyone else gets 404.
+  app.use("/api/email", requireAuth, requireEmailUser, emailRouter);
 
   // Engine-to-app only (same machine + INTERNAL_SECRET) — see routes/internal.ts.
   app.use("/internal", internalRouter);

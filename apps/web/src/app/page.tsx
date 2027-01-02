@@ -31,6 +31,7 @@ const SECTION_HREF: Record<string, string> = {
   MEET_GREET: "/meet-greet",
   JOBS: "/jobs",
   WHATSAPP: "/whatsapp",
+  EMAIL: "/email",
 };
 
 const JOBS_CARD = {
@@ -43,6 +44,12 @@ const WHATSAPP_CARD = {
   key: "WHATSAPP",
   label: "WhatsApp",
   description: "The WhatsApp chats of both business numbers (SalesIQ and DoubleTick): read every conversation, reply from the same number, and start new chats with approved templates.",
+};
+
+const EMAIL_CARD = {
+  key: "EMAIL",
+  label: "Email",
+  description: "The research.smallcase@ mailbox: Inbox, Queries, Complaints and every folder, each email as it was sent, replies in the same thread, and who each sender is in the client file.",
 };
 
 function greeting(): string {
@@ -70,6 +77,8 @@ export default function HomePage() {
   // WhatsApp: the same, for its two people (user.whatsapp); /api/whatsapp refuses everyone else.
   // For them it is the first card (asked 2026-12-25).
   if (user?.whatsapp) visible.unshift(WHATSAPP_CARD);
+  // Email: the same two people (user.emailInbox); /api/email refuses everyone else. Next to WhatsApp.
+  if (user?.emailInbox) visible.splice(user?.whatsapp ? 1 : 0, 0, EMAIL_CARD);
   const firstName = user?.name?.split(" ")[0];
   // Older version (default) or newer version with motion: picked with the switch at the top right.
   // The newer version is a preview for one person only (user.newVersion, from the server); anyone
