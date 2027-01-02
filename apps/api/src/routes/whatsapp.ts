@@ -1,9 +1,10 @@
+import http from "node:http";
 import { Router, type NextFunction, type Request, type Response as ExpressResponse } from "express";
 import rateLimit from "express-rate-limit";
 import multer from "multer";
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
-import { db, users, waConversations, waMessages, waSends } from "@crm/db";
+import { auditLogs, db, users, waConversations, waMessages, waSends } from "@crm/db";
 import { asyncHandler, HttpError } from "../lib/asyncHandler.js";
 import { env } from "../config/env.js";
 import { whatsappTeam } from "../config/whatsappAccess.js";
@@ -25,7 +26,8 @@ import { loadContactBlocker } from "../services/suppressionService.js";
 import { fetchMessages, recompute, refreshConversation } from "../whatsapp/sync.js";
 import { dtId, ensureDtChat, isDtId } from "../whatsapp/doubletickSync.js";
 import { whatsappSyncStatus } from "../whatsapp/scheduler.js";
-import { clientStatusFor } from "../whatsapp/clientStatus.js";
+import { clientStatusFor, type ClientStatus } from "../whatsapp/clientStatus.js";
+import { syncCrmTeam } from "./crm.js";
 import { checkOutgoingFile, MAX_FILE_BYTES } from "../whatsapp/outgoingFile.js";
 
 /**
@@ -283,6 +285,7 @@ async function chatPayload(id: string, note?: string) {
     .map((m) => ({ ...m, file: m.file ? { ...m.file, url: undefined } : null }));
   const blocker = await loadContactBlocker().catch(() => null);
   const closed = isClosedHere(c);
+  const transfer = await lastTransfer(id);
   return {
     conversation: {
       id: c.id,
@@ -314,6 +317,9 @@ async function chatPayload(id: string, note?: string) {
       canStartOnDoubleTick: doubletickConfigured(),
       suppressed: Boolean(blocker?.blocksWhatsApp(c.email, c.phone)),
       client: clientStatusFor([c.phone]).get(c.phone ?? "") ?? null,
+      // Transfer to Jay: offered when the CRM is set up; the last transfer of this chat, if any.
+      canTransfer: Boolean(env.CRM_SECRET),
+      transferred: transfer,
       refreshedAt: c.messagesSyncedAt,
     },
     messages,
@@ -557,6 +563,135 @@ whatsappRouter.get(
 );
 
 /** Indian mobile without a country code gets +91; anything else must be in international form. */
+// ── Transfer to Jay ─────────────────────────────────────────────────────────────────────────────
+// Someone on WhatsApp is interested in the equity baskets: the chat becomes a CRM lead of Jay (the
+// dashboard's admin), source "Transferred from WhatsApp", with the business number, who transferred
+// it, the customer's recent messages and their client status in its journey. If the CRM already has a
+// lead with that mobile or e-mail, the chat is added to that lead's journey and it keeps its owner.
+// The CRM engine takes it on 127.0.0.1 only, with its secret and no signed-in user (services/crm/
+// backend/whatsapp_transfer.py). Each transfer is in audit_logs (whatsapp.transfer_to_jay, chat id
+// and lead id only), which is also how the chat shows it was transferred.
+const TRANSFER_ACTION = "whatsapp.transfer_to_jay";
+const transferBody = z.object({ note: z.string().trim().max(1000).default("") });
+
+async function lastTransfer(id: string) {
+  const [t] = await db
+    .select({ at: auditLogs.createdAt, details: auditLogs.details, by: users.name })
+    .from(auditLogs)
+    .leftJoin(users, eq(users.id, auditLogs.userId))
+    .where(and(eq(auditLogs.action, TRANSFER_ACTION), eq(auditLogs.entityType, "wa_conversation"), eq(auditLogs.entityId, id)))
+    .orderBy(desc(auditLogs.createdAt))
+    .limit(1);
+  if (!t) return null;
+  const d = (t.details ?? {}) as { leadId?: number; created?: boolean; handledBy?: string | null };
+  return { at: t.at, by: t.by, leadId: d.leadId ?? null, created: Boolean(d.created), handledBy: d.handledBy ?? null };
+}
+
+/** "+917862966004" -> "+91 78629 66004". */
+function prettyNumber(n: string): string {
+  const d = n.replace(/\D/g, "");
+  return d.length === 12 && d.startsWith("91") ? `+91 ${d.slice(2, 7)} ${d.slice(7)}` : n;
+}
+
+function statusLine(s: ClientStatus | null | undefined): string {
+  if (!s) return "";
+  const names = (st: string) => s.baskets.filter((b) => b.state === st).map((b) => b.basket).join(", ");
+  if (s.kind === "active") return `active in ${names("active")}`;
+  if (s.kind === "past") return `past client (${names("past")}), last active ${s.baskets.find((b) => b.state === "past")?.until ?? "unknown"}`;
+  if (s.kind === "requested") return `requested access (${names("requested")}), never subscribed`;
+  return "not in the client file";
+}
+
+type CrmReply = { status: number; body: { detail?: string; created?: boolean; client_id?: number; handled_by?: string | null } };
+function postToCrm(path: string, payload: unknown): Promise<CrmReply> {
+  const body = JSON.stringify(payload);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port: env.CRM_API_PORT,
+        method: "POST",
+        path,
+        headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body), "X-Internal-Secret": env.CRM_SECRET },
+        timeout: 20_000,
+      },
+      (res) => {
+        let raw = "";
+        res.setEncoding("utf8");
+        res.on("data", (c: string) => (raw += c.length + raw.length > 100_000 ? "" : c));
+        res.on("end", () => {
+          let parsed = {};
+          try {
+            parsed = JSON.parse(raw || "{}");
+          } catch {
+            /* not JSON */
+          }
+          resolve({ status: res.statusCode ?? 502, body: parsed });
+        });
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error("CRM: timeout")));
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+whatsappRouter.post(
+  "/conversations/:id/transfer-to-jay",
+  replyLimiter,
+  asyncHandler(async (req, res) => {
+    const id = idParam.parse(req.params.id);
+    const { note } = transferBody.parse(req.body ?? {});
+    if (!env.CRM_SECRET) throw new HttpError(503, "The CRM isn't set up on this server");
+    const c = await loadChat(id);
+    if (!c.phone || c.phone.replace(/\D/g, "").length < 10) throw new HttpError(400, "This chat has no mobile number to make a lead of");
+    const channel = channelOf(c.channel);
+    const recent = (
+      await db
+        .select({ text: waMessages.text })
+        .from(waMessages)
+        .where(and(eq(waMessages.conversationId, id), eq(waMessages.senderType, "visitor"), eq(waMessages.kind, "text")))
+        .orderBy(desc(waMessages.timeMs))
+        .limit(5)
+    )
+      .map((m) => (m.text ?? "").trim())
+      .filter(Boolean)
+      .reverse();
+    const [me] = await db.select({ name: users.name }).from(users).where(eq(users.id, req.user!.id)).limit(1);
+    try {
+      await syncCrmTeam(); // Jay must be on the CRM's team list before a lead can be his
+    } catch {
+      throw new HttpError(503, "The CRM is starting up or unavailable — try again in a minute.");
+    }
+    const number = NUMBERS[channel].number();
+    const r = await postToCrm("/api/internal/whatsapp-transfer", {
+      owner_email: env.ADMIN_EMAIL,
+      name: c.visitorName,
+      phone: c.phone,
+      email: c.email,
+      business_number: number ? `${prettyNumber(number)} · ${NUMBERS[channel].service}` : NUMBERS[channel].service,
+      transferred_by: me?.name ?? req.user!.name,
+      note: note || null,
+      client_status: statusLine(clientStatusFor([c.phone]).get(c.phone)) || null,
+      recent_messages: recent,
+    }).catch((): CrmReply => ({ status: 503, body: { detail: "The CRM is starting up or unavailable — try again in a minute." } }));
+    if (r.status !== 200 || !r.body.client_id) {
+      throw new HttpError(r.status === 409 || r.status === 400 ? r.status : UPSTREAM, r.body.detail || "The CRM didn't take the lead");
+    }
+    await db.insert(auditLogs).values({
+      userId: req.user!.id,
+      action: TRANSFER_ACTION,
+      entityType: "wa_conversation",
+      entityId: id,
+      details: { leadId: r.body.client_id, created: Boolean(r.body.created), handledBy: r.body.handled_by ?? null },
+    });
+    const done = r.body.created
+      ? "Transferred: it's now Jay's lead in the CRM."
+      : `The CRM already has this person as ${r.body.handled_by ? `${r.body.handled_by}'s` : "a"} lead: the chat was added to that lead's journey.`;
+    res.json(await chatPayload(id, done));
+  }),
+);
+
 function customerDigits(raw: string): string {
   let d = digitsOf(raw);
   if (d.length === 10) d = `91${d}`;

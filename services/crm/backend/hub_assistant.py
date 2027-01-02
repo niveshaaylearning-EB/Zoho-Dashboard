@@ -52,7 +52,7 @@ CLOSED_SQL = "('Subscribed', 'Not Interested', 'Transferred to AIF')"
 STATUSES = ["Interested", "Not Interested", "Call Back", "NPC", "Closed", "Subscribed", "Switch Off", "Not Reachable",
             "Busy", "Other", "Revived", "Transferred to AIF"]
 STATUS_CHOICES = ["open", "no_follow_up_yet", "Confirmed"] + [s for s in STATUSES if s != "Subscribed"]
-SOURCES = ["portal", "upload", "whatsapp", "partner", "website"]
+SOURCES = ["portal", "upload", "whatsapp", "partner", "website", "whatsapp_chat"]
 VERDICTS = ["subscribed", "not_active", "not_found", "unchecked"]
 VERDICT_LABEL = {"subscribed": "Really subscribed", "not_active": "In the subscriber file, not subscribed",
                  "not_found": "Not in the subscriber file", "unchecked": "Not checked yet"}
@@ -127,7 +127,7 @@ LEAD_FILTERS = {
     "status": _enum_list(STATUS_CHOICES, "Current status, any of: 'open' (not Confirmed / Not Interested / Transferred to AIF), "
                                          "'no_follow_up_yet' (no status recorded yet), or an exact status."),
     "source": _enum_list(SOURCES, "Where the lead came from: portal = added in the CRM, upload = Excel/CSV upload, whatsapp, "
-                                  "partner = from the AIF team, website = website forms."),
+                                  "partner = from the AIF team, website = website forms, whatsapp_chat = transferred from the WhatsApp inbox."),
     "handled_by": _text_prop("Relationship manager (Handled By) name, partial match, e.g. 'Jay'."),
     "city": _text_prop("Lead's city, partial match."),
     "state": _text_prop("Lead's state, partial match."),
@@ -741,7 +741,7 @@ Definitions (the same the CRM screens use):
 - Closed leads: Confirmed, Not Interested, Transferred to AIF. Every other lead (including No follow-up yet and Revived) is open.
 - Really subscribed (subscriber check): each confirmed lead is looked up in the latest subscriber file. subscribed = has an active basket; not_active = in the file but no active basket; not_found = not in the file; unchecked = not checked yet.
 - Conversion rate = confirmed leads / all leads in the same set. Time to convert = days from added to first confirmation.
-- Source: Added in the CRM (portal), Excel / CSV upload, WhatsApp, From AIF team (partner), Website forms (website). Website leads also carry the form they came through: Subscribe, Book a Call, Send Us a Message, Campaign Form. Website form submissions are counted separately on the Website Leads screen: each is assigned (became a lead), merged into an existing lead, ignored (spam/test) or new; today every submission is assigned automatically on arrival.
+- Source: Added in the CRM (portal), Excel / CSV upload, WhatsApp, From AIF team (partner), Website forms (website), Transferred from WhatsApp (whatsapp_chat: a chat on the dashboard's WhatsApp inbox passed to Jay). Website leads also carry the form they came through: Subscribe, Book a Call, Send Us a Message, Campaign Form. Website form submissions are counted separately on the Website Leads screen: each is assigned (became a lead), merged into an existing lead, ignored (spam/test) or new; today every submission is assigned automatically on arrival.
 - RM: the lead's "Handled By" relationship manager. Each lead also has an owner (who added it); visibility follows the owner.
 - Activity (journey entries): meeting = a follow-up booked on a date and 30-minute slot, by phone call, online or in person; call = a call logged; outcome = the result recorded after a meeting; note; close (confirmed / not interested / transferred); revive. "Meetings on <day>" means booked meetings scheduled for that day (the Meetings screen); the Physical Meetings screen shows In-Person ones only. Analytics' team activity counts entries by the day they were recorded.
 - Follow-ups due / overdue: the date of the lead's pending follow-up (one whose outcome is not recorded yet) on open leads.

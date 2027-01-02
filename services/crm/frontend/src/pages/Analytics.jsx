@@ -138,7 +138,7 @@ function SubscriberCheck({ s }) {
     );
 }
 
-const SOURCE_LABEL = { portal: 'Added in the CRM', upload: 'Excel / CSV upload', whatsapp: 'WhatsApp', partner: 'From AIF team', website: 'Website forms' };
+const SOURCE_LABEL = { portal: 'Added in the CRM', upload: 'Excel / CSV upload', whatsapp: 'WhatsApp', partner: 'From AIF team', website: 'Website forms', whatsapp_chat: 'Transferred from WhatsApp' };
 
 // Lead tracking across the whole CRM: every source end to end, the website forms and the AIF link.
 function Tracking({ t, series, months }) {

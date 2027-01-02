@@ -24,6 +24,7 @@ from prospect_db import ensure_prospect_tables  # noqa: E402
 import crm_settings  # noqa: E402
 import handlers  # noqa: E402
 import hub_bridge  # noqa: E402
+import whatsapp_transfer  # noqa: E402
 import lead_intake  # noqa: E402
 import partner  # noqa: E402
 import website_leads  # noqa: E402
@@ -96,3 +97,4 @@ app.include_router(subscriber_check_router.router)  # /api/subscriber-check/* (c
 app.include_router(lead_business.router)     # /api/lead-business (business from confirmed leads: Jay only, 404 for everyone else)
 app.include_router(hub_assistant.router)      # /api/hub-assistant/* (the dashboard's AI assistant: read-only question tools)
 app.include_router(hub_bridge.router)        # /api/internal/team (the Niveshaay dashboard only)
+app.include_router(whatsapp_transfer.router)  # /api/internal/whatsapp-transfer (Transfer to Jay, the dashboard API only)

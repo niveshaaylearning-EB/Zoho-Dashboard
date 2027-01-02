@@ -107,6 +107,8 @@ interface Chat {
     canClose: boolean;
     closedHere: { at: string; by: string | null } | null;
     suppressed: boolean;
+    canTransfer: boolean;
+    transferred: { at: string; by: string | null; leadId: number | null; created: boolean; handledBy: string | null } | null;
     client: ClientStatus | null;
     refreshedAt: string | null;
   };
@@ -528,6 +530,9 @@ function ChatView({
   const [image, setImage] = useState<{ src: string; name: string } | null>(null);
   const [newBelow, setNewBelow] = useState(false);
   const [closing, setClosing] = useState(false);
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [transferNote, setTransferNote] = useState("");
+  const [transferring, setTransferring] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const atBottom = useRef(true);
@@ -679,6 +684,22 @@ function ChatView({
     }
   }
 
+  async function transferToJay() {
+    if (transferring) return;
+    setTransferring(true);
+    setError("");
+    try {
+      const d = await api.post<Chat>(`/api/whatsapp/conversations/${encodeURIComponent(id)}/transfer-to-jay`, { note: transferNote.trim() });
+      setChat(d);
+      setTransferOpen(false);
+      setTransferNote("");
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setTransferring(false);
+    }
+  }
+
   async function setClosed(close: boolean) {
     if (closing) return;
     setClosing(true);
@@ -749,6 +770,21 @@ function ChatView({
             {c?.statusLabel && (
               <span className={`hidden px-2 py-0.5 font-display text-[11px] sm:inline ${c.stateKey === "end" ? "bg-ink-100 text-ink-600" : "bg-accent-100 text-accent-700"}`}>{c.statusLabel}</span>
             )}
+            {c?.canTransfer && (
+              <button
+                type="button"
+                onClick={() => setTransferOpen((v) => !v)}
+                aria-expanded={transferOpen}
+                className={`btn btn-sm ${c.transferred ? "btn-ghost" : "btn-secondary"}`}
+                title={
+                  c.transferred
+                    ? `Transferred ${fullWhen(c.transferred.at)}${c.transferred.by ? ` by ${c.transferred.by}` : ""}`
+                    : "Make this chat a CRM lead of Jay (interested in the equity baskets)"
+                }
+              >
+                {c.transferred ? <IconCheck size={14} /> : <IconSend size={14} />} {c.transferred ? "Sent to Jay" : "Transfer to Jay"}
+              </button>
+            )}
             {c?.canClose && (
               <button type="button" onClick={() => void setClosed(true)} disabled={closing} className="btn btn-secondary btn-sm" title="Close on the dashboard only: the chat moves to Resolved, and comes back to Pending when the customer writes again">
                 <IconCheck size={14} /> {closing ? "Closing…" : "Close chat"}
@@ -770,6 +806,39 @@ function ChatView({
             </button>
           </div>
         </header>
+
+        {transferOpen && c && (
+          <div className="border-b border-ink-100 bg-cream-100/70 px-4 py-3 text-[12.5px] text-ink-700">
+            <p>
+              {c.transferred ? (
+                <>
+                  Already transferred {fullWhen(c.transferred.at)}
+                  {c.transferred.by ? ` by ${c.transferred.by}` : ""}
+                  {c.transferred.created ? " as Jay's new lead" : c.transferred.handledBy ? ` (added to ${c.transferred.handledBy}'s lead)` : ""}. Sending it again adds this chat to the same lead&apos;s journey.
+                </>
+              ) : (
+                <>
+                  Make <b className="font-medium text-ink-900">{c.name || prettyPhone(c.phone) || "this customer"}</b> a CRM lead of Jay. Source: Transferred from WhatsApp ({prettyPhone(c.number)}), with their recent messages and client status. If the CRM already has them, the chat is added to that lead instead.
+                </>
+              )}
+            </p>
+            <textarea
+              value={transferNote}
+              onChange={(e) => setTransferNote(e.target.value.slice(0, 1000))}
+              rows={2}
+              placeholder="Note for Jay (optional), e.g. wants the Mid & Small Cap factsheet, call after 6 pm"
+              className="field-input mt-2 w-full resize-none text-[13px]"
+            />
+            <div className="mt-2 flex justify-end gap-2">
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setTransferOpen(false)} disabled={transferring}>
+                Cancel
+              </button>
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => void transferToJay()} disabled={transferring}>
+                <IconSend size={14} /> {transferring ? "Transferring…" : c.transferred ? "Send again" : "Transfer to Jay"}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Messages */}
         <div className="relative min-h-0 flex-1">

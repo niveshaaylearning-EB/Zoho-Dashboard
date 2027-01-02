@@ -182,6 +182,12 @@ export default function ProspectiveClientTable({
                                                         <Globe className="h-2.5 w-2.5" />Website{c.website_form ? <span className="font-medium">&nbsp;·&nbsp;{c.website_form}</span> : null}
                                                     </span>
                                                 )}
+                                                {c.source === 'whatsapp_chat' && (
+                                                    <span title={c.remarks || 'Transferred from the WhatsApp inbox'}
+                                                        className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-emerald-50 px-1.5 py-px text-[10px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-600/10 dark:bg-emerald-900/30 dark:text-emerald-300 dark:ring-emerald-500/20">
+                                                        <MessageCircle className="h-2.5 w-2.5" />From WhatsApp
+                                                    </span>
+                                                )}
                                                 {wa && (
                                                     <a href={wa} target="_blank" rel="noopener noreferrer" title={`WhatsApp ${fmtPhone(c.contact)}`}
                                                         className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-slate-300 transition-colors hover:bg-emerald-50 hover:text-emerald-600 dark:text-slate-600 dark:hover:bg-emerald-900/20 dark:hover:text-emerald-400">
