@@ -308,6 +308,12 @@ export interface ClientBasket {
 export interface ClientStatus {
   kind: ClientBasketState | "none";
   baskets: ClientBasket[];
+  name?: string | null;
+  emails?: string[];
+  since?: string | null;
+  lastPayment?: { basket: string; date: string | null; amount: number | null; list: number | null; duration: string | null } | null;
+  totalPaid?: number;
+  payments?: number;
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -347,12 +353,65 @@ export function ClientLine({ s }: { s: ClientStatus | null | undefined }) {
   );
 }
 
-/** Every basket of the chat's client, with its dates, for the side panel. */
+const rupees = (n: number | null | undefined) => (n == null ? "—" : `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`);
+const PLAN: Record<string, string> = { "1m": "1 month", "3m": "3 months", "6m": "6 months", "1y": "1 year", "12m": "1 year" };
+/** "2019-06-16" -> "6 yrs 7 mos" up to today. */
+function tenure(d: string | null | undefined): string {
+  const m = d ? /^(\d{4})-(\d{2})/.exec(d) : null;
+  if (!m) return "";
+  const now = new Date();
+  const months = (now.getFullYear() - Number(m[1])) * 12 + (now.getMonth() + 1 - Number(m[2]));
+  if (months < 1) return "this month";
+  const y = Math.floor(months / 12), mo = months % 12;
+  return [y ? `${y} yr${y > 1 ? "s" : ""}` : "", mo ? `${mo} mo${mo > 1 ? "s" : ""}` : ""].filter(Boolean).join(" ");
+}
+function ClientFact({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-start justify-between gap-3 text-[12.5px]">
+      <dt className="shrink-0 text-ink-500">{label}</dt>
+      <dd className="min-w-0 break-words text-right text-ink-900">{children}</dd>
+    </div>
+  );
+}
+
+/** The chat's client (name, registered email, since when, payments) and every basket, for the side panel. */
 export function ClientBaskets({ s }: { s: ClientStatus | null | undefined }) {
   if (!s) return <p className="text-[12.5px] text-ink-400">Looking this number up in the client file…</p>;
   if (s.kind === "none") return <p className="text-[12.5px] text-ink-500">This number isn&apos;t in the client file.</p>;
+  const lp = s.lastPayment;
   return (
-    <ul className="space-y-2">
+    <div className="space-y-3">
+      <dl className="space-y-2">
+        {s.name && <ClientFact label="Name on file">{s.name}</ClientFact>}
+        <ClientFact label={s.emails && s.emails.length > 1 ? "Registered emails" : "Registered email"}>
+          {s.emails?.length ? s.emails.map((e) => <span key={e} className="block break-all">{e}</span>) : "—"}
+        </ClientFact>
+        {s.since && (
+          <ClientFact label="Client since">
+            {dayText(s.since)}
+            <span className="block text-ink-500">{tenure(s.since)}</span>
+          </ClientFact>
+        )}
+        {lp && (
+          <ClientFact label="Last payment">
+            {rupees(lp.amount)}
+            {lp.list != null && lp.amount != null && lp.list !== lp.amount && <span className="text-ink-500"> (list {rupees(lp.list)})</span>}
+            <span className="block text-ink-500">
+              {lp.basket} · {dayText(lp.date)}
+              {lp.duration ? ` · ${PLAN[lp.duration.toLowerCase()] ?? lp.duration} plan` : ""}
+            </span>
+          </ClientFact>
+        )}
+        {!!s.payments && (
+          <ClientFact label="Paid in all">
+            {rupees(s.totalPaid)}
+            <span className="block text-ink-500">
+              {s.payments} payment{s.payments > 1 ? "s" : ""}
+            </span>
+          </ClientFact>
+        )}
+      </dl>
+    <ul className="space-y-2 border-t border-ink-100 pt-3">
       {s.baskets.map((b) => (
         <li key={b.basket} className="text-[12.5px]">
           <span className="flex items-center justify-between gap-2">
@@ -367,5 +426,6 @@ export function ClientBaskets({ s }: { s: ClientStatus | null | undefined }) {
         </li>
       ))}
     </ul>
+    </div>
   );
 }

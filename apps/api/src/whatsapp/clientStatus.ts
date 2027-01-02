@@ -9,9 +9,12 @@ import { ACTIVE_CYCLE_STATUSES, SMALLCASE_NAME_TO_PORTFOLIO_CODE } from "../conf
  *
  * - Status per basket: the client file every section uses (hub.client_portfolios), matched on the
  *   last 10 digits of the mobile; across several client records a basket's best status wins.
- * - Dates: the subscription file uploaded to Business analysis (nia_analyser, the active upload),
- *   which has every paid cycle: "since" is the first subscription, "until" the end of the last paid
- *   cycle (or its grace period, if later). Requested access shows the last request date.
+ * - Dates and payments: the subscription file uploaded to Business analysis (nia_analyser, the
+ *   active upload), which has every paid cycle: "since" is the first subscription, "until" the end of
+ *   the last paid cycle (or its grace period, if later); requested access shows the last request
+ *   date. Payments are "Payment Amount" (what was actually paid, after any offer) of paid cycles, with
+ *   "Plan Amount" (the list price) beside the latest one.
+ * - Registered email and name: the client records with this mobile.
  *
  * Nothing here runs while a page waits: the answers are kept in memory and rebuilt in the
  * background for every number in the inbox — every 10 minutes, at once when a new upload is made
@@ -29,9 +32,28 @@ export interface BasketLine {
   /** YYYY-MM-DD: end of the last paid cycle (active: the current cycle's end); requested: last request. */
   until: string | null;
 }
+export interface LastPayment {
+  basket: string;
+  /** YYYY-MM-DD: start of the paid cycle. */
+  date: string | null;
+  /** Rupees actually paid, after any offer. */
+  amount: number | null;
+  /** The plan's list price. */
+  list: number | null;
+  /** The plan's length as the file has it, e.g. 6m, 1y. */
+  duration: string | null;
+}
 export interface ClientStatus {
   kind: BasketState | "none";
   baskets: BasketLine[];
+  name?: string | null;
+  emails?: string[];
+  /** YYYY-MM-DD: the first paid subscription in any basket. */
+  since?: string | null;
+  lastPayment?: LastPayment | null;
+  /** Rupees actually paid over every paid cycle, and how many paid cycles. */
+  totalPaid?: number;
+  payments?: number;
 }
 
 const REFRESH_MS = 10 * 60_000;
@@ -45,7 +67,8 @@ let building: Promise<void> | null = null;
 let lastMissingKick = 0;
 let lastUploadCheck = 0;
 // Dates per number and basket, kept until another upload is made active (they only change with it).
-type Dates = { since: string | null; until: string | null; reqFirst: string | null; reqLast: string | null };
+type Pay = { date: string | null; amount: number | null; list: number | null; duration: string | null };
+type Dates = { since: string | null; until: string | null; reqFirst: string | null; reqLast: string | null; paidTotal: number; paidCount: number; last: Pay | null };
 let dateCache = new Map<string, Map<string, Dates>>();
 let datesForUpload: string | null = null;
 
@@ -85,12 +108,21 @@ async function build(): Promise<void> {
   const list = phones.join(",");
   if (phones.length) {
     // 1) Status per basket from the client file.
-    const statusRows = await db.execute<{ p: string; code: string; status: string }>(sql`
-      select right(regexp_replace(coalesce(c.phone, ''), '\D', '', 'g'), 10) as p, cp.portfolio_code as code, cp.subscription_status as status
-      from hub.clients c join hub.client_portfolios cp on cp.client_id = c.id
-      where right(regexp_replace(coalesce(c.phone, ''), '\D', '', 'g'), 10) in (select unnest(string_to_array(${list}, ',')))`);
+    const statusRows = await db.execute<{ p: string; code: string | null; status: string | null; email: string | null; first: string | null; last: string | null }>(sql`
+      select right(regexp_replace(coalesce(c.phone, ''), '\\D', '', 'g'), 10) as p, cp.portfolio_code as code, cp.subscription_status as status,
+             c.email, c.first_name as first, c.last_name as last
+      from hub.clients c left join hub.client_portfolios cp on cp.client_id = c.id
+      where right(regexp_replace(coalesce(c.phone, ''), '\\D', '', 'g'), 10) in (select unnest(string_to_array(${list}, ',')))`);
     const states = new Map<string, Map<string, BasketState>>();
+    const people = new Map<string, { emails: Set<string>; name: string | null }>();
     for (const r of statusRows.rows) {
+      let who = people.get(r.p);
+      if (!who) people.set(r.p, (who = { emails: new Set(), name: null }));
+      if (r.email?.trim()) who.emails.add(r.email.trim().toLowerCase());
+      // The name of a record that holds a basket wins over one that doesn't.
+      const name = [r.first, r.last].map((x) => x?.trim()).filter(Boolean).join(" ") || null;
+      if (name && (!who.name || r.code)) who.name = name;
+      if (!r.code || !r.status) continue;
       const st = stateOf(r.status);
       if (!st) continue;
       let m = states.get(r.p);
@@ -111,24 +143,32 @@ async function build(): Promise<void> {
     if (uploadId && unread.length) {
       for (const p of unread) dates.set(p, new Map());
       const d10 = `'^[0-9]{4}-[0-9]{2}-[0-9]{2}'`;
-      const dateRows = await db.execute<{ p: string; name: string; since: string | null; until: string | null; req_first: string | null; req_last: string | null }>(sql`
+      const money = (col: string) =>
+        sql.raw(`(case when regexp_replace(coalesce(e->>'${col}', ''), '[^0-9.]', '', 'g') ~ '^[0-9]+(\\.[0-9]+)?$' then regexp_replace(e->>'${col}', '[^0-9.]', '', 'g')::numeric end)`);
+      const dateRows = await db.execute<{
+        p: string; name: string; since: string | null; until: string | null; req_first: string | null; req_last: string | null;
+        paid_total: string | null; paid_count: number; last_pay: { d: string | null; a: number | null; l: number | null; u: string | null } | null;
+      }>(sql`
         with v as (
-          select right(regexp_replace(coalesce(e->>'Contact', ''), '\D', '', 'g'), 10) as p, trim(coalesce(e->>'Smallcase Name', '')) as name,
+          select right(regexp_replace(coalesce(e->>'Contact', ''), '\\D', '', 'g'), 10) as p, trim(coalesce(e->>'Smallcase Name', '')) as name,
                  upper(trim(coalesce(e->>'Plan Amount Payment Status', ''))) = 'SUCCESS' as paid,
                  substring(coalesce(e->>'First Subscription Date', '') from ${sql.raw(d10)}) as first_sub,
                  substring(coalesce(e->>'Subscription Start Date', '') from ${sql.raw(d10)}) as start_d,
                  substring(coalesce(e->>'Cycle End Date', '') from ${sql.raw(d10)}) as end_d,
                  substring(coalesce(e->>'Grace Period End Date', '') from ${sql.raw(d10)}) as grace_d,
-                 substring(coalesce(e->>'Last Requested Access Date', '') from ${sql.raw(d10)}) as req_d
+                 substring(coalesce(e->>'Last Requested Access Date', '') from ${sql.raw(d10)}) as req_d,
+                 ${money("Payment Amount")} as pay, ${money("Plan Amount")} as list_price, nullif(trim(coalesce(e->>'Plan Duration', '')), '') as dur
           from nia_analyser.upload_data d, json_array_elements(d.rows_json) e
           where d.session_id = ${uploadId}
             -- IN (select unnest(..)) is a hashed lookup; = any(array) would compare every row with every number
-            and right(regexp_replace(coalesce(e->>'Contact', ''), '\D', '', 'g'), 10) in (select unnest(string_to_array(${unreadList}, ',')))
+            and right(regexp_replace(coalesce(e->>'Contact', ''), '\\D', '', 'g'), 10) in (select unnest(string_to_array(${unreadList}, ',')))
         )
         select p, name,
                least(min(first_sub) filter (where paid), min(start_d) filter (where paid)) as since,
                greatest(max(end_d) filter (where paid), max(grace_d) filter (where paid)) as until,
-               min(req_d) as req_first, max(req_d) as req_last
+               min(req_d) as req_first, max(req_d) as req_last,
+               sum(pay) filter (where paid) as paid_total, (count(*) filter (where paid))::int as paid_count,
+               (array_agg(json_build_object('d', start_d, 'a', pay, 'l', list_price, 'u', dur) order by start_d desc nulls last) filter (where paid))[1] as last_pay
         from v group by p, name`);
       for (const r of dateRows.rows) {
         const code = SMALLCASE_NAME_TO_PORTFOLIO_CODE[r.name];
@@ -136,11 +176,15 @@ async function build(): Promise<void> {
         let m = dates.get(r.p);
         if (!m) dates.set(r.p, (m = new Map()));
         const had = m.get(code);
+        const pay: Pay | null = r.last_pay ? { date: r.last_pay.d, amount: r.last_pay.a, list: r.last_pay.l, duration: r.last_pay.u } : null;
         m.set(code, {
           since: earlier(had?.since ?? null, r.since),
           until: later(had?.until ?? null, r.until),
           reqFirst: earlier(had?.reqFirst ?? null, r.req_first),
           reqLast: later(had?.reqLast ?? null, r.req_last),
+          paidTotal: (had?.paidTotal ?? 0) + Number(r.paid_total ?? 0),
+          paidCount: (had?.paidCount ?? 0) + Number(r.paid_count ?? 0),
+          last: !had?.last || (pay?.date ?? "") > (had.last.date ?? "") ? pay ?? had?.last ?? null : had.last,
         });
       }
     }
@@ -162,7 +206,19 @@ async function build(): Promise<void> {
         // Active first, then past (most recently active first), then requested; then the usual basket order.
         .sort((a, b) => rank[a.state] - rank[b.state] || (a.state === "past" ? (b.until ?? "").localeCompare(a.until ?? "") : 0));
       const kind = baskets.reduce<BasketState>((k, b) => (rank[b.state] < rank[k] ? b.state : k), "requested");
-      next.set(p, { kind, baskets });
+      // Across baskets: first paid subscription, latest payment, and everything paid.
+      let since: string | null = null;
+      let lastPayment: LastPayment | null = null;
+      let totalPaid = 0;
+      let payments = 0;
+      for (const [code, d] of dates.get(p) ?? []) {
+        since = earlier(since, d.since);
+        totalPaid += d.paidTotal;
+        payments += d.paidCount;
+        if (d.last && (!lastPayment || (d.last.date ?? "") > (lastPayment.date ?? ""))) lastPayment = { basket: portfolioCodeToName(code as PortfolioCode), ...d.last };
+      }
+      const who = people.get(p);
+      next.set(p, { kind, baskets, name: who?.name ?? null, emails: [...(who?.emails ?? [])], since, lastPayment, totalPaid: Math.round(totalPaid * 100) / 100, payments });
     }
   }
   byPhone = next;
