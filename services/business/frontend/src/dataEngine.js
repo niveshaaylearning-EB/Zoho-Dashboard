@@ -2077,7 +2077,13 @@ export function getAUMSummaryTimeline(rawData, filters) {
   for (const r of data) {
     const rk = rowKeys(r);
     const latestStatus = rk.latest;
-    if (latestStatus === 'REQUESTED_ACCESS') continue;
+    const cycleStatus = rk.cycleStatus;
+    // Someone whose latest status is Requested access may well have been subscribed earlier: their
+    // real past cycles count towards the month-end active subscriptions, investors and AUM (the
+    // months they were paying). Their request rows themselves are not a subscription and are skipped.
+    // The other figures here (new subscriptions, signups, cycles) still leave them out, as before.
+    const requestedNow = latestStatus === 'REQUESTED_ACCESS';
+    if (requestedNow && cycleStatus === 'REQUESTED_ACCESS') continue;
 
     const startD = parseExcelDate(r['Subscription Start Date']);
     if (!startD) continue;
@@ -2088,13 +2094,12 @@ export function getAUMSummaryTimeline(rawData, filters) {
 
     const cycle = Number(r['Cycle Number']) || 0;
     const cycleKey = `${subKey}|||${cycle}`;
-    const cycleStatus = rk.cycleStatus;
     // Completed cycles: UNSUBSCRIBED and RENEWED ones (both are over — isEndedCycleStatus).
     const isUnsub = isEndedCycleStatus(cycleStatus);
     const cycleEndD = isUnsub ? parseExcelDate(r['Cycle End Date']) : null;
 
     // Count each unique cycleKey only once in newSubsByMK
-    if (!newSubsCountedKeys.has(cycleKey)) {
+    if (!requestedNow && !newSubsCountedKeys.has(cycleKey)) {
       newSubsCountedKeys.add(cycleKey);
       const mk = `${startD.getFullYear()}-${startD.getMonth()}`;
       if (!newSubsByMK.has(mk)) newSubsByMK.set(mk, { subs: 0, signups: 0 });
@@ -2113,6 +2118,7 @@ export function getAUMSummaryTimeline(rawData, filters) {
       cycle,
       pan,
       aum: Number(r['AUM']) || Number(r['Networth']) || 0,
+      requestedNow,
     });
   }
 
@@ -2128,7 +2134,7 @@ export function getAUMSummaryTimeline(rawData, filters) {
 
   // Completed-cycle rows sorted by their end date
   const completedRows = rows
-    .filter(r => r.isUnsub && r.cycleEndT !== Infinity)
+    .filter(r => r.isUnsub && r.cycleEndT !== Infinity && !r.requestedNow)
     .sort((a, b) => a.cycleEndT - b.cycleEndT);
 
   // Build month range — anchored to the data's own latest activity, not
@@ -2157,8 +2163,10 @@ export function getAUMSummaryTimeline(rawData, filters) {
     // Advance cumulative pointers (rows sorted by startT / cycleEndT)
     while (rowIdx < rows.length && rows[rowIdx].startT <= mEndT) {
       const row = rows[rowIdx];
-      if (row.pan) cumPANs.add(row.pan);
-      cumCycles.add(row.cycleKey);
+      if (!row.requestedNow) {
+        if (row.pan) cumPANs.add(row.pan);
+        cumCycles.add(row.cycleKey);
+      }
       const ex = latestBySub.get(row.subKey);
       if (!ex || row.cycle > ex.cycle) latestBySub.set(row.subKey, row);
       rowIdx++;

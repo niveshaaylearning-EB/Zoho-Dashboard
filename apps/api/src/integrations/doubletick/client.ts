@@ -308,8 +308,27 @@ export function isDoubletickFileUrl(url: string | undefined | null): boolean {
   }
 }
 
-/** The file, streamed on by the caller; `range` is passed through so videos can be scrubbed. */
+/**
+ * The file, streamed on by the caller; `range` is passed through so videos can be scrubbed.
+ * DoubleTick's storage answers 403 unless the request carries the account's API key (as on its API).
+ * The key goes only to DoubleTick's own hosts: a redirect is followed by hand, and the key is sent
+ * on only if the next address is DoubleTick's too.
+ */
 export async function fetchFile(url: string, range?: string): Promise<Response> {
   if (!isDoubletickFileUrl(url)) throw new DoubletickError(400, "Not a DoubleTick file");
-  return fetch(url, { headers: range ? { Range: range } : {}, redirect: "follow", signal: AbortSignal.timeout(60_000) });
+  const signal = AbortSignal.timeout(60_000);
+  let next = url;
+  for (let hop = 0; hop < 4; hop++) {
+    const ours = isDoubletickFileUrl(next);
+    if (!ours && !next.startsWith("https://")) break;
+    const headers: Record<string, string> = {};
+    if (range) headers.Range = range;
+    if (ours && env.DOUBLETICK_API_KEY) headers.Authorization = env.DOUBLETICK_API_KEY;
+    const r = await fetch(next, { headers, redirect: "manual", signal });
+    const to = r.status >= 300 && r.status < 400 ? r.headers.get("location") : null;
+    if (!to) return r;
+    await r.body?.cancel().catch(() => {});
+    next = new URL(to, next).toString();
+  }
+  throw new DoubletickError(404, "The file is no longer available");
 }
