@@ -133,24 +133,28 @@ export default memo(function Tab01Executive({ kpis, prevKpis, monthly, retention
     ['smallcase', 'state', 'broker', 'attribution', 'riskProfile', 'planType', 'status']
       .some(k => filters?.[k]?.length));
 
+  // Paying investors and subscriptions, counting people who paid before and have since requested access again.
+  const paidInvestors = kpis.paidInvestorsEver ?? kpis.totalUniqueSubscribers;
+  const subscriptionsEver = kpis.subscriptionsEver ?? kpis.totalSubscriptions;
+
   const kpiList = [
     // ── Row 1: Subscriber counts ──────────────────────────────────────
     {
       label: 'Unique Investors',
       value: formatExact(kpis.totalSignupsEver),
       icon: '👤', accent: 'var(--accent-cyan)',
-      sub: kpis.totalSignupsEver > kpis.totalUniqueSubscribers
-        ? `${formatExact(kpis.totalUniqueSubscribers)} paid · ${formatExact(kpis.totalSignupsEver - kpis.totalUniqueSubscribers)} requested access only`
+      sub: kpis.totalSignupsEver > paidInvestors
+        ? `${formatExact(paidInvestors)} paid · ${formatExact(kpis.totalSignupsEver - paidInvestors)} requested access only`
         : 'All unique PANs, incl. requested access',
-      tooltip: 'Count of distinct investors (by PAN) in the file matching the current filters, including people who only requested access — one person counted once even if they hold multiple baskets.',
+      tooltip: 'Count of distinct investors (by PAN) in the file matching the current filters, including people who only requested access — one person counted once even if they hold multiple baskets. "Paid" includes people who paid before and have since requested access again.',
       ...delta(kpis.totalSignupsEver, prevKpis?.totalSignupsEver),
     },
     {
       label: 'Total Subscriptions',
-      value: formatExact(kpis.totalSubscriptions),
+      value: formatExact(subscriptionsEver),
       icon: '📋', accent: 'var(--accent-cyan)', sub: 'Excl. private smallcases',
-      tooltip: 'Every subscription record matching the current filters — an investor holding 2 baskets counts as 2 here, not 1.',
-      ...delta(kpis.totalSubscriptions, prevKpis?.totalSubscriptions),
+      tooltip: 'Every subscription record matching the current filters — an investor holding 2 baskets counts as 2 here, not 1. Includes subscriptions that were paid for and whose latest status is now Requested access.',
+      ...delta(subscriptionsEver, prevKpis?.subscriptionsEver ?? prevKpis?.totalSubscriptions),
     },
     {
       label: 'Active Subscribers',

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, ArrowRightLeft, CheckCircle2, Globe, Lock, MessageCircle, RotateCcw, Trash2, UserX, Users } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowRightLeft, CheckCircle2, Globe, Lock, Mail, MessageCircle, RotateCcw, Trash2, UserX, Users } from 'lucide-react';
 import { Skeleton } from './ui/skeleton';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { cn } from '../lib/utils';
@@ -186,6 +186,12 @@ export default function ProspectiveClientTable({
                                                     <span title={c.remarks || 'Transferred from the WhatsApp inbox'}
                                                         className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-emerald-50 px-1.5 py-px text-[10px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-600/10 dark:bg-emerald-900/30 dark:text-emerald-300 dark:ring-emerald-500/20">
                                                         <MessageCircle className="h-2.5 w-2.5" />From WhatsApp
+                                                    </span>
+                                                )}
+                                                {c.source === 'email_chat' && (
+                                                    <span title={c.remarks || 'Transferred from the Email section'}
+                                                        className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-violet-50 px-1.5 py-px text-[10px] font-semibold text-violet-700 ring-1 ring-inset ring-violet-600/10 dark:bg-violet-900/30 dark:text-violet-300 dark:ring-violet-500/20">
+                                                        <Mail className="h-2.5 w-2.5" />From Email
                                                     </span>
                                                 )}
                                                 {wa && (

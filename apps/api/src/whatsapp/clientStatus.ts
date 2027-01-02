@@ -359,3 +359,19 @@ export function clientStatusForEmails(emails: (string | null | undefined)[]): Ma
   }
   return out;
 }
+
+/**
+ * One address, waiting (at most waitMs) for a lookup already under way, for Transfer to Jay: the
+ * lead's note should say who the person is. null = still not known when the wait ran out.
+ */
+export async function clientStatusForEmailSettled(email: string, waitMs = 20_000): Promise<ClientStatus | null> {
+  const until = Date.now() + waitMs;
+  for (;;) {
+    const s = clientStatusForEmails([email]).get(email);
+    if (s !== undefined) return s;
+    const left = until - Date.now();
+    if (left <= 0) return null;
+    const pause = new Promise<void>((r) => setTimeout(r, Math.min(left, 1_000)));
+    await (byEmail.building ? Promise.race([byEmail.building, pause]) : pause);
+  }
+}

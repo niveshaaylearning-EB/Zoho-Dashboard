@@ -193,7 +193,8 @@ def get_journey(client_id: int, session: Session = Depends(get_session), user: d
 KIND_LABEL = {"meeting": "Meeting booked", "call": "Call logged", "outcome": "Meeting outcome", "note": "Note",
               "close": "Lead closed", "revive": "Lead revived"}
 SOURCE_LABEL = {"portal": "Added in the CRM", "upload": "Excel / CSV upload", "whatsapp": "WhatsApp", "partner": "From AIF team",
-                "website": "Website forms", "whatsapp_chat": "Transferred from WhatsApp"}
+                "website": "Website forms", "whatsapp_chat": "Transferred from WhatsApp",
+                "email_chat": "Transferred from Email"}
 
 
 @router.get("/{client_id}/export")

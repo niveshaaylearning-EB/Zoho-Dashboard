@@ -128,7 +128,8 @@ def summary(session: Session = Depends(get_session), user: dict = Depends(get_cu
 
 INSIGHT_SOURCE_LABEL = {"portal": "Added in the CRM", "upload": "Excel / CSV upload", "whatsapp": "WhatsApp",
                         "partner": "From AIF team", "website": "Website forms",
-                        "whatsapp_chat": "Transferred from WhatsApp"}
+                        "whatsapp_chat": "Transferred from WhatsApp",
+                        "email_chat": "Transferred from Email"}
 
 
 @router.get("/insights")

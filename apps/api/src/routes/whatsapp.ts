@@ -1,4 +1,3 @@
-import http from "node:http";
 import { Router, type NextFunction, type Request, type Response as ExpressResponse } from "express";
 import rateLimit from "express-rate-limit";
 import multer from "multer";
@@ -26,8 +25,9 @@ import { loadContactBlocker } from "../services/suppressionService.js";
 import { fetchMessages, recompute, refreshConversation } from "../whatsapp/sync.js";
 import { dtId, ensureDtChat, isDtId } from "../whatsapp/doubletickSync.js";
 import { whatsappSyncStatus } from "../whatsapp/scheduler.js";
-import { clientStatusFor, type ClientStatus } from "../whatsapp/clientStatus.js";
+import { clientStatusFor } from "../whatsapp/clientStatus.js";
 import { syncCrmTeam } from "./crm.js";
+import { CRM_UNAVAILABLE, postToCrm, statusLine, transferDoneMessage, type CrmReply } from "../lib/crmTransfer.js";
 import { checkOutgoingFile, MAX_FILE_BYTES } from "../whatsapp/outgoingFile.js";
 
 /**
@@ -593,49 +593,6 @@ function prettyNumber(n: string): string {
   return d.length === 12 && d.startsWith("91") ? `+91 ${d.slice(2, 7)} ${d.slice(7)}` : n;
 }
 
-function statusLine(s: ClientStatus | null | undefined): string {
-  if (!s) return "";
-  const names = (st: string) => s.baskets.filter((b) => b.state === st).map((b) => b.basket).join(", ");
-  if (s.kind === "active") return `active in ${names("active")}`;
-  if (s.kind === "past") return `past client (${names("past")}), last active ${s.baskets.find((b) => b.state === "past")?.until ?? "unknown"}`;
-  if (s.kind === "requested") return `requested access (${names("requested")}), never subscribed`;
-  return "not in the client file";
-}
-
-type CrmReply = { status: number; body: { detail?: string; created?: boolean; client_id?: number; handled_by?: string | null } };
-function postToCrm(path: string, payload: unknown): Promise<CrmReply> {
-  const body = JSON.stringify(payload);
-  return new Promise((resolve, reject) => {
-    const req = http.request(
-      {
-        host: "127.0.0.1",
-        port: env.CRM_API_PORT,
-        method: "POST",
-        path,
-        headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body), "X-Internal-Secret": env.CRM_SECRET },
-        timeout: 20_000,
-      },
-      (res) => {
-        let raw = "";
-        res.setEncoding("utf8");
-        res.on("data", (c: string) => (raw += c.length + raw.length > 100_000 ? "" : c));
-        res.on("end", () => {
-          let parsed = {};
-          try {
-            parsed = JSON.parse(raw || "{}");
-          } catch {
-            /* not JSON */
-          }
-          resolve({ status: res.statusCode ?? 502, body: parsed });
-        });
-      },
-    );
-    req.on("timeout", () => req.destroy(new Error("CRM: timeout")));
-    req.on("error", reject);
-    req.end(body);
-  });
-}
-
 whatsappRouter.post(
   "/conversations/:id/transfer-to-jay",
   replyLimiter,
@@ -661,7 +618,7 @@ whatsappRouter.post(
     try {
       await syncCrmTeam(); // Jay must be on the CRM's team list before a lead can be his
     } catch {
-      throw new HttpError(503, "The CRM is starting up or unavailable — try again in a minute.");
+      throw new HttpError(503, CRM_UNAVAILABLE);
     }
     const number = NUMBERS[channel].number();
     const r = await postToCrm("/api/internal/whatsapp-transfer", {
@@ -674,7 +631,7 @@ whatsappRouter.post(
       note: note || null,
       client_status: statusLine(clientStatusFor([c.phone]).get(c.phone)) || null,
       recent_messages: recent,
-    }).catch((): CrmReply => ({ status: 503, body: { detail: "The CRM is starting up or unavailable — try again in a minute." } }));
+    }).catch((): CrmReply => ({ status: 503, body: { detail: CRM_UNAVAILABLE } }));
     if (r.status !== 200 || !r.body.client_id) {
       throw new HttpError(r.status === 409 || r.status === 400 ? r.status : UPSTREAM, r.body.detail || "The CRM didn't take the lead");
     }
@@ -685,10 +642,7 @@ whatsappRouter.post(
       entityId: id,
       details: { leadId: r.body.client_id, created: Boolean(r.body.created), handledBy: r.body.handled_by ?? null },
     });
-    const done = r.body.created
-      ? "Transferred: it's now Jay's lead in the CRM."
-      : `The CRM already has this person as ${r.body.handled_by ? `${r.body.handled_by}'s` : "a"} lead: the chat was added to that lead's journey.`;
-    res.json(await chatPayload(id, done));
+    res.json(await chatPayload(id, transferDoneMessage(r, "chat")));
   }),
 );
 

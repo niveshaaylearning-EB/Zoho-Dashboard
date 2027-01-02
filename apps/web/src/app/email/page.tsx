@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { NavBar } from "@/components/NavBar";
 import { api, ApiError } from "@/lib/apiClient";
-import { IconBack, IconClip, IconClose, IconFile, IconInfo, IconSearch, IconShield } from "@/components/whatsapp/icons";
+import { IconBack, IconCheck, IconClip, IconClose, IconFile, IconInfo, IconSearch, IconSend, IconShield } from "@/components/whatsapp/icons";
 import { API_URL, Avatar, ClientBaskets, ClientLine, fileSize, fullWhen, shortWhen, type ClientStatus } from "@/components/whatsapp/parts";
 import { EmailFrame } from "@/components/email/EmailFrame";
 import {
@@ -82,8 +82,16 @@ interface ThreadMessage extends Item {
   attachments: Attachment[];
   copies: { id: string; folder: FolderKey | null; isRead: boolean }[];
 }
+interface Transfer {
+  at: string;
+  by: string | null;
+  leadId: number | null;
+  created: boolean;
+  handledBy: string | null;
+}
 interface Thread {
   mailbox: string;
+  conversationId: string;
   subject: string;
   messages: ThreadMessage[];
   more: boolean;
@@ -91,6 +99,8 @@ interface Thread {
   client: ClientStatus | null;
   clientPending: boolean;
   suppressed: boolean;
+  canTransfer: boolean;
+  transfer: Transfer | null;
 }
 interface Status {
   mailbox: string;
@@ -612,6 +622,9 @@ function ThreadView({
   const [sent, setSent] = useState("");
   const [busy, setBusy] = useState(false);
   const [showClient, setShowClient] = useState(true);
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [transferNote, setTransferNote] = useState("");
+  const [transferring, setTransferring] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -724,6 +737,28 @@ function ThreadView({
     }
   }
 
+  // Interested in the equity baskets: the thread becomes a CRM lead of Jay.
+  async function transferToJay() {
+    if (transferring || !thread) return;
+    setTransferring(true);
+    setError("");
+    try {
+      const out = await api.post<{ message: string; transfer: Transfer | null }>("/api/email/transfer-to-jay", {
+        id,
+        ...(thread.conversationId ? { conv: thread.conversationId } : {}),
+        note: transferNote.trim(),
+      });
+      setThread((t) => t && { ...t, transfer: out.transfer });
+      setSent(out.message);
+      setTransferOpen(false);
+      setTransferNote("");
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setTransferring(false);
+    }
+  }
+
   function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
@@ -772,6 +807,8 @@ function ThreadView({
   }
 
   const selectedId = selected?.copies.find((c) => c.folder === folder)?.id ?? id;
+  // The customer: whoever last wrote to us (Transfer to Jay needs someone outside our mailbox).
+  const customer = lastIncoming?.from?.address && lastIncoming.from.address.toLowerCase() !== thread?.mailbox.toLowerCase() ? lastIncoming.from : null;
   const flagged = Boolean(selected?.flagged);
 
   return (
@@ -865,6 +902,19 @@ function ThreadView({
               >
                 <IconMail size={15} /> Mark unread
               </ToolButton>
+              {thread.canTransfer && customer && (
+                <ToolButton
+                  onClick={() => setTransferOpen((v) => !v)}
+                  active={transferOpen}
+                  title={
+                    thread.transfer
+                      ? `Transferred ${fullWhen(thread.transfer.at)}${thread.transfer.by ? ` by ${thread.transfer.by}` : ""}`
+                      : "Make this sender a CRM lead of Jay (interested in the equity baskets)"
+                  }
+                >
+                  {thread.transfer ? <IconCheck size={15} /> : <IconSend size={15} />} {thread.transfer ? "Sent to Jay" : "Transfer to Jay"}
+                </ToolButton>
+              )}
               <button
                 type="button"
                 onClick={() => setShowClient((s) => !s)}
@@ -878,6 +928,41 @@ function ThreadView({
             </div>
           )}
         </header>
+
+        {transferOpen && thread && customer && (
+          <div className="border-b border-ink-100 bg-cream-100/70 px-5 py-3 text-[12.5px] text-ink-700">
+            <p>
+              {thread.transfer ? (
+                <>
+                  Already transferred {fullWhen(thread.transfer.at)}
+                  {thread.transfer.by ? ` by ${thread.transfer.by}` : ""}
+                  {thread.transfer.created ? " as Jay's new lead" : thread.transfer.handledBy ? ` (added to ${thread.transfer.handledBy}'s lead)` : ""}. Sending it
+                  again adds this thread to the same lead&apos;s journey.
+                </>
+              ) : (
+                <>
+                  Make <b className="font-medium text-ink-900">{thread.client?.name || customer.name || customer.address}</b> a CRM lead of Jay. Source: Transferred from
+                  Email ({thread.mailbox}), with the subject, their recent emails and client status. If the CRM already has them, the thread is added to that lead instead.
+                </>
+              )}
+            </p>
+            <textarea
+              value={transferNote}
+              onChange={(e) => setTransferNote(e.target.value.slice(0, 1000))}
+              rows={2}
+              placeholder="Note for Jay (optional), e.g. wants the Mid & Small Cap factsheet, call after 6 pm"
+              className="field-input mt-2 w-full resize-none text-[13px]"
+            />
+            <div className="mt-2 flex justify-end gap-2">
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setTransferOpen(false)} disabled={transferring}>
+                Cancel
+              </button>
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => void transferToJay()} disabled={transferring}>
+                <IconSend size={14} /> {transferring ? "Transferring…" : thread.transfer ? "Send again" : "Transfer to Jay"}
+              </button>
+            </div>
+          </div>
+        )}
 
         {error && (
           <div className="flex items-start gap-2 border-b border-red-200 bg-red-50 px-5 py-2 text-[12.5px] text-red-700">
@@ -1197,12 +1282,27 @@ function ThreadSkeleton() {
 }
 
 // ── Small pieces ─────────────────────────────────────────────────────────────────────────────────
-function ToolButton({ children, onClick, disabled, primary, active }: { children: ReactNode; onClick: () => void; disabled?: boolean; primary?: boolean; active?: boolean }) {
+function ToolButton({
+  children,
+  onClick,
+  disabled,
+  primary,
+  active,
+  title,
+}: {
+  children: ReactNode;
+  onClick: () => void;
+  disabled?: boolean;
+  primary?: boolean;
+  active?: boolean;
+  title?: string;
+}) {
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={disabled}
+      title={title}
       className={`inline-flex h-8 items-center gap-1.5 border px-3 font-display text-[12.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
         primary
           ? "border-block bg-block text-on-block hover:bg-block-hover"

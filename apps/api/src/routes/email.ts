@@ -1,12 +1,15 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
 import rateLimit from "express-rate-limit";
 import multer from "multer";
+import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
-import { auditLogs, db } from "@crm/db";
+import { auditLogs, db, users } from "@crm/db";
 import { asyncHandler, HttpError } from "../lib/asyncHandler.js";
 import { env } from "../config/env.js";
-import { clientStatusForEmails, normEmail, type ClientStatus } from "../whatsapp/clientStatus.js";
+import { clientStatusForEmails, clientStatusForEmailSettled, normEmail, type ClientStatus } from "../whatsapp/clientStatus.js";
 import { loadContactBlocker } from "../services/suppressionService.js";
+import { CRM_UNAVAILABLE, postToCrm, statusLine, transferDoneMessage, type CrmReply } from "../lib/crmTransfer.js";
+import { syncCrmTeam } from "./crm.js";
 
 /**
  * The Email section: the research.smallcase@niveshaay.com mailbox — its folders, every email as it
@@ -77,6 +80,19 @@ interface ThreadMessage extends Item {
   attachments: { id: string; name: string; type: string; size: number; inline: boolean; contentId: string | null; kind: string }[];
 }
 
+interface EngineThread {
+  mailbox: string;
+  conversationId: string;
+  subject: string;
+  messages: ThreadMessage[];
+  more: boolean;
+}
+
+/** The client in a thread: whoever last wrote to us (else whom we last wrote to). */
+function personOf(t: EngineThread): Person | null {
+  return [...t.messages].reverse().find((m) => !m.fromUs)?.counterpart ?? t.messages[t.messages.length - 1]?.counterpart ?? null;
+}
+
 /** Who each email is with, in the client file (null = not known yet, or not a client). */
 function withClients<T extends Item>(items: T[]): (T & { client: ClientStatus | null; clientPending: boolean })[] {
   const of = clientStatusForEmails(items.map((i) => i.counterpart?.address ?? null));
@@ -130,18 +146,19 @@ emailRouter.get(
   asyncHandler(async (req, res) => {
     const id = graphId.parse(req.query.id);
     const conv = req.query.conv === undefined ? undefined : graphId.parse(req.query.conv);
-    const t = await engineJson<{ mailbox: string; subject: string; messages: ThreadMessage[]; more: boolean }>(`/mail/thread?${qs({ id, conv })}`);
-    // The client: whoever last wrote to us in this thread (else whom we last wrote to).
-    const them = [...t.messages].reverse().find((m) => !m.fromUs)?.counterpart ?? t.messages[t.messages.length - 1]?.counterpart ?? null;
+    const t = await engineJson<EngineThread>(`/mail/thread?${qs({ id, conv })}`);
+    const them = personOf(t);
     const address = normEmail(them?.address);
     const client = address ? clientStatusForEmails([address]).get(address) : undefined;
-    const blocker = await loadContactBlocker().catch(() => null);
+    const [blocker, transfer] = await Promise.all([loadContactBlocker().catch(() => null), lastTransfer(t.conversationId)]);
     res.json({
       ...t,
       person: them,
       client: client ?? null,
       clientPending: Boolean(address) && client === undefined,
       suppressed: Boolean(address && blocker?.blocksEmail(address)),
+      canTransfer: Boolean(env.CRM_SECRET),
+      transfer,
     });
   }),
 );
@@ -283,5 +300,98 @@ emailRouter.post(
       details: { to: out.to.map((p) => p.address), replyAll: b.replyAll === "1", files: files.length },
     });
     res.json(out);
+  }),
+);
+
+// ── Transfer to Jay ─────────────────────────────────────────────────────────────────────────────
+// Someone writing to the research mailbox is interested in the equity baskets: the thread becomes a
+// CRM lead of Jay (the dashboard's admin), source "Transferred from Email", with the mailbox, who
+// transferred it, the subject, the customer's recent e-mails and their client status in its journey.
+// If the CRM already has a lead with that e-mail (or the mobile on file), the thread is added to that
+// lead's journey and it keeps its owner. The customer's address is taken from the mailbox itself, never
+// from the browser. Each transfer is in audit_logs (email.transfer_to_jay, the thread's conversation
+// id and the lead id only), which is also how the thread shows it was transferred.
+const TRANSFER_ACTION = "email.transfer_to_jay";
+
+async function lastTransfer(conversationId: string | null | undefined) {
+  if (!conversationId) return null;
+  const [t] = await db
+    .select({ at: auditLogs.createdAt, details: auditLogs.details, by: users.name })
+    .from(auditLogs)
+    .leftJoin(users, eq(users.id, auditLogs.userId))
+    .where(and(eq(auditLogs.action, TRANSFER_ACTION), eq(auditLogs.entityType, "email_conversation"), eq(auditLogs.entityId, conversationId)))
+    .orderBy(desc(auditLogs.createdAt))
+    .limit(1);
+  if (!t) return null;
+  const d = (t.details ?? {}) as { leadId?: number; created?: boolean; handledBy?: string | null };
+  return { at: t.at, by: t.by, leadId: d.leadId ?? null, created: Boolean(d.created), handledBy: d.handledBy ?? null };
+}
+
+/** Plain text of an e-mail body, for the lead's journey note (the CRM shows text, not HTML). */
+function plainText(html: string): string {
+  return html
+    .replace(/<(style|script|head)[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<br\s*\/?>|<\/(p|div|li|tr|h[1-6])>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&amp;/gi, "&")
+    .replace(/[ \t\r\f\v]+/g, " ")
+    .replace(/\s*\n\s*/g, "\n")
+    .replace(/\n{2,}/g, "\n")
+    .trim();
+}
+
+emailRouter.post(
+  "/transfer-to-jay",
+  replyLimiter,
+  asyncHandler(async (req, res) => {
+    const b = z
+      .object({ id: graphId, conv: graphId.optional(), note: z.string().trim().max(1000).default("") })
+      .parse(req.body ?? {});
+    if (!env.CRM_SECRET) throw new HttpError(503, "The CRM isn't set up on this server");
+    const t = await engineJson<EngineThread>(`/mail/thread?${qs({ id: b.id, conv: b.conv })}`);
+    const customer = [...t.messages].reverse().find((m) => !m.fromUs)?.counterpart ?? null;
+    const address = normEmail(customer?.address);
+    if (!address || address === normEmail(t.mailbox)) throw new HttpError(400, "No customer has written in this thread, so there is no one to make a lead of.");
+    const recent = t.messages
+      .filter((m) => !m.fromUs && normEmail(m.counterpart?.address) === address)
+      .slice(-5)
+      .map((m) => plainText(String((m as { body?: unknown }).body ?? "")) || String((m as { preview?: unknown }).preview ?? "").trim())
+      .map((x) => x.slice(0, 500))
+      .filter(Boolean);
+    const client = await clientStatusForEmailSettled(address);
+    const [me] = await db.select({ name: users.name }).from(users).where(eq(users.id, req.user!.id)).limit(1);
+    try {
+      await syncCrmTeam(); // Jay must be on the CRM's team list before a lead can be his
+    } catch {
+      throw new HttpError(503, CRM_UNAVAILABLE);
+    }
+    const r = await postToCrm("/api/internal/email-transfer", {
+      owner_email: env.ADMIN_EMAIL,
+      name: client?.name || customer?.name || null,
+      email: address,
+      phone: client?.phones?.[0] ?? null,
+      mailbox: t.mailbox,
+      subject: t.subject || null,
+      transferred_by: me?.name ?? req.user!.name,
+      note: b.note || null,
+      client_status: statusLine(client) || null,
+      recent_messages: recent,
+    }).catch((): CrmReply => ({ status: 503, body: { detail: CRM_UNAVAILABLE } }));
+    if (r.status !== 200 || !r.body.client_id) {
+      throw new HttpError(r.status === 409 || r.status === 400 ? r.status : UPSTREAM, r.body.detail || "The CRM didn't take the lead");
+    }
+    await db.insert(auditLogs).values({
+      userId: req.user!.id,
+      action: TRANSFER_ACTION,
+      entityType: "email_conversation",
+      entityId: t.conversationId,
+      details: { leadId: r.body.client_id, created: Boolean(r.body.created), handledBy: r.body.handled_by ?? null },
+    });
+    res.json({ message: transferDoneMessage(r, "email"), transfer: await lastTransfer(t.conversationId) });
   }),
 );

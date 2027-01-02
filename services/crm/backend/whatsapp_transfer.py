@@ -10,6 +10,10 @@ signed-in user, the same way it sends the team list (hub_bridge.py).
   note with who transferred it, the customer's recent messages and their client status.
 - A lead already there: the same note is added to its journey; the lead keeps its owner, and the
   dashboard says whose lead it is.
+
+The dashboard's Email section (apps/api routes/email.ts) does the same for an e-mail thread on the
+research mailbox: source 'email_chat' ("Transferred from Email"), matched on the e-mail address and, when
+the client file knows one, the mobile.
 """
 from __future__ import annotations
 
@@ -32,6 +36,9 @@ router = APIRouter(tags=["internal"])
 
 SOURCE = "whatsapp_chat"            # prospective_clients.source of a lead transferred from the WhatsApp inbox
 SOURCE_LABEL = "Transferred from WhatsApp"
+EMAIL_SOURCE = "email_chat"         # ... and of one transferred from the Email section
+EMAIL_SOURCE_LABEL = "Transferred from Email"
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 class TransferBody(BaseModel):
@@ -55,61 +62,113 @@ def _pretty(phone: str) -> str:
     return f"+{d}" if d else phone
 
 
-@router.post("/api/internal/whatsapp-transfer")
-def transfer(body: TransferBody, x_internal_secret: Optional[str] = Header(None),
-             x_user_email: Optional[str] = Header(None), session: Session = Depends(get_session)):
-    # Only the dashboard API's own call, never a request it forwards for a signed-in person (those
-    # always carry X-User-Email): the secret alone isn't enough, as the proxy adds it to every request.
+class EmailTransferBody(BaseModel):
+    owner_email: str = Field(max_length=200)
+    name: Optional[str] = Field(default=None, max_length=200)
+    email: str = Field(max_length=200)                # the customer's address (the thread's sender)
+    phone: Optional[str] = Field(default=None, max_length=30)   # from the client file, when known
+    mailbox: str = Field(max_length=200)              # e.g. "research.smallcase@niveshaay.com"
+    subject: Optional[str] = Field(default=None, max_length=500)
+    transferred_by: str = Field(max_length=200)
+    note: Optional[str] = Field(default=None, max_length=2000)
+    client_status: Optional[str] = Field(default=None, max_length=1000)
+    recent_messages: List[str] = Field(default_factory=list, max_length=10)
+
+
+def _internal_only(session: Session, x_internal_secret: Optional[str], x_user_email: Optional[str], owner_email: str):
+    """Only the dashboard API's own call, never a request it forwards for a signed-in person (those always
+    carry X-User-Email): the secret alone isn't enough, as the proxy adds it to every request. Returns
+    (owner, Jay's handler name)."""
     if not secret_ok(x_internal_secret) or x_user_email is not None:
         raise HTTPException(status_code=404, detail="Not found")
     ensure_prospect_tables(session)
-    owner = body.owner_email.strip().lower()
+    owner = owner_email.strip().lower()
     member = next((u for u in team_users(session) if (u["email_id"] or "").lower() == owner and u["portal_access"]), None)
     if not member:
         raise HTTPException(status_code=409, detail="Jay isn't on the CRM team list yet")
-    handler = member["handler_name"]
-    digits = re.sub(r"\D", "", body.phone)
-    if len(digits) < 10:
-        raise HTTPException(status_code=400, detail="This chat has no usable mobile number")
-    # Stored as the CRM stores Indian mobiles (lead_intake._valid_phone): 10 digits, no country code.
-    contact = digits[2:] if len(digits) == 12 and digits.startswith("91") else digits
-    email = clean_text(body.email)
-    if email and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
-        email = None
-    name = clean_text(body.name) or _pretty(contact)
+    return owner, member["handler_name"]
 
-    lines = [f"{SOURCE_LABEL} ({body.business_number}) by {clean_text(body.transferred_by) or 'the WhatsApp team'}.",
-             f"Customer: {name}, {_pretty(contact)}."]
-    if body.client_status:
-        lines.append(f"Client file: {clean_text(body.client_status)}")
-    if clean_text(body.note):
-        lines.append(f"\nNote: {clean_text(body.note)}")
-    msgs = [clean_text(m) for m in body.recent_messages if clean_text(m)]
-    if msgs:
-        lines.append("\nRecent messages from the customer:\n" + "\n".join(f"- {m[:500]}" for m in msgs))
-    note = "\n".join(lines)[:8000]
 
+def _save(session: Session, *, owner: str, handler: str, name: str, contact: Optional[str], email: Optional[str],
+          source: str, remarks: str, note: str, created_by: str) -> dict:
+    """A new lead for Jay, or the note added to the lead already there (which keeps its owner)."""
     existing = W.find_match(session, contact, email)
     if existing:
         row = session.exec(text(f"SELECT handled_by FROM {T_CLIENTS} WHERE id = :c"), params={"c": existing}).first()
         session.exec(text(f"""
             INSERT INTO {T_JOURNEY} (client_id, follow_up_status, message, created_by, entry_kind)
             VALUES (:c, '', :m, :by, 'note')
-        """), params={"c": existing, "m": note, "by": "WhatsApp inbox"})
+        """), params={"c": existing, "m": note, "by": created_by})
         session.exec(text(f"UPDATE {T_CLIENTS} SET last_contact_date_time = NOW() WHERE id = :c"), params={"c": existing})
         session.commit()
-        logger.info("WhatsApp chat added to existing lead %s", existing)
+        logger.info("%s: added to existing lead %s", created_by, existing)
         return {"created": False, "client_id": existing, "handled_by": row[0] if row else None}
 
     client_id = session.exec(text(f"""
         INSERT INTO {T_CLIENTS} (name, contact, email, handled_by, remarks, last_contact_date_time, owner_email, source, created_at)
         VALUES (:n, :ph, :em, :h, :rem, NOW(), :o, :src, NOW()) RETURNING id
     """), params={"n": name[:200], "ph": contact, "em": email, "h": handler,
-                  "rem": f"{SOURCE_LABEL} ({body.business_number})"[:500], "o": owner, "src": SOURCE}).one()[0]
+                  "rem": remarks[:500], "o": owner, "src": source}).one()[0]
     session.exec(text(f"""
         INSERT INTO {T_JOURNEY} (client_id, follow_up_status, message, created_by, entry_kind)
         VALUES (:c, '', :m, :by, 'note')
-    """), params={"c": client_id, "m": note, "by": "WhatsApp inbox"})
+    """), params={"c": client_id, "m": note, "by": created_by})
     session.commit()
-    logger.info("WhatsApp chat transferred to %s as lead %s", owner, client_id)
+    logger.info("%s: transferred to %s as lead %s", created_by, owner, client_id)
     return {"created": True, "client_id": client_id, "handled_by": handler}
+
+
+def _mobile(phone: Optional[str]) -> Optional[str]:
+    """Stored as the CRM stores Indian mobiles (lead_intake._valid_phone): 10 digits, no country code."""
+    digits = re.sub(r"\D", "", phone or "")
+    if len(digits) < 10:
+        return None
+    return digits[2:] if len(digits) == 12 and digits.startswith("91") else digits
+
+
+def _tail(lines: list, note: Optional[str], client_status: Optional[str], messages: List[str], heading: str) -> str:
+    if client_status:
+        lines.append(f"Client file: {clean_text(client_status)}")
+    if clean_text(note):
+        lines.append(f"\nNote: {clean_text(note)}")
+    msgs = [clean_text(m) for m in messages if clean_text(m)]
+    if msgs:
+        lines.append(f"\n{heading}:\n" + "\n".join(f"- {m[:500]}" for m in msgs))
+    return "\n".join(lines)[:8000]
+
+
+@router.post("/api/internal/whatsapp-transfer")
+def transfer(body: TransferBody, x_internal_secret: Optional[str] = Header(None),
+             x_user_email: Optional[str] = Header(None), session: Session = Depends(get_session)):
+    owner, handler = _internal_only(session, x_internal_secret, x_user_email, body.owner_email)
+    contact = _mobile(body.phone)
+    if not contact:
+        raise HTTPException(status_code=400, detail="This chat has no usable mobile number")
+    email = clean_text(body.email)
+    if email and not EMAIL_RE.match(email):
+        email = None
+    name = clean_text(body.name) or _pretty(contact)
+    lines = [f"{SOURCE_LABEL} ({body.business_number}) by {clean_text(body.transferred_by) or 'the WhatsApp team'}.",
+             f"Customer: {name}, {_pretty(contact)}."]
+    note = _tail(lines, body.note, body.client_status, body.recent_messages, "Recent messages from the customer")
+    return _save(session, owner=owner, handler=handler, name=name, contact=contact, email=email, source=SOURCE,
+                 remarks=f"{SOURCE_LABEL} ({body.business_number})", note=note, created_by="WhatsApp inbox")
+
+
+@router.post("/api/internal/email-transfer")
+def email_transfer(body: EmailTransferBody, x_internal_secret: Optional[str] = Header(None),
+                   x_user_email: Optional[str] = Header(None), session: Session = Depends(get_session)):
+    owner, handler = _internal_only(session, x_internal_secret, x_user_email, body.owner_email)
+    email = (clean_text(body.email) or "").lower()
+    if not EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="This e-mail has no usable sender address")
+    contact = _mobile(body.phone)
+    name = clean_text(body.name) or email
+    who = (email if name == email else f"{name}, {email}") + (f", {_pretty(contact)}" if contact else "")
+    lines = [f"{EMAIL_SOURCE_LABEL} ({body.mailbox}) by {clean_text(body.transferred_by) or 'the e-mail team'}.",
+             f"Customer: {who}."]
+    if clean_text(body.subject):
+        lines.append(f"Subject: {clean_text(body.subject)[:300]}")
+    note = _tail(lines, body.note, body.client_status, body.recent_messages, "Recent e-mails from the customer")
+    return _save(session, owner=owner, handler=handler, name=name, contact=contact, email=email, source=EMAIL_SOURCE,
+                 remarks=f"{EMAIL_SOURCE_LABEL} ({body.mailbox})", note=note, created_by="Email inbox")

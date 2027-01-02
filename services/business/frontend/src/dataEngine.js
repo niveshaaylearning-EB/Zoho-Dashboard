@@ -463,6 +463,40 @@ export function buildCurrentSubscriptionMaster(rawData) {
   return Array.from(map.values());
 }
 
+// ─── PAID SUBSCRIPTIONS NOW IN REQUESTED ACCESS ──────────────────────────────
+// Subscriptions whose latest status is Requested access although they were paid for before (the
+// person asked for access again after the subscription ended). buildCurrentSubscriptionMaster skips
+// every Requested-access subscription; these are kept here, one row per Email+Scid like the master:
+// the latest PAID cycle (highest Cycle#, then latest First Subscription Date), so the same filters
+// apply to them as to the master. Worked out once per dataset.
+const pastPaidCache = new WeakMap();
+export function buildPastPaidSubscriptions(rawData) {
+  const hit = pastPaidCache.get(rawData);
+  if (hit) return hit;
+  const map = new Map();
+  for (const row of normalizeData(rawData)) {
+    const rk = rowKeys(row);
+    if (rk.latest !== 'REQUESTED_ACCESS' || isPrivateSmallcase(rk.sc)) continue;
+    const cs = rk.cycleStatus.replace(/ /g, '_');
+    if (!cs || cs === 'REQUESTED_ACCESS') continue;   // the request itself: not a paid cycle
+    const key = rk.bk;
+    if (!key || key === '|||') continue;
+
+    const existing = map.get(key);
+    if (!existing) { map.set(key, row); continue; }
+    const rowCycle = Number(row['Cycle Number']) || 0;
+    const exCycle = Number(existing['Cycle Number']) || 0;
+    if (rowCycle > exCycle) { map.set(key, row); continue; }
+    if (exCycle > rowCycle) continue;
+    const rowDate = parseExcelDate(row['First Subscription Date'] || row['Subscription Start Date']);
+    const exDate = parseExcelDate(existing['First Subscription Date'] || existing['Subscription Start Date']);
+    if (rowDate && exDate && rowDate > exDate) map.set(key, row);
+  }
+  const out = Array.from(map.values());
+  if (rawData && typeof rawData === 'object') pastPaidCache.set(rawData, out);
+  return out;
+}
+
 // ─── FILTER OPTIONS ───────────────────────────────────────────────────────────
 export function getFilterOptions(currentMaster) {
   const uniq = (arr) => [...new Set(arr.filter(Boolean).map(s => String(s).trim()))].filter(s => s).sort();
@@ -600,7 +634,8 @@ function latestActivityDateUncached(rawData) {
 // ─── SUMMARY KPIs ─────────────────────────────────────────────────────────────
 // currentMaster = deduplicated, private-SC-excluded, filter-applied dataset
 // rawData = original file rows (used only for MTD counts)
-export function getSummaryKPIs(currentMaster, rawData) {
+// pastPaid = buildPastPaidSubscriptions rows, filter-applied (optional)
+export function getSummaryKPIs(currentMaster, rawData, pastPaid = null) {
   const normalized = filterNonPrivate(normalizeData(rawData));
   const now = getLatestActivityDate(rawData);
 
@@ -739,6 +774,19 @@ export function getSummaryKPIs(currentMaster, rawData) {
   );
   const totalSignupsEver = allHistoricalPANs.size;
 
+  // Subscriptions paid for before whose latest status is now Requested access (pastPaid: from
+  // buildPastPaidSubscriptions, filtered like currentMaster). The Unique Investors card's "paid" split
+  // and the Total Subscriptions card count them too. Left undefined when not given.
+  let paidInvestorsEver, subscriptionsEver;
+  if (pastPaid) {
+    const masterKeys = new Set(currentMaster.map(r => rowKeys(r).bk));
+    const extra = pastPaid.filter(r => !masterKeys.has(rowKeys(r).bk));
+    const paidPANs = new Set(uniquePANs);
+    for (const r of extra) if (rowKeys(r).pan) paidPANs.add(rowKeys(r).pan);
+    paidInvestorsEver = paidPANs.size;
+    subscriptionsEver = currentMaster.length + extra.length;
+  }
+
   return {
     // Subscriber counts — all unique-investor (PAN) based
     totalUniqueSubscribers: uniquePANs.size,
@@ -790,6 +838,10 @@ export function getSummaryKPIs(currentMaster, rawData) {
     totalSubCycles,
     completedCycles,
     totalSignupsEver,
+    // Paying investors and subscriptions, including subscriptions now back in Requested access after
+    // being paid for (see pastPaid above): the Unique Investors and Total Subscriptions cards.
+    paidInvestorsEver,
+    subscriptionsEver,
   };
 }
 

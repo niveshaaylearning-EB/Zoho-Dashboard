@@ -958,7 +958,7 @@ function Dashboard({ dataset, currentUser, activeTab, setActiveTab, filters, set
       {/* Ticker Bar */}
       <div className="ticker-bar">
         {[
-          { label: 'TOTAL SUBS',    val: formatNumber(kpis?.totalSubscriptions || 0),    cls: '' },
+          { label: 'TOTAL SUBS',    val: formatNumber((kpis?.subscriptionsEver ?? kpis?.totalSubscriptions) || 0),    cls: '' },
           { label: 'UNIQUE INV',    val: formatNumber(kpis?.totalSignupsEver || 0), cls: '' },
           { label: 'ACTIVE',        val: formatNumber(kpis?.activeSubscribers || 0),       cls: 'ticker-pos' },
           { label: 'EXITED',        val: formatNumber(kpis?.exitedSubscribers || 0),       cls: 'ticker-neg' },

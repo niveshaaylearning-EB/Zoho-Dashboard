@@ -380,6 +380,7 @@ export default function ProspectiveJourneyModal({ client, currentUser, onClose, 
                                     )}
                                     {c.source === 'whatsapp' && <span className="inline-flex items-center gap-1 text-emerald-600"><MessageCircle className="h-3 w-3" />via WhatsApp</span>}
                                     {c.source === 'whatsapp_chat' && <span className="inline-flex items-center gap-1 text-emerald-600" title={c.remarks || undefined}><MessageCircle className="h-3 w-3" />{c.remarks || 'Transferred from WhatsApp'}</span>}
+                                    {c.source === 'email_chat' && <span className="inline-flex items-center gap-1 text-violet-600" title={c.remarks || undefined}><Mail className="h-3 w-3" />{c.remarks || 'Transferred from Email'}</span>}
                                 </div>
                                 {showNext || c.expected_investment_date ? (
                                     <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1">

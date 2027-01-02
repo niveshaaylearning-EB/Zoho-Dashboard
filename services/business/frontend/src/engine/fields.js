@@ -6,7 +6,7 @@
 import {
   applyFilters, filterRawByDate, getMonthlyMovement, getCancellationMetrics,
   buildCohortData, getMigrationData, getAUMSummaryTimeline, getUnsubscriberAnalysis,
-  getLTVData, getReactivationPipeline, getSummaryKPIs, getRetentionMetrics,
+  getLTVData, getReactivationPipeline, getSummaryKPIs, getRetentionMetrics, buildPastPaidSubscriptions,
   getProductMetrics, buildRenewalFunnel, getRenewalByProduct, getDiscountSummary,
   getDiscountByDimension, getOfferCodeMetrics, getInvestorSegments, getBrokerMetrics,
   getAttributionMetrics, getGeographyMetrics, generateInsights, getMRRMetrics,
@@ -59,6 +59,7 @@ export function unsubForPage(unsub) {
 const COMPUTE = {
   filteredMaster:      d => applyFilters(d.master, d.filters),
   filteredRaw:         d => filterRawByDate(d.raw, d.filters),
+  filteredPastPaid:    d => applyFilters(buildPastPaidSubscriptions(d.raw), d.filters),
   monthly:             d => getMonthlyMovement(d.get('filteredRaw')),
   cancellationMetrics: d => getCancellationMetrics(d.get('filteredRaw')),
   cohorts:             d => buildCohortData(d.raw, d.filters),
@@ -68,7 +69,7 @@ const COMPUTE = {
   unsubData:           d => unsubForPage(d.get('unsubFull')),
   ltvData:             d => getLTVData(d.raw, d.get('filteredMaster')),
   reactivationPipeline: d => getReactivationPipeline(d.raw, d.filters),
-  kpis:                d => getSummaryKPIs(d.get('filteredMaster'), d.get('filteredRaw')),
+  kpis:                d => getSummaryKPIs(d.get('filteredMaster'), d.get('filteredRaw'), d.get('filteredPastPaid')),
   retentionMetrics:    d => getRetentionMetrics(d.get('monthly')),
   products:            d => getProductMetrics(d.get('filteredMaster'), d.get('filteredRaw')),
   renewalFunnel:       d => buildRenewalFunnel(d.get('filteredMaster')),
@@ -93,7 +94,7 @@ const COMPUTE = {
     const prevFilters = { ...filters, dateFrom: prevFrom, dateTo: prevTo };
     const prevRaw      = filterRawByDate(d.raw, prevFilters);
     const prevFiltered = applyFilters(d.master, prevFilters);
-    return getSummaryKPIs(prevFiltered, prevRaw);
+    return getSummaryKPIs(prevFiltered, prevRaw, applyFilters(buildPastPaidSubscriptions(d.raw), prevFilters));
   },
   mrrMetrics:          d => getMRRMetrics(d.get('filteredMaster'), d.get('filteredRaw')),
   // Forward-looking (next 90 days): dimension-filtered only, as before.
@@ -105,7 +106,7 @@ const COMPUTE = {
 };
 
 // Figures the page can ask for (the rest are building blocks kept in the worker).
-export const PAGE_FIELDS = Object.keys(COMPUTE).filter(k => !['filteredMaster', 'filteredRaw', 'unsubFull'].includes(k));
+export const PAGE_FIELDS = Object.keys(COMPUTE).filter(k => !['filteredMaster', 'filteredRaw', 'filteredPastPaid', 'unsubFull'].includes(k));
 
 export class DerivedSet {
   constructor(raw, master, filters) {

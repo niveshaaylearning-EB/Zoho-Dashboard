@@ -34,7 +34,8 @@ router = APIRouter(prefix="/api/analytics", tags=["analytics"], dependencies=[De
 
 STATUS_EXPR = latest_status_expr("c")
 SOURCE_LABEL = {"portal": "Added in the CRM", "upload": "Excel / CSV upload", "whatsapp": "WhatsApp", "partner": "From AIF team",
-                "website": "Website forms", "whatsapp_chat": "Transferred from WhatsApp"}
+                "website": "Website forms", "whatsapp_chat": "Transferred from WhatsApp",
+                "email_chat": "Transferred from Email"}
 
 
 def _month_start(d: date) -> date:
